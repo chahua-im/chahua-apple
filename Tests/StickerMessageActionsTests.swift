@@ -6,6 +6,63 @@ import XCTest
 
 @MainActor
 final class StickerMessageActionsTests: XCTestCase {
+    func testUploadRequiresOwnershipAndPublishesOnlyConfirmedSticker() async throws {
+        let api = FakeChatAPI()
+        await api.setStickerLibrary(owned: [pack("owned", owner: 1)])
+        let library = StickerLibrary(apiClient: api, onInvalidToken: {})
+        library.setAccount(1)
+        await library.refresh()
+        _ = await library.loadPack("owned")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString + ".webp")
+        try makeMediaWebPCheckerboard().write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let upload = StickerUpload(
+            fileURL: url, fileName: "sticker.webp", contentType: "image/webp")
+        let denied = await library.addSticker(toPack: "not-owned", upload: upload, emoji: "👍")
+        XCTAssertNil(denied)
+        let first = Task { await library.addSticker(toPack: "owned", upload: upload, emoji: "👍") }
+        await api.waitForStickerUpload()
+        XCTAssertEqual(library.packDetails["owned"]?.stickers, [])
+        let duplicate = await library.addSticker(toPack: "owned", upload: upload, emoji: "👍")
+        XCTAssertNil(duplicate)
+        await api.finishStickerUpload(.failure(APIError.unavailable))
+        let failed = await first.value
+        XCTAssertNil(failed)
+        XCTAssertEqual(library.packDetails["owned"]?.stickers, [])
+        let retry = Task { await library.addSticker(toPack: "owned", upload: upload, emoji: "👍") }
+        await api.waitForStickerUpload()
+        await api.finishStickerUpload(.success(sticker()))
+        let result = await retry.value
+        XCTAssertEqual(result?.id, "sticker")
+        XCTAssertEqual(library.packDetails["owned"]?.stickers.map(\.id), ["sticker"])
+        let requests = await api.recordedStickerUploadRequests()
+        XCTAssertEqual(requests, ["owned", "owned"])
+    }
+
+    func testUploadCompletionCannotPopulateReplacementAccount() async throws {
+        let api = FakeChatAPI()
+        await api.setStickerLibrary(owned: [pack("owned", owner: 1)])
+        let library = StickerLibrary(apiClient: api, onInvalidToken: {})
+        library.setAccount(1)
+        await library.refresh()
+        _ = await library.loadPack("owned")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString + ".webp")
+        try makeMediaWebPCheckerboard().write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let upload = StickerUpload(
+            fileURL: url, fileName: "sticker.webp", contentType: "image/webp")
+        let pending = Task { await library.addSticker(toPack: "owned", upload: upload, emoji: "👍") }
+        await api.waitForStickerUpload()
+        library.setAccount(2)
+        await api.finishStickerUpload(.success(sticker()))
+        let result = await pending.value
+        XCTAssertNil(result)
+        XCTAssertTrue(library.packDetails.isEmpty)
+        XCTAssertNil(library.error)
+    }
+
     func testFavoriteUsesConfirmedSharedStateAndRejectsDuplicateMutation() async {
         let api = FakeChatAPI()
         let sticker = sticker()

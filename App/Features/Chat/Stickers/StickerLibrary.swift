@@ -508,7 +508,8 @@ final class StickerLibrary: ObservableObject {
         let emoji = StickerPreferences.normalizedEmojiSequences(
             emoji, maximum: StickerPreferences.maximumStickerEmojiCount
         ).joined()
-        guard !id.isEmpty, !emoji.isEmpty, !pendingMutationIDs.contains(id), !Task.isCancelled
+        guard accountID != nil, isOwnedPack(id), !emoji.isEmpty,
+            !pendingMutationIDs.contains(id), !Task.isCancelled
         else { return nil }
         let requestGeneration = generation
         pendingMutationIDs.insert(id)
@@ -521,6 +522,7 @@ final class StickerLibrary: ObservableObject {
                 id: id, upload: upload, emoji: emoji,
                 name: trimmedOptional(name), description: trimmedOptional(description))
             try checkSession(requestGeneration)
+            guard isOwnedPack(id) else { return nil }
             addSticker(sticker, toCachedPack: id)
             if isLoading { refreshChanges.append(.stickerAdded(packID: id, sticker: sticker)) }
             return withFavorite(sticker, isFavorite(sticker))

@@ -282,7 +282,6 @@ struct StickerPackDetailSettingsView: View {
     @State private var confirmsUnsubscribe = false
     @State private var stickerToRemove: MessageStickerResponse?
     @State private var showsFileImporter = false
-    @State private var selectedFile: StickerImport?
 
     private var detail: StickerPackDetailResponse? { library.packDetails[packID] }
     private var pack: StickerPackSummary? {
@@ -333,21 +332,16 @@ struct StickerPackDetailSettingsView: View {
         }
         .navigationTitle(pack?.name ?? AppLanguage.localized("Sticker Pack"))
         .voicePlaybackHeader()
-        .voicePlaybackCovered(selectedFile != nil)
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar { toolbarContent }
         .task(id: packID) { _ = await library.loadPack(packID) }
         .refreshable { _ = await library.loadPack(packID, force: true) }
-        .fileImporter(
-            isPresented: $showsFileImporter, allowedContentTypes: StickerImport.allowedContentTypes,
-            allowsMultipleSelection: false, onCompletion: importSticker
+        .modifier(
+            StickerUploadPresentation(
+                library: library, packID: packID, isPresented: $showsFileImporter)
         )
-        .sheet(item: $selectedFile) { file in
-            StickerUploadSheet(library: library, packID: packID, file: file)
-                .voicePlaybackCover { selectedFile = nil }
-        }
         .alert("Rename Pack", isPresented: $showsRename) {
             TextField("Pack name", text: $renamePackName)
             Button("Cancel", role: .cancel) {}
@@ -463,15 +457,6 @@ struct StickerPackDetailSettingsView: View {
             get: { stickerToRemove != nil }, set: { if !$0 { stickerToRemove = nil } })
     }
 
-    private func importSticker(_ result: Result<[URL], Error>) {
-        do {
-            guard let url = try result.get().first else { return }
-            selectedFile = try StickerImport(validating: url)
-        } catch {
-            library.error = error.localizedDescription
-        }
-    }
-
     private func renamePack() {
         guard let pack else { return }
         let name = renamePackName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -502,6 +487,76 @@ struct StickerPackDetailSettingsView: View {
         Task {
             if await library.setSubscribed(false, pack: pack) { dismiss() }
         }
+    }
+}
+
+/// Both entry points share import validation, security-scoped file lifetime and
+/// the metadata editor. Freeze the account and destination before opening Files.
+struct StickerUploadPresentation: ViewModifier {
+    @ObservedObject var library: StickerLibrary
+    let packID: String?
+    @Binding var isPresented: Bool
+    @State private var target: Target?
+    @State private var selection: Selection?
+
+    private struct Target {
+        let accountID: Int32
+        let packID: String
+    }
+
+    private struct Selection: Identifiable {
+        let file: StickerImport
+        let target: Target
+        var id: UUID { file.id }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .voicePlaybackCovered(selection != nil)
+            .onChange(of: isPresented) { _, presented in
+                guard presented else { return }
+                guard let packID, let accountID = library.accountID, library.isOwnedPack(packID)
+                else {
+                    isPresented = false
+                    return
+                }
+                target = Target(accountID: accountID, packID: packID)
+            }
+            .fileImporter(
+                isPresented: $isPresented, allowedContentTypes: StickerImport.allowedContentTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                guard let target, target.accountID == library.accountID,
+                    library.isOwnedPack(target.packID)
+                else { return }
+                do {
+                    guard let url = try result.get().first else { return }
+                    selection = Selection(file: try StickerImport(validating: url), target: target)
+                } catch {
+                    if (error as NSError).code != NSUserCancelledError {
+                        library.error = error.localizedDescription
+                    }
+                }
+            }
+            .sheet(item: $selection) { selection in
+                StickerUploadSheet(
+                    library: library, packID: selection.target.packID,
+                    accountID: selection.target.accountID, file: selection.file
+                )
+                .voicePlaybackCover { self.selection = nil }
+            }
+            .onChange(of: library.accountID) { _, _ in
+                isPresented = false
+                selection = nil
+                target = nil
+            }
+            .onChange(of: library.packs) { _, _ in
+                if let target, !library.isOwnedPack(target.packID) {
+                    isPresented = false
+                    selection = nil
+                    self.target = nil
+                }
+            }
     }
 }
 
@@ -559,8 +614,9 @@ private enum StickerImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .fileTooLarge: "File is too large. Maximum sticker size is 10 MB."
-        case .unsupportedType: "Stickers must be an image or a WebM video."
+        case .fileTooLarge:
+            AppLanguage.localized("File is too large. Maximum sticker size is 10 MB.")
+        case .unsupportedType: AppLanguage.localized("Stickers must be an image or a WebM video.")
         }
     }
 }
@@ -568,6 +624,7 @@ private enum StickerImportError: LocalizedError {
 private struct StickerUploadSheet: View {
     @ObservedObject var library: StickerLibrary
     let packID: String
+    let accountID: Int32
     let file: StickerImport
 
     @Environment(\.dismiss) private var dismiss
@@ -594,12 +651,6 @@ private struct StickerUploadSheet: View {
                 }
                 Section("Sticker Details") {
                     TextField("Emoji", text: $emoji, prompt: Text("e.g. 😊"))
-                        .onChange(of: emoji) { _, value in
-                            let normalized = StickerPreferences.normalizedEmojiSequences(
-                                value, maximum: StickerPreferences.maximumStickerEmojiCount
-                            ).joined()
-                            if emoji != normalized { emoji = normalized }
-                        }
                     LazyVGrid(
                         columns: [GridItem(.adaptive(minimum: 38), spacing: 8)],
                         alignment: .leading,
@@ -612,9 +663,6 @@ private struct StickerUploadSheet: View {
                         }
                     }
                     TextField("Name (optional)", text: $name)
-                        .onChange(of: name) { _, value in
-                            if value.count > 255 { name = String(value.prefix(255)) }
-                        }
                     Text("Choose one to four emoji. The name is optional.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -634,7 +682,10 @@ private struct StickerUploadSheet: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Button("Add") { addSticker() }
-                            .disabled(normalizedEmoji.isEmpty)
+                            .disabled(
+                                normalizedEmoji.isEmpty || name.count > 255
+                                    || library.accountID != accountID
+                                    || !library.isOwnedPack(packID))
                     }
                 }
             }
@@ -666,17 +717,23 @@ private struct StickerUploadSheet: View {
 
     private func addSticker() {
         let emoji = normalizedEmoji
-        guard !emoji.isEmpty, !isUploading else { return }
+        guard !emoji.isEmpty, name.count <= 255, !isUploading,
+            library.accountID == accountID, library.isOwnedPack(packID)
+        else { return }
         isUploading = true
         let upload = StickerUpload(
             fileURL: file.url, fileName: file.fileName, contentType: file.contentType)
         Task {
             defer { isUploading = false }
+            guard library.accountID == accountID, library.isOwnedPack(packID) else { return }
             guard
                 await library.addSticker(toPack: packID, upload: upload, emoji: emoji, name: name)
                     != nil
             else {
-                uploadError = library.error ?? "Couldn’t add sticker. Please try again."
+                guard library.accountID == accountID else { return }
+                uploadError =
+                    library.error
+                    ?? AppLanguage.localized("Couldn’t add sticker. Please try again.")
                 library.error = nil
                 return
             }

@@ -1,6 +1,18 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "File is too large. Maximum sticker size is 10 MB." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "文件过大。贴纸大小不能超过 10 MB。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "檔案過大。貼圖大小不能超過 10 MB。" } }
+      }
+    },
+    "Stickers must be an image or a WebM video." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "贴纸必须是图片或 WebM 视频。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "貼圖必須是圖片或 WebM 影片。" } }
+      }
+    },
     "Create and send invitation" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "创建并发送邀请" } },

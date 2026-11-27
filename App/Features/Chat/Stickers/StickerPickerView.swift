@@ -8,6 +8,11 @@ struct StickerPickerView: View {
     @State private var selectedPackID: String?
     @State private var isSending = false
     @State private var showsDiscovery = false
+    @State private var showsUpload = false
+
+    private var canUpload: Bool {
+        selectedPackID.map { library.isOwnedPack($0) } == true
+    }
 
     private var stickers: [MessageStickerResponse] {
         guard let selectedPackID else { return library.favorites }
@@ -31,6 +36,20 @@ struct StickerPickerView: View {
                 .padding(8)
             }
             ScrollView {
+                if canUpload {
+                    Button {
+                        showsUpload = true
+                    } label: {
+                        Label("Add Sticker", systemImage: "plus")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(
+                        isSending
+                            || selectedPackID.map { library.pendingMutationIDs.contains($0) }
+                                == true
+                    )
+                }
                 if stickers.isEmpty {
                     Group {
                         if isLoading {
@@ -110,6 +129,10 @@ struct StickerPickerView: View {
         .background(.background)
         .task { await library.refresh() }
         .stickerShop(isPresented: $showsDiscovery, library: library)
+        .modifier(
+            StickerUploadPresentation(
+                library: library, packID: selectedPackID, isPresented: $showsUpload)
+        )
         .task(id: selectedPackID) {
             if let selectedPackID { _ = await library.loadPack(selectedPackID) }
         }

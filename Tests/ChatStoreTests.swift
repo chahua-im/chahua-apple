@@ -6980,6 +6980,32 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     private var messageStickerContinuations:
         [Int: CheckedContinuation<MessageStickerResponse, Error>] = [:]
     private var messageStickerObservers: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var stickerUploadRequests: [String] = []
+    private var stickerUploadContinuation: CheckedContinuation<MessageStickerResponse, Error>?
+    private var stickerUploadObserver: CheckedContinuation<Void, Never>?
+
+    func uploadStickerToPack(
+        id: String, upload: StickerUpload, emoji: String, name: String?, description: String?
+    ) async throws -> MessageStickerResponse {
+        stickerUploadRequests.append(id)
+        return try await withCheckedThrowingContinuation {
+            stickerUploadContinuation = $0
+            stickerUploadObserver?.resume()
+            stickerUploadObserver = nil
+        }
+    }
+
+    func waitForStickerUpload() async {
+        if stickerUploadContinuation != nil { return }
+        await withCheckedContinuation { stickerUploadObserver = $0 }
+    }
+
+    func finishStickerUpload(_ result: Result<MessageStickerResponse, Error>) {
+        stickerUploadContinuation?.resume(with: result)
+        stickerUploadContinuation = nil
+    }
+
+    func recordedStickerUploadRequests() -> [String] { stickerUploadRequests }
 
     func setStickerLibrary(
         owned: [StickerPackSummary], subscribed: [StickerPackSummary] = [],
@@ -7089,9 +7115,6 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
         -> StickerPackSummary
     { throw APIError.unavailable }
     func deleteStickerPack(id: String) async throws { throw APIError.unavailable }
-    func uploadStickerToPack(
-        id: String, upload: StickerUpload, emoji: String, name: String?, description: String?
-    ) async throws -> MessageStickerResponse { throw APIError.unavailable }
     func removeStickerFromPack(id: String, stickerID: String) async throws {
         throw APIError.unavailable
     }
