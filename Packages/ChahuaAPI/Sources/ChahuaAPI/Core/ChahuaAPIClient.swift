@@ -216,10 +216,11 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
     func getReactionDetails(chatID: String, messageID: MessageID) async throws
         -> ReactionDetailResponse
 
-    /// Chat-scoped pins; thread pin endpoints are not supported by the server.
-    func listPins(chatID: String) async throws -> ListPinsResponse
-    func createPin(chatID: String, messageID: MessageID) async throws -> PinResponse
-    func deletePin(chatID: String, pinID: String) async throws
+    /// Independent main-chat and thread pin collections.
+    func listPins(chatID: String, threadID: String?) async throws -> ListPinsResponse
+    func createPin(chatID: String, threadID: String?, messageID: MessageID) async throws
+        -> PinResponse
+    func deletePin(chatID: String, threadID: String?, pinID: String) async throws
 
     /// Searches public packs with `GET /stickers/packs`; offset counts raw server rows.
     func discoverStickerPacks(
@@ -494,15 +495,18 @@ extension ChahuaAPIClient {
         throw APIError.unavailable
     }
 
-    public func listPins(chatID: String) async throws -> ListPinsResponse {
+    public func listPins(chatID: String, threadID: String? = nil) async throws -> ListPinsResponse {
         throw APIError.unavailable
     }
 
-    public func createPin(chatID: String, messageID: MessageID) async throws -> PinResponse {
+    public func createPin(chatID: String, threadID: String? = nil, messageID: MessageID)
+        async throws
+        -> PinResponse
+    {
         throw APIError.unavailable
     }
 
-    public func deletePin(chatID: String, pinID: String) async throws {
+    public func deletePin(chatID: String, threadID: String? = nil, pinID: String) async throws {
         throw APIError.unavailable
     }
 }

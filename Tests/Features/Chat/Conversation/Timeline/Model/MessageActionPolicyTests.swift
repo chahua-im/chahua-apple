@@ -196,13 +196,13 @@ final class MessageActionPolicyTests: XCTestCase {
                 }
                 XCTAssertEqual(
                     policy.availability(of: .pin),
-                    isAdmin && !isThreadView ? .enabled : .hidden)
+                    isAdmin ? .enabled : .hidden)
                 var pinned = context
                 pinned.isPinned = true
                 XCTAssertEqual(
                     MessageActionPolicy(messageType: .text, context: pinned)
                         .availability(of: .unpin),
-                    isAdmin && !isThreadView ? .enabled : .hidden)
+                    isAdmin ? .enabled : .hidden)
             }
         }
     }
@@ -344,7 +344,7 @@ final class MessageActionPolicyTests: XCTestCase {
             ).availability(of: .unpin), .hidden)
     }
 
-    func testPinActionsRequireAdminAndParentChatAndNoPendingMutation() {
+    func testPinActionsAllowThreadAdminsAndBlockPendingMutations() {
         let admin = MessageInteractionContext(canWrite: true, isAdmin: true)
         XCTAssertEqual(
             MessageActionPolicy(messageType: .text, context: admin).availability(of: .pin), .enabled
@@ -353,8 +353,7 @@ final class MessageActionPolicyTests: XCTestCase {
         context.isThreadView = true
         XCTAssertEqual(
             MessageActionPolicy(messageType: .text, context: context).availability(of: .pin),
-            .hidden)
-        context.isThreadView = false
+            .enabled)
         context.isUpdatingPin = true
         XCTAssertEqual(
             MessageActionPolicy(messageType: .text, context: context).availability(of: .pin),
@@ -366,12 +365,16 @@ final class MessageActionPolicyTests: XCTestCase {
     }
 
     func testWritableDMPinsDoNotRequireAdminButGroupsAndInactiveDMsRemainRestricted() {
-        var dm = MessageInteractionContext(isDM: true, canWrite: true)
+        var dm = MessageInteractionContext(isDM: true, canWrite: true, isThreadView: true)
         XCTAssertEqual(
             MessageActionPolicy(messageType: .text, context: dm).availability(of: .pin), .enabled)
         dm.isPinned = true
         XCTAssertEqual(
             MessageActionPolicy(messageType: .text, context: dm).availability(of: .unpin), .enabled)
+        dm.isReadOnly = true
+        XCTAssertEqual(
+            MessageActionPolicy(messageType: .text, context: dm).availability(of: .unpin), .hidden)
+        dm.isReadOnly = false
         dm.canWrite = false
         XCTAssertEqual(
             MessageActionPolicy(messageType: .text, context: dm).availability(of: .unpin), .hidden)

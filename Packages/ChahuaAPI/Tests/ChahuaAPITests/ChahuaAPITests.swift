@@ -10,6 +10,55 @@ final class ChahuaAPITests: XCTestCase {
         super.tearDown()
     }
 
+    func testPinEndpointsKeepMainAndThreadCollectionsSeparate() async throws {
+        let requests = RequestRecorder()
+        let rootID = "9007199254740993"
+        let messageID = try XCTUnwrap(MessageID(rootID))
+        let message = MessageResponse(
+            id: messageID, chatId: "chat", clientGeneratedId: "client", messageType: .text,
+            sender: User(uid: 1, gender: 0, name: nil, avatarUrl: nil, userGroup: nil),
+            createdAt: Date(timeIntervalSince1970: 1), message: "root")
+        let messageJSON = String(decoding: try JSONCoding.encoder.encode(message), as: UTF8.self)
+        StubURLProtocol.handler = { request in
+            requests.append(request)
+            if request.httpMethod == "DELETE" { return (204, "") }
+            let threadField =
+                request.url?.path.contains("/threads/") == true
+                ? #""threadRootId":"\#(rootID)","# : ""
+            let pin = """
+                {"id":"pin","chatId":"chat",\(threadField)"message":\(messageJSON),
+                 "pinnedBy":1,"pinnedAt":"2026-01-01T00:00:00Z"}
+                """
+            return request.httpMethod == "GET" ? (200, #"{"pins":[\#(pin)]}"#) : (201, pin)
+        }
+        let client: any ChahuaAPIClient = ChahuaClient(
+            configuration: .init(baseURL: URL(string: "https://api.example")!),
+            token: "candidate", session: testSession())
+        let threadIDs: [String?] = [nil, rootID]
+        for threadID in threadIDs {
+            let list = try await client.listPins(chatID: "chat", threadID: threadID)
+            let created = try await client.createPin(
+                chatID: "chat", threadID: threadID, messageID: messageID)
+            try await client.deletePin(chatID: "chat", threadID: threadID, pinID: created.id)
+            XCTAssertEqual(list.pins.first?.threadRootId, threadID)
+            XCTAssertEqual(created.threadRootId, threadID)
+            XCTAssertEqual(created.message.id, messageID)
+        }
+        let mainPath = "/chats/chat/pins"
+        let threadPath = "/chats/chat/threads/\(rootID)/pins"
+        XCTAssertEqual(
+            requests.values.map { $0.url?.path },
+            [mainPath, mainPath, mainPath + "/pin", threadPath, threadPath, threadPath + "/pin"])
+        XCTAssertEqual(
+            requests.values.map(\.httpMethod), ["GET", "POST", "DELETE", "GET", "POST", "DELETE"])
+        XCTAssertTrue(requests.values.allSatisfy { $0.url?.query == nil })
+        for request in requests.values where request.httpMethod == "POST" {
+            let body = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: requestBody(request)) as? [String: String])
+            XCTAssertEqual(body, ["messageId": rootID])
+        }
+    }
+
     func testConversationDifferenceUsesOpaqueCursorAndRequiresSettings() async throws {
         let requests = RequestRecorder()
         let body = """

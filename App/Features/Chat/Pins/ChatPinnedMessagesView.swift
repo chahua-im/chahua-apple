@@ -225,29 +225,32 @@ private struct SecondaryHeaderVisibility: ViewModifier {
 }
 
 struct ChatPinnedMessagesSheet: View {
-    let chatID: String
+    let scope: ConversationKey
     @ObservedObject var controller: ChatPinController
-    let canManage: Bool
+    let canManage: () -> Bool
     let onSelect: (MessageResponse) -> Void
     var onOpenThread: ((MessageResponse) -> Void)?
     var showsVoiceHeader = false
     @Environment(\.dismiss) private var dismiss
     @State private var pinToUnpin: PinResponse?
 
-    private var pins: [PinResponse] { controller.pinsByChatID[chatID] ?? [] }
+    private var pins: [PinResponse] { controller.pinsByScope[scope] ?? [] }
 
     var body: some View {
         NavigationStack {
             List {
-                if controller.failedChatIDs.contains(chatID) {
+                if controller.failedScopes.contains(scope) {
                     Button("Couldn’t load pinned messages. Retry") {
-                        Task { await controller.load(chatID: chatID, force: true) }
+                        Task {
+                            await controller.load(
+                                chatID: scope.chatID, threadID: scope.threadID, force: true)
+                        }
                     }
                 }
                 if pins.isEmpty {
-                    if controller.loadingChatIDs.contains(chatID) {
+                    if controller.loadingScopes.contains(scope) {
                         ProgressView("Loading pinned messages…")
-                    } else if !controller.failedChatIDs.contains(chatID) {
+                    } else if !controller.failedScopes.contains(scope) {
                         Text("No pinned messages").foregroundStyle(.secondary)
                     }
                 }
@@ -284,9 +287,11 @@ struct ChatPinnedMessagesSheet: View {
                             }
                             .accessibilityLabel("Open thread")
                         }
-                        if canManage {
+                        if canManage() {
                             Button("Unpin", role: .destructive) { pinToUnpin = pin }
-                                .disabled(controller.pendingMessageIDs.contains(pin.message.id))
+                                .disabled(
+                                    controller.pendingByScope[scope, default: []]
+                                        .contains(pin.message.id))
                         }
                     }
                     .buttonStyle(.borderless)
@@ -302,7 +307,12 @@ struct ChatPinnedMessagesSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .refreshable { await controller.load(chatID: chatID, force: true) }
+            .task(id: scope) {
+                await controller.load(chatID: scope.chatID, threadID: scope.threadID)
+            }
+            .refreshable {
+                await controller.load(chatID: scope.chatID, threadID: scope.threadID, force: true)
+            }
             .alert(
                 "Unpin Message",
                 isPresented: Binding(
@@ -310,7 +320,14 @@ struct ChatPinnedMessagesSheet: View {
                 )
             ) {
                 if let pin = pinToUnpin {
-                    Button("Unpin", role: .destructive) { Task { await controller.unpin(pin) } }
+                    Button("Unpin", role: .destructive) {
+                        Task {
+                            guard canManage(), pin.chatId == scope.chatID,
+                                pin.threadRootId == scope.threadID
+                            else { return }
+                            await controller.unpin(pin)
+                        }
+                    }
                 }
                 Button("Cancel", role: .cancel) { pinToUnpin = nil }
             } message: {
@@ -319,12 +336,13 @@ struct ChatPinnedMessagesSheet: View {
             .alert(
                 "Pinned messages",
                 isPresented: Binding(
-                    get: { controller.error != nil }, set: { if !$0 { controller.error = nil } }
+                    get: { controller.errorsByScope[scope] != nil },
+                    set: { if !$0 { controller.clearError(in: scope) } }
                 )
             ) {
-                Button("OK") { controller.error = nil }
+                Button("OK") { controller.clearError(in: scope) }
             } message: {
-                Text(controller.error ?? "")
+                Text(controller.errorsByScope[scope] ?? "")
             }
         }
         #if os(iOS)

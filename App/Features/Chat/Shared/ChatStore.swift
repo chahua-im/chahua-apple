@@ -2598,9 +2598,10 @@ final class ChatStore: ObservableObject {
     }
 
     func applyRealtimeEvent(_ event: RealtimeServerEvent, currentUserID: Int32) async {
-        if case .pinAdded(let payload) = event, historyCache?.accessRevoked(payload.chatId) == true
-        {
-            return
+        switch event {
+        case .pinAdded(let payload), .threadPinAdded(let payload):
+            if historyCache?.accessRevoked(payload.chatId) == true { return }
+        default: break
         }
         switch event {
         case .message, .messageUpdated, .messageDeleted, .messagesBulkDeleted: break

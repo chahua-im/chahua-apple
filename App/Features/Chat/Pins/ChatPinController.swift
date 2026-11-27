@@ -2,26 +2,26 @@ import ChahuaAPI
 import Combine
 import Foundation
 
-/// Chat-only pin snapshots, with in-flight ingress replayed over HTTP responses.
+/// Independent conversation pin snapshots, replaying live ingress over HTTP responses.
 @MainActor
 final class ChatPinController: ObservableObject {
-    @Published private(set) var pinsByChatID: [String: [PinResponse]] = [:]
-    @Published private(set) var loadingChatIDs = Set<String>()
-    @Published private(set) var failedChatIDs = Set<String>()
-    @Published private(set) var pendingMessageIDs = Set<MessageID>()
-    @Published var error: String?
+    @Published private(set) var pinsByScope: [ConversationKey: [PinResponse]] = [:]
+    @Published private(set) var loadingScopes = Set<ConversationKey>()
+    @Published private(set) var failedScopes = Set<ConversationKey>()
+    @Published private(set) var pendingByScope: [ConversationKey: Set<MessageID>] = [:]
+    @Published private(set) var errorsByScope: [ConversationKey: String] = [:]
 
     private let apiClient: any ChahuaAPIClient
     private let onInvalidToken: @MainActor @Sendable () async -> Void
     private var generation = 0
-    private var knownChatIDs = Set<String>()
-    private var loadedChatIDs = Set<String>()
-    private var loadTasks: [String: Task<Void, Never>] = [:]
-    private var loadIDs: [String: UUID] = [:]
-    private var refreshDirty = Set<String>()
+    private var knownScopes = Set<ConversationKey>()
+    private var loadedScopes = Set<ConversationKey>()
+    private var loadTasks: [ConversationKey: Task<Void, Never>] = [:]
+    private var loadIDs: [ConversationKey: UUID] = [:]
+    private var refreshDirty = Set<ConversationKey>()
     private var snapshots: [UUID: Snapshot] = [:]
     // IDs are immutable: late add echoes must not resurrect removed pins/messages.
-    private var removedPinIDs: [String: Set<String>] = [:]
+    private var removedPinIDs: [ConversationKey: Set<String>] = [:]
     private var deletedMessageIDs: [String: Set<MessageID>] = [:]
     private var expiryTask: Task<Void, Never>?
 
@@ -33,7 +33,7 @@ final class ChatPinController: ObservableObject {
     }
 
     private struct Snapshot {
-        let chatID: String
+        let scope: ConversationKey
         var changes: [Change] = []
     }
 
@@ -47,165 +47,181 @@ final class ChatPinController: ObservableObject {
 
     deinit { expiryTask?.cancel() }
 
-    func load(chatID: String, force: Bool = false) async {
+    func clearError(in scope: ConversationKey) {
+        errorsByScope.removeValue(forKey: scope)
+    }
+
+    func load(chatID: String, threadID: String? = nil, force: Bool = false) async {
+        let scope = ConversationKey(chatID: chatID, threadID: threadID)
         guard !chatID.isEmpty, !Task.isCancelled else { return }
-        knownChatIDs.insert(chatID)
+        knownScopes.insert(scope)
         pruneExpired()
-        if let task = loadTasks[chatID] {
-            if force { refreshDirty.insert(chatID) }
+        if let task = loadTasks[scope] {
+            if force { refreshDirty.insert(scope) }
             await task.value
             return
         }
-        guard force || !loadedChatIDs.contains(chatID) || failedChatIDs.contains(chatID) else {
+        guard force || !loadedScopes.contains(scope) || failedScopes.contains(scope) else {
             return
         }
         let requestGeneration = generation
         let requestID = UUID()
-        loadIDs[chatID] = requestID
-        loadingChatIDs.insert(chatID)
-        failedChatIDs.remove(chatID)
-        error = nil
+        loadIDs[scope] = requestID
+        loadingScopes.insert(scope)
+        failedScopes.remove(scope)
+        clearError(in: scope)
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.loadIDs[chatID] == requestID {
-                    self.loadIDs.removeValue(forKey: chatID)
-                    self.loadTasks.removeValue(forKey: chatID)
-                    self.loadingChatIDs.remove(chatID)
+                if self.loadIDs[scope] == requestID {
+                    self.loadIDs.removeValue(forKey: scope)
+                    self.loadTasks.removeValue(forKey: scope)
+                    self.loadingScopes.remove(scope)
                 }
             }
             repeat {
-                self.refreshDirty.remove(chatID)
+                self.refreshDirty.remove(scope)
                 await self.loadSnapshot(
-                    chatID: chatID, generation: requestGeneration, requestID: requestID)
-            } while self.generation == requestGeneration && self.loadIDs[chatID] == requestID
-                && self.refreshDirty.contains(chatID) && !Task.isCancelled
+                    scope: scope, generation: requestGeneration, requestID: requestID)
+            } while self.generation == requestGeneration && self.loadIDs[scope] == requestID
+                && self.refreshDirty.contains(scope) && !Task.isCancelled
         }
-        loadTasks[chatID] = task
+        loadTasks[scope] = task
         await task.value
     }
 
-    func pin(_ message: MessageResponse) async {
-        guard !message.chatId.isEmpty, message.replyRootId == nil,
-            !message.isDeleted,
-            !pendingMessageIDs.contains(message.id), !Task.isCancelled
+    func pin(_ message: MessageResponse, threadID: String? = nil) async {
+        let scope = ConversationKey(chatID: message.chatId, threadID: threadID)
+        guard !scope.chatID.isEmpty, belongs(message, to: scope), !message.isDeleted,
+            !pendingByScope[scope, default: []].contains(message.id), !Task.isCancelled
         else { return }
         pruneExpired()
-        guard !deletedMessageIDs[message.chatId, default: []].contains(message.id),
-            !(pinsByChatID[message.chatId] ?? []).contains(where: { $0.message.id == message.id })
+        guard !deletedMessageIDs[scope.chatID, default: []].contains(message.id),
+            !(pinsByScope[scope] ?? []).contains(where: { $0.message.id == message.id })
         else { return }
-        knownChatIDs.insert(message.chatId)
+        knownScopes.insert(scope)
         let requestGeneration = generation
-        let token = beginSnapshot(chatID: message.chatId)
-        pendingMessageIDs.insert(message.id)
-        error = nil
+        let token = beginSnapshot(scope: scope)
+        pendingByScope[scope, default: []].insert(message.id)
+        clearError(in: scope)
         defer {
             snapshots.removeValue(forKey: token)
-            if generation == requestGeneration { pendingMessageIDs.remove(message.id) }
+            if generation == requestGeneration { pendingByScope[scope]?.remove(message.id) }
         }
         do {
             let response = try await apiClient.createPin(
-                chatID: message.chatId, messageID: message.id)
+                chatID: scope.chatID, threadID: scope.threadID, messageID: message.id)
             try checkSession(requestGeneration)
             guard snapshots[token] != nil else { return }
-            guard validScope(response, chatID: message.chatId), response.message.id == message.id
-            else {
+            guard validScope(response, scope: scope), response.message.id == message.id else {
                 throw APIError.unexpectedResponse
             }
             var candidate = [response]
             for change in snapshots[token]?.changes ?? [] { reduce(change, into: &candidate) }
-            if let pin = normalized(candidate, chatID: message.chatId).first(where: {
-                $0.id == response.id
-            }) {
-                apply(.add(pin), chatID: message.chatId)
+            if let pin = normalized(candidate, scope: scope).first(where: { $0.id == response.id })
+            {
+                apply(.add(pin), scope: scope)
             }
         } catch {
             await report(
-                error, generation: requestGeneration,
+                error, scope: scope, generation: requestGeneration,
                 message: AppLanguage.localized("Couldn’t pin message. Please try again."))
         }
     }
 
     func unpin(_ pin: PinResponse) async {
-        guard validScope(pin, chatID: pin.chatId), !pendingMessageIDs.contains(pin.message.id),
-            !Task.isCancelled
+        let scope = ConversationKey(chatID: pin.chatId, threadID: pin.threadRootId)
+        guard validScope(pin, scope: scope),
+            !pendingByScope[scope, default: []].contains(pin.message.id), !Task.isCancelled
         else { return }
         let requestGeneration = generation
-        knownChatIDs.insert(pin.chatId)
-        pendingMessageIDs.insert(pin.message.id)
-        error = nil
+        knownScopes.insert(scope)
+        pendingByScope[scope, default: []].insert(pin.message.id)
+        clearError(in: scope)
         defer {
-            if generation == requestGeneration { pendingMessageIDs.remove(pin.message.id) }
+            if generation == requestGeneration { pendingByScope[scope]?.remove(pin.message.id) }
         }
         do {
-            try await apiClient.deletePin(chatID: pin.chatId, pinID: pin.id)
+            try await apiClient.deletePin(
+                chatID: scope.chatID, threadID: scope.threadID, pinID: pin.id)
             try checkSession(requestGeneration)
-            apply(.remove(pin.id), chatID: pin.chatId)
+            guard knownScopes.contains(scope) else { return }
+            apply(.remove(pin.id), scope: scope)
         } catch {
             // Another member (or our websocket echo) can remove it before DELETE returns.
-            if generation == requestGeneration, !Task.isCancelled,
+            if generation == requestGeneration, knownScopes.contains(scope), !Task.isCancelled,
                 case APIError.http(status: 404, body: _) = error
             {
-                apply(.remove(pin.id), chatID: pin.chatId)
+                apply(.remove(pin.id), scope: scope)
                 return
             }
             await report(
-                error, generation: requestGeneration,
+                error, scope: scope, generation: requestGeneration,
                 message: AppLanguage.localized("Couldn’t unpin message. Please try again."))
         }
     }
 
     func applyRealtimeEvent(_ event: RealtimeServerEvent) {
         switch event {
-        case .pinAdded(let payload):
-            guard payload.threadRootId == nil, let pin = payload.pin,
-                validScope(pin, chatID: payload.chatId), pin.id == payload.pinId,
+        case .pinAdded(let payload), .threadPinAdded(let payload):
+            let scope = ConversationKey(chatID: payload.chatId, threadID: payload.threadRootId)
+            guard matchesEventScope(event, threadID: scope.threadID), let pin = payload.pin,
+                validScope(pin, scope: scope), pin.id == payload.pinId,
                 pin.message.id == payload.messageId
             else { return }
-            knownChatIDs.insert(payload.chatId)
-            apply(.add(pin), chatID: payload.chatId)
-        case .pinRemoved(let payload):
-            guard payload.threadRootId == nil, !payload.chatId.isEmpty, !payload.pinId.isEmpty
+            knownScopes.insert(scope)
+            apply(.add(pin), scope: scope)
+        case .pinRemoved(let payload), .threadPinRemoved(let payload):
+            let scope = ConversationKey(chatID: payload.chatId, threadID: payload.threadRootId)
+            guard matchesEventScope(event, threadID: scope.threadID),
+                !scope.chatID.isEmpty, !payload.pinId.isEmpty
             else { return }
-            if let existing = pinsByChatID[payload.chatId]?.first(where: { $0.id == payload.pinId }
-            ),
+            if let existing = pinsByScope[scope]?.first(where: { $0.id == payload.pinId }),
                 existing.message.id != payload.messageId
             {
                 return
             }
-            knownChatIDs.insert(payload.chatId)
-            apply(.remove(payload.pinId), chatID: payload.chatId)
+            knownScopes.insert(scope)
+            apply(.remove(payload.pinId), scope: scope)
         case .messageUpdated(let message):
-            apply(
+            applyToChat(
                 message.isDeleted ? .delete([message.id]) : .update(message), chatID: message.chatId
             )
         case .messageDeleted(let message):
-            apply(.delete([message.id]), chatID: message.chatId)
+            applyToChat(.delete([message.id]), chatID: message.chatId)
         case .messagesBulkDeleted(let payload):
-            apply(.delete(Set(payload.messageIds)), chatID: payload.chatId)
+            applyToChat(.delete(Set(payload.messageIds)), chatID: payload.chatId)
         default:
             break
         }
     }
 
     func reconcileAfterReconnect(activeChatIDs: Set<String>) async {
-        let chatIDs = knownChatIDs.union(activeChatIDs)
+        let scopes = knownScopes.union(activeChatIDs.map { ConversationKey(chatID: $0) })
         pruneExpired()
         await withTaskGroup(of: Void.self) { group in
-            for chatID in chatIDs { group.addTask { await self.load(chatID: chatID, force: true) } }
+            for scope in scopes {
+                group.addTask {
+                    await self.load(chatID: scope.chatID, threadID: scope.threadID, force: true)
+                }
+            }
         }
     }
 
     func invalidate(chatID: String) {
-        loadTasks.removeValue(forKey: chatID)?.cancel()
-        loadIDs.removeValue(forKey: chatID)
-        loadingChatIDs.remove(chatID)
-        refreshDirty.remove(chatID)
-        snapshots = snapshots.filter { $0.value.chatID != chatID }
-        knownChatIDs.remove(chatID)
-        loadedChatIDs.remove(chatID)
-        failedChatIDs.remove(chatID)
-        pinsByChatID.removeValue(forKey: chatID)
+        for scope in knownScopes where scope.chatID == chatID {
+            loadTasks.removeValue(forKey: scope)?.cancel()
+            loadIDs.removeValue(forKey: scope)
+            loadingScopes.remove(scope)
+            refreshDirty.remove(scope)
+            loadedScopes.remove(scope)
+            failedScopes.remove(scope)
+            pinsByScope.removeValue(forKey: scope)
+            pendingByScope.removeValue(forKey: scope)
+            errorsByScope.removeValue(forKey: scope)
+        }
+        snapshots = snapshots.filter { $0.value.scope.chatID != chatID }
+        knownScopes = knownScopes.filter { $0.chatID != chatID }
         scheduleExpiry()
     }
 
@@ -213,7 +229,7 @@ final class ChatPinController: ObservableObject {
         for task in loadTasks.values { task.cancel() }
         loadTasks.removeAll()
         loadIDs.removeAll()
-        loadingChatIDs.removeAll()
+        loadingScopes.removeAll()
         refreshDirty.removeAll()
     }
 
@@ -223,65 +239,71 @@ final class ChatPinController: ObservableObject {
         expiryTask?.cancel()
         expiryTask = nil
         snapshots.removeAll()
-        knownChatIDs.removeAll()
-        loadedChatIDs.removeAll()
+        knownScopes.removeAll()
+        loadedScopes.removeAll()
         removedPinIDs.removeAll()
         deletedMessageIDs.removeAll()
-        pinsByChatID.removeAll()
-        failedChatIDs.removeAll()
-        pendingMessageIDs.removeAll()
-        error = nil
+        pinsByScope.removeAll()
+        failedScopes.removeAll()
+        pendingByScope.removeAll()
+        errorsByScope.removeAll()
     }
 
-    private func loadSnapshot(chatID: String, generation requestGeneration: Int, requestID: UUID)
-        async
-    {
-        let token = beginSnapshot(chatID: chatID)
+    private func loadSnapshot(
+        scope: ConversationKey, generation requestGeneration: Int, requestID: UUID
+    ) async {
+        let token = beginSnapshot(scope: scope)
         defer { snapshots.removeValue(forKey: token) }
         do {
             try checkSession(requestGeneration)
-            let response = try await apiClient.listPins(chatID: chatID)
+            let response = try await apiClient.listPins(
+                chatID: scope.chatID, threadID: scope.threadID)
             try checkSession(requestGeneration)
-            guard loadIDs[chatID] == requestID else { return }
-            guard response.pins.allSatisfy({ validScope($0, chatID: chatID) }) else {
+            guard loadIDs[scope] == requestID else { return }
+            guard response.pins.allSatisfy({ validScope($0, scope: scope) }) else {
                 throw APIError.unexpectedResponse
             }
             var pins = response.pins
             for change in snapshots[token]?.changes ?? [] { reduce(change, into: &pins) }
-            pinsByChatID[chatID] = normalized(pins, chatID: chatID)
-            loadedChatIDs.insert(chatID)
-            failedChatIDs.remove(chatID)
+            pinsByScope[scope] = normalized(pins, scope: scope)
+            loadedScopes.insert(scope)
+            failedScopes.remove(scope)
             scheduleExpiry()
         } catch {
-            guard generation == requestGeneration, loadIDs[chatID] == requestID,
+            guard generation == requestGeneration, loadIDs[scope] == requestID,
                 !(error is CancellationError), !Task.isCancelled
             else { return }
-            failedChatIDs.insert(chatID)
+            failedScopes.insert(scope)
             await report(
-                error, generation: requestGeneration,
+                error, scope: scope, generation: requestGeneration,
                 message: AppLanguage.localized("Couldn’t load pinned messages. Please try again."))
         }
     }
 
-    private func beginSnapshot(chatID: String) -> UUID {
+    private func beginSnapshot(scope: ConversationKey) -> UUID {
         let token = UUID()
-        snapshots[token] = Snapshot(chatID: chatID)
+        snapshots[token] = Snapshot(scope: scope)
         return token
     }
 
-    private func apply(_ change: Change, chatID: String) {
-        guard !chatID.isEmpty, knownChatIDs.contains(chatID) else { return }
-        for token in Array(snapshots.keys) where snapshots[token]?.chatID == chatID {
+    // Messages can be pinned in both the main chat and their thread. Edits and
+    // deletions affect both previews; pin add/remove events affect only one list.
+    private func applyToChat(_ change: Change, chatID: String) {
+        if case .delete(let ids) = change {
+            deletedMessageIDs[chatID, default: []].formUnion(ids)
+        }
+        for scope in knownScopes where scope.chatID == chatID { apply(change, scope: scope) }
+    }
+
+    private func apply(_ change: Change, scope: ConversationKey) {
+        guard !scope.chatID.isEmpty, knownScopes.contains(scope) else { return }
+        for token in Array(snapshots.keys) where snapshots[token]?.scope == scope {
             snapshots[token]?.changes.append(change)
         }
-        switch change {
-        case .remove(let id): removedPinIDs[chatID, default: []].insert(id)
-        case .delete(let ids): deletedMessageIDs[chatID, default: []].formUnion(ids)
-        default: break
-        }
-        var pins = pinsByChatID[chatID] ?? []
+        if case .remove(let id) = change { removedPinIDs[scope, default: []].insert(id) }
+        var pins = pinsByScope[scope] ?? []
         reduce(change, into: &pins)
-        pinsByChatID[chatID] = normalized(pins, chatID: chatID)
+        pinsByScope[scope] = normalized(pins, scope: scope)
         scheduleExpiry()
     }
 
@@ -289,7 +311,8 @@ final class ChatPinController: ObservableObject {
         switch change {
         case .add(let pin):
             // Duplicate broadcasts must not replace an already updated message preview.
-            guard isLive(pin, chatID: pin.chatId, now: Date()),
+            let scope = ConversationKey(chatID: pin.chatId, threadID: pin.threadRootId)
+            guard isLive(pin, scope: scope, now: Date()),
                 !pins.contains(where: { $0.id == pin.id })
             else { return }
             pins.removeAll { $0.message.id == pin.message.id }
@@ -309,24 +332,39 @@ final class ChatPinController: ObservableObject {
         }
     }
 
-    private func validScope(_ pin: PinResponse, chatID: String) -> Bool {
-        !chatID.isEmpty && !pin.id.isEmpty && pin.chatId == chatID
-            && pin.message.chatId == chatID && pin.threadRootId == nil
+    private func matchesEventScope(_ event: RealtimeServerEvent, threadID: String?) -> Bool {
+        switch event {
+        case .threadPinAdded, .threadPinRemoved: return threadID.flatMap { MessageID($0) } != nil
+        default: return threadID == nil
+        }
     }
 
-    private func isLive(_ pin: PinResponse, chatID: String, now: Date) -> Bool {
-        validScope(pin, chatID: chatID) && !pin.message.isDeleted
+    private func belongs(_ message: MessageResponse, to scope: ConversationKey) -> Bool {
+        guard message.chatId == scope.chatID else { return false }
+        // Main pins may reference replies. Thread pins accept their root or a
+        // reply, matching the server's message_belongs_to_thread contract.
+        guard let threadID = scope.threadID else { return true }
+        return message.replyRootId == threadID || message.id.description == threadID
+    }
+
+    private func validScope(_ pin: PinResponse, scope: ConversationKey) -> Bool {
+        !scope.chatID.isEmpty && !pin.id.isEmpty && pin.chatId == scope.chatID
+            && pin.threadRootId == scope.threadID && belongs(pin.message, to: scope)
+    }
+
+    private func isLive(_ pin: PinResponse, scope: ConversationKey, now: Date) -> Bool {
+        validScope(pin, scope: scope) && !pin.message.isDeleted
             && (pin.expiresAt.map { $0 > now } ?? true)
-            && !removedPinIDs[chatID, default: []].contains(pin.id)
-            && !deletedMessageIDs[chatID, default: []].contains(pin.message.id)
+            && !removedPinIDs[scope, default: []].contains(pin.id)
+            && !deletedMessageIDs[scope.chatID, default: []].contains(pin.message.id)
     }
 
-    private func normalized(_ pins: [PinResponse], chatID: String) -> [PinResponse] {
+    private func normalized(_ pins: [PinResponse], scope: ConversationKey) -> [PinResponse] {
         let now = Date()
         var seenPinIDs = Set<String>()
         var seenMessageIDs = Set<MessageID>()
         return pins.filter {
-            isLive($0, chatID: chatID, now: now)
+            isLive($0, scope: scope, now: now)
         }.sorted {
             if $0.message.createdAt != $1.message.createdAt {
                 return $0.message.createdAt > $1.message.createdAt
@@ -339,8 +377,8 @@ final class ChatPinController: ObservableObject {
 
     private func pruneExpired() {
         let now = Date()
-        for chatID in Array(pinsByChatID.keys) {
-            pinsByChatID[chatID]?.removeAll { $0.expiresAt.map { $0 <= now } ?? false }
+        for scope in Array(pinsByScope.keys) {
+            pinsByScope[scope]?.removeAll { $0.expiresAt.map { $0 <= now } ?? false }
         }
         scheduleExpiry()
     }
@@ -348,7 +386,7 @@ final class ChatPinController: ObservableObject {
     private func scheduleExpiry() {
         expiryTask?.cancel()
         expiryTask = nil
-        guard let next = pinsByChatID.values.lazy.flatMap({ $0 }).compactMap(\.expiresAt).min()
+        guard let next = pinsByScope.values.lazy.flatMap({ $0 }).compactMap(\.expiresAt).min()
         else { return }
         let delay = max(0, next.timeIntervalSinceNow)
         expiryTask = Task { [weak self] in
@@ -363,11 +401,13 @@ final class ChatPinController: ObservableObject {
         guard generation == requestGeneration else { throw CancellationError() }
     }
 
-    private func report(_ failure: Error, generation requestGeneration: Int, message: String) async
-    {
-        guard generation == requestGeneration, !(failure is CancellationError), !Task.isCancelled
+    private func report(
+        _ failure: Error, scope: ConversationKey, generation requestGeneration: Int, message: String
+    ) async {
+        guard generation == requestGeneration, knownScopes.contains(scope),
+            !(failure is CancellationError), !Task.isCancelled
         else { return }
-        error = message
+        errorsByScope[scope] = message
         if case APIError.invalidToken = failure { await onInvalidToken() }
     }
 }

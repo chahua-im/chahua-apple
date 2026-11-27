@@ -205,11 +205,11 @@ struct MessageActionPolicy {
             return hasThreadInfo || context.canCreateThread ? .enabled : .disabled
         case .pin:
             return context.canWrite && (context.isDM || context.isAdmin)
-                && !context.isThreadView && !context.isPinned
+                && !context.isPinned
                 && !context.isUpdatingPin ? .enabled : .hidden
         case .unpin:
             return context.canWrite && (context.isDM || context.isAdmin)
-                && !context.isThreadView && context.isPinned
+                && context.isPinned
                 && !context.isUpdatingPin ? .enabled : .hidden
         case .edit:
             return context.canSendOnline(isThreadReply: isThreadReply) && isOwn

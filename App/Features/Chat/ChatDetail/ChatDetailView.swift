@@ -310,6 +310,7 @@ struct ChatDetailView: View {
             .modifier(
                 ChatDetailAttachmentPresentation(
                     chat: chat, threadID: threadID, store: store, model: model,
+                    canManagePins: { canManagePins },
                     showsThreadInfo: $showsThreadInfo, infoMessageTarget: $infoMessageTarget,
                     infoProfileUID: $infoProfileUID, infoChatTarget: $infoChatTarget,
                     presentedFile: $presentedFile)
@@ -340,8 +341,8 @@ struct ChatDetailView: View {
                 invalidateInteractionPermissions()
             }
             .task(id: observation.canFetchHistory) {
-                if threadID == nil, store.canFetchHistory {
-                    await pins.load(chatID: chat.id, force: true)
+                if store.canFetchHistory {
+                    await pins.load(chatID: chat.id, threadID: threadID, force: true)
                 }
             }
     }
@@ -352,9 +353,10 @@ struct ChatDetailView: View {
                 PinPresentation(
                     store: store, currentUserID: model.currentUserID, pins: pins,
                     canManagePins: { canManagePins }, showsPinnedMessages: $showsPinnedMessages,
+                    isThreadInfoPresented: showsThreadInfo,
                     stickerToView: $stickerToView, reactionDetailsMessage: $reactionDetailsMessage,
                     pinToUnpin: $pinToUnpin, messageToPin: $messageToPin,
-                    feedback: $messageActionFeedback, chatID: chat.id,
+                    feedback: $messageActionFeedback, scope: conversationKey,
                     onJumpToPin: jumpToPinnedMessage, onOpenThread: onOpenThread,
                     onPin: pinMessage)
             )
@@ -767,6 +769,7 @@ struct ChatDetailView: View {
     }
 
     private var hasVoiceCover: Bool {
+        if threadID != nil && showsPinnedMessages { return true }
         #if os(iOS)
             if horizontalSizeClass == .compact && showsPinnedMessages { return true }
         #endif
@@ -789,8 +792,8 @@ struct ChatDetailView: View {
                         kind: slot, pinsEligible: showsPinBar, playbackEligible: playback != nil
                     ) {
                         ChatDetailPinnedMessageBar(
-                            chatID: chat.id, controller: pins, viewport: model.viewport,
-                            canManage: canManagePins, showsPinnedMessages: $showsPinnedMessages,
+                            scope: conversationKey, controller: pins, viewport: model.viewport,
+                            canManage: { canManagePins }, showsPinnedMessages: $showsPinnedMessages,
                             onJump: jumpToPinnedMessage, onOpenThread: onOpenThread,
                             onRequestPinChange: requestPinChange)
                     } playback: {
@@ -1241,13 +1244,13 @@ struct ChatDetailView: View {
         }
         actions.pendingReactionMessageIDs = reactions.pendingMessageIDs
         actions.pinnedMessageIDs = Set(chatPins.map { $0.message.id })
-        actions.pendingPinMessageIDs = pins.pendingMessageIDs
-        // Split the lookup operands to avoid a Swift 6.4 constraint-solver crash.
-        let pinChatID: String = chat.id
-        let pinsByChatID: [String: [PinResponse]] = pins.pinsByChatID
-        let loadedPins: [PinResponse]? = pinsByChatID[pinChatID]
+        actions.pendingPinMessageIDs = pendingPinMessageIDs
+        // Separate dictionary/key operands avoid a Swift 6.4 constraint-solver crash.
+        let pinScope = conversationKey
+        let pinsByScope = pins.pinsByScope
+        let loadedPins = pinsByScope[pinScope]
         if canManagePins,
-            loadedPins != nil, !pins.failedChatIDs.contains(chat.id)
+            loadedPins != nil, !pins.failedScopes.contains(pinScope)
         {
             actions.togglePin = requestPinChange
         }
@@ -1400,28 +1403,41 @@ struct ChatDetailView: View {
     }
 
     private var chatPins: [PinResponse] {
-        let chatID = chat.id
-        let pinsByChatID = pins.pinsByChatID
-        return pinsByChatID[chatID] ?? []
+        let scope = conversationKey
+        let pinsByScope = pins.pinsByScope
+        return pinsByScope[scope] ?? []
+    }
+
+    private var pendingPinMessageIDs: Set<MessageID> {
+        pins.pendingByScope[conversationKey] ?? []
     }
 
     private var canManagePins: Bool {
         let context = currentInteractionContext
-        return threadID == nil && context.canUseNetworkActions && context.canWrite
+        return context.canUseNetworkActions && context.canWrite && !context.isReadOnly
             && (context.isDM || context.isAdmin)
     }
 
     private var showsPinBar: Bool {
-        threadID == nil && (!chatPins.isEmpty || pins.failedChatIDs.contains(chat.id))
+        !chatPins.isEmpty || pins.failedScopes.contains(conversationKey)
     }
 
     private func jumpToPinnedMessage(_ message: MessageResponse) {
-        Task { await model.jumpToMessage(message.id) }
+        guard isCurrentSession, message.chatId == chat.id else { return }
+        // A main-chat pin can reference a reply. Route to its owning thread
+        // instead of asking the main-chat timeline to seek an absent message.
+        if let rootID = message.replyRootId, rootID != threadID {
+            systemMessageTarget = message
+        } else {
+            Task { await model.jumpToMessage(message.id) }
+        }
     }
 
     private func requestPinChange(_ message: MessageResponse) {
-        guard canManagePins,
-            !pins.pendingMessageIDs.contains(message.id)
+        guard canManagePins, message.chatId == chat.id,
+            threadID == nil || message.replyRootId == threadID
+                || message.id.description == threadID,
+            !pendingPinMessageIDs.contains(message.id)
         else { return }
         if let pin = chatPins.first(where: { $0.message.id == message.id }) {
             pinToUnpin = pin
@@ -1435,9 +1451,9 @@ struct ChatDetailView: View {
         Task {
             guard canManagePins, !message.isDeleted,
                 !model.knownDeletedMessageIDs.contains(message.id),
-                !pins.pendingMessageIDs.contains(message.id)
+                !pendingPinMessageIDs.contains(message.id)
             else { return }
-            await pins.pin(message)
+            await pins.pin(message, threadID: threadID)
             guard isCurrentSession, !Task.isCancelled,
                 chatPins.contains(where: { $0.message.id == message.id })
             else { return }

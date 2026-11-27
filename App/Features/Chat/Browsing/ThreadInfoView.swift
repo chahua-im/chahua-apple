@@ -7,6 +7,7 @@ struct ThreadInfoView: View {
     let threadID: String
     @ObservedObject var timeline: ConversationTimelineModel
     let onOpenMessage: (MessageResponse) -> Void
+    let canManagePins: () -> Bool
 
     var body: some View {
         let scope = ThreadInfoScope(
@@ -14,7 +15,7 @@ struct ThreadInfoView: View {
             chatID: chat.id, threadID: threadID)
         ThreadInfoContent(
             store: store, chat: chat, threadID: threadID, timeline: timeline,
-            onOpenMessage: onOpenMessage, scope: scope
+            onOpenMessage: onOpenMessage, canManagePins: canManagePins, scope: scope
         )
         .id(scope)
     }
@@ -34,6 +35,7 @@ private struct ThreadInfoContent: View {
     let threadID: String
     @ObservedObject var timeline: ConversationTimelineModel
     let onOpenMessage: (MessageResponse) -> Void
+    let canManagePins: () -> Bool
     let scope: ThreadInfoScope
     @Environment(\.openUserProfile) private var openUserProfile
     @State private var fetchedRoot: MessageResponse?
@@ -45,6 +47,9 @@ private struct ThreadInfoContent: View {
     @State private var participantLoadID: UUID?
     @State private var participantFailure: String?
     @State private var participantRequest = 0
+    @State private var showsPinnedMessages = false
+    @State private var selectedPin: MessageResponse?
+    @State private var pinMessageTarget: MessageResponse?
 
     private var isCurrentAccount: Bool {
         ObjectIdentifier(store) == scope.storeID
@@ -80,6 +85,9 @@ private struct ThreadInfoContent: View {
                 } else {
                     ProgressView("Loading thread…")
                 }
+            }
+            Section {
+                Button("Pinned Messages", systemImage: "pin") { showsPinnedMessages = true }
             }
             Section {
                 ForEach(participants, id: \.uid) { user in
@@ -129,6 +137,31 @@ private struct ThreadInfoContent: View {
         .navigationTitle("Thread Info")
         .task(id: rootRequest) { await loadRoot() }
         .task(id: participantRequest) { await loadParticipants() }
+        .sheet(
+            isPresented: $showsPinnedMessages,
+            onDismiss: {
+                // Finish dismissing the list before pushing its selected message.
+                pinMessageTarget = selectedPin
+                selectedPin = nil
+            }
+        ) {
+            ChatPinnedMessagesSheet(
+                scope: .init(chatID: chat.id, threadID: threadID),
+                controller: store.pins, canManage: { isCurrentAccount && canManagePins() },
+                onSelect: {
+                    selectedPin = $0
+                    showsPinnedMessages = false
+                }, showsVoiceHeader: true
+            )
+            .voicePlaybackCover { showsPinnedMessages = false }
+        }
+        .navigationDestination(item: $pinMessageTarget) { message in
+            // The root has no replyRootId, but a thread pin still jumps inside
+            // this thread rather than returning to the parent-chat timeline.
+            ChatDetailPresentation(
+                chat: chat, currentUserID: timeline.currentUserID, store: store,
+                threadID: threadID, initialPosition: .message(message.id))
+        }
     }
 
     private func attachmentLink(_ title: LocalizedStringKey, kind: ChatAttachmentKind) -> some View

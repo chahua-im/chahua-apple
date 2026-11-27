@@ -9,6 +9,7 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
     let threadID: String?
     let store: ChatStore
     let model: ConversationTimelineModel
+    let canManagePins: () -> Bool
     @Binding var showsThreadInfo: Bool
     @Binding var infoMessageTarget: MessageResponse?
     @Binding var infoProfileUID: Int32?
@@ -31,7 +32,7 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
                     NavigationStack {
                         ThreadInfoView(
                             store: store, chat: chat, threadID: threadID, timeline: model,
-                            onOpenMessage: { infoMessageTarget = $0 }
+                            onOpenMessage: { infoMessageTarget = $0 }, canManagePins: canManagePins
                         )
                         .voicePlaybackHeader()
                         .toolbar {
@@ -99,12 +100,13 @@ extension ChatDetailView {
         // Confirmation may outlive a permissions render; authorize on invocation.
         let canManagePins: () -> Bool
         @Binding var showsPinnedMessages: Bool
+        let isThreadInfoPresented: Bool
         @Binding var stickerToView: StickerSelection?
         @Binding var reactionDetailsMessage: ReactionDetailsSelection?
         @Binding var pinToUnpin: PinResponse?
         @Binding var messageToPin: MessageResponse?
         @Binding var feedback: String?
-        let chatID: String
+        let scope: ConversationKey
         let onJumpToPin: (MessageResponse) -> Void
         let onOpenThread: ((MessageResponse) -> Void)?
         let onPin: (MessageResponse) -> Void
@@ -112,23 +114,33 @@ extension ChatDetailView {
             @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         #endif
 
+        private var usesPinnedMessagesSheet: Bool {
+            // A thread list remains reachable before its first pin and after its
+            // last unpin, when there is no strip to anchor a popover.
+            if scope.threadID != nil { return true }
+            #if os(iOS)
+                return horizontalSizeClass == .compact
+            #else
+                return false
+            #endif
+        }
+
         func body(content: Content) -> some View {
             content
-                #if os(iOS)
-                    .sheet(
-                        isPresented: Binding(
-                            get: { horizontalSizeClass == .compact && showsPinnedMessages },
-                            set: { if horizontalSizeClass == .compact { showsPinnedMessages = $0 } }
-                        )
-                    ) {
-                        ChatPinnedMessagesSheet(
-                            chatID: chatID, controller: pins, canManage: canManagePins(),
-                            onSelect: onJumpToPin, onOpenThread: onOpenThread,
-                            showsVoiceHeader: true
-                        )
-                        .voicePlaybackCover { showsPinnedMessages = false }
-                    }
-                #endif
+                .sheet(
+                    isPresented: Binding(
+                        get: { usesPinnedMessagesSheet && showsPinnedMessages },
+                        set: { if usesPinnedMessagesSheet { showsPinnedMessages = $0 } }
+                    )
+                ) {
+                    ChatPinnedMessagesSheet(
+                        scope: scope, controller: pins, canManage: canManagePins,
+                        onSelect: onJumpToPin,
+                        onOpenThread: scope.threadID == nil ? onOpenThread : nil,
+                        showsVoiceHeader: true
+                    )
+                    .voicePlaybackCover { showsPinnedMessages = false }
+                }
                 .sheet(item: $stickerToView) { selection in
                     StickerPackSheet(
                         stickerID: selection.id, library: store.stickers,
@@ -161,10 +173,12 @@ extension ChatDetailView {
                     if let pin = pinToUnpin {
                         Button("Unpin", role: .destructive) {
                             Task {
-                                guard canManagePins() else { return }
+                                guard canManagePins(), pin.chatId == scope.chatID,
+                                    pin.threadRootId == scope.threadID
+                                else { return }
                                 await pins.unpin(pin)
                                 guard canManagePins(), !Task.isCancelled,
-                                    pins.pinsByChatID[chatID]?.contains(where: { $0.id == pin.id })
+                                    pins.pinsByScope[scope]?.contains(where: { $0.id == pin.id })
                                         == false
                                 else { return }
                                 feedback = AppLanguage.localized("Unpinned")
@@ -178,12 +192,15 @@ extension ChatDetailView {
                 .alert(
                     "Pinned messages",
                     isPresented: Binding(
-                        get: { pins.error != nil && !showsPinnedMessages },
-                        set: { if !$0 { pins.error = nil } })
+                        get: {
+                            pins.errorsByScope[scope] != nil && !showsPinnedMessages
+                                && !isThreadInfoPresented
+                        },
+                        set: { if !$0 { pins.clearError(in: scope) } })
                 ) {
-                    Button("OK") { pins.error = nil }
+                    Button("OK") { pins.clearError(in: scope) }
                 } message: {
-                    Text(pins.error ?? "")
+                    Text(pins.errorsByScope[scope] ?? "")
                 }
         }
     }

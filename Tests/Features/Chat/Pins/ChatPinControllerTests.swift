@@ -6,6 +6,7 @@ import XCTest
 
 @MainActor
 final class ChatPinControllerTests: XCTestCase {
+    private let mainScope = ConversationKey(chatID: "chat")
     func testLateEchoForOldPinCannotRemoveRepinnedMessage() throws {
         let controller = ChatPinController(apiClient: HeldPinAPI(), onInvalidToken: {})
         let old = try pin("message", second: 1)
@@ -19,7 +20,7 @@ final class ChatPinControllerTests: XCTestCase {
         controller.applyRealtimeEvent(addedEvent(replacement))
         controller.applyRealtimeEvent(addedEvent(old))
         controller.applyRealtimeEvent(removal)
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [replacement.id])
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [replacement.id])
     }
 
     func testInflightListReplaysAddsRemovalsEditsAndBulkDeletion() async throws {
@@ -41,11 +42,11 @@ final class ChatPinControllerTests: XCTestCase {
         await api.finishList(0, with: .success(.init(pins: [edited, removed, deleted])))
         await load.value
 
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [added.id, edited.id])
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.last?.message.message, "new preview")
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [added.id, edited.id])
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.last?.message.message, "new preview")
         controller.applyRealtimeEvent(addedEvent(removed))
         controller.applyRealtimeEvent(addedEvent(deleted))
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [added.id, edited.id])
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [added.id, edited.id])
     }
 
     func testSuccessfulMutationsWinOverInflightListWithoutWebsocket() async throws {
@@ -61,15 +62,15 @@ final class ChatPinControllerTests: XCTestCase {
         await controller.pin(new.message)
         await api.finishCreate(1, with: .success(new))
         await add.value
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [new.id, old.id])
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [new.id, old.id])
         let remove = Task { await controller.unpin(old) }
         await api.waitForRequests(3)
         await api.finishDelete(2, with: .success(()))
         await remove.value
         await api.finishList(0, with: .success(.init(pins: [old])))
         await load.value
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [new.id])
-        XCTAssertTrue(controller.pendingMessageIDs.isEmpty)
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [new.id])
+        XCTAssertTrue(controller.pendingByScope[mainScope, default: []].isEmpty)
     }
 
     func testCreateResponseCannotUndoConcurrentEditOrRemoval() async throws {
@@ -82,9 +83,9 @@ final class ChatPinControllerTests: XCTestCase {
             .messageUpdated(edited.message.replacingMessageText("changed")))
         await api.finishCreate(0, with: .success(edited))
         await first.value
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.first?.message.message, "changed")
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.first?.message.message, "changed")
         controller.applyRealtimeEvent(addedEvent(edited))
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.first?.message.message, "changed")
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.first?.message.message, "changed")
 
         let removed = try pin("removed", second: 2)
         let second = Task { await controller.pin(removed.message) }
@@ -93,7 +94,7 @@ final class ChatPinControllerTests: XCTestCase {
             .pinRemoved(.init(chatId: "chat", pinId: removed.id, messageId: removed.message.id)))
         await api.finishCreate(1, with: .success(removed))
         await second.value
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [edited.id])
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [edited.id])
     }
 
     func testResetFencesLateListsMutationsAndAuthenticationFailure() async throws {
@@ -112,13 +113,13 @@ final class ChatPinControllerTests: XCTestCase {
         await api.finishCreate(1, with: .failure(APIError.invalidToken))
         await staleLoad.value
         await staleMutation.value
-        XCTAssertNil(controller.pinsByChatID["chat"])
-        XCTAssertEqual(controller.pendingMessageIDs, [old.message.id])
+        XCTAssertNil(controller.pinsByScope[mainScope])
+        XCTAssertEqual(controller.pendingByScope[mainScope], [old.message.id])
         XCTAssertEqual(invalidations, 0)
-        XCTAssertNil(controller.error)
+        XCTAssertNil(controller.errorsByScope[mainScope])
         await api.finishCreate(2, with: .success(old))
         await current.value
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [old.id])
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [old.id])
     }
 
     func testPartialRealtimeListLoadsAndReconnectReplacesMissedEvents() async throws {
@@ -131,12 +132,12 @@ final class ChatPinControllerTests: XCTestCase {
         await api.waitForRequests(1)
         await api.finishList(0, with: .success(.init(pins: [partial, missing, missing])))
         await load.value
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [missing.id, partial.id])
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [missing.id, partial.id])
         let reconnect = Task { await controller.reconcileAfterReconnect(activeChatIDs: []) }
         await api.waitForRequests(2)
         await api.finishList(1, with: .success(.init(pins: [missing])))
         await reconnect.value
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [missing.id])
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [missing.id])
     }
 
     func testInvalidScopeFailsVisiblyAndRetryInstallsOnlyLivePins() async throws {
@@ -150,9 +151,9 @@ final class ChatPinControllerTests: XCTestCase {
         await api.waitForRequests(1)
         await api.finishList(0, with: .success(.init(pins: [wrong])))
         await load.value
-        XCTAssertTrue(controller.failedChatIDs.contains("chat"))
-        XCTAssertNotNil(controller.error)
-        XCTAssertNil(controller.pinsByChatID["chat"])
+        XCTAssertTrue(controller.failedScopes.contains(mainScope))
+        XCTAssertNotNil(controller.errorsByScope[mainScope])
+        XCTAssertNil(controller.pinsByScope[mainScope])
 
         let expired = try pin("expired", second: 3, expiresAt: .distantPast)
         let live = try pin("live", second: 1)
@@ -160,9 +161,129 @@ final class ChatPinControllerTests: XCTestCase {
         await api.waitForRequests(2)
         await api.finishList(1, with: .success(.init(pins: [expired, live])))
         await retry.value
-        XCTAssertEqual(controller.pinsByChatID["chat"]?.map(\.id), [live.id])
-        XCTAssertTrue(controller.failedChatIDs.isEmpty)
-        XCTAssertNil(controller.error)
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [live.id])
+        XCTAssertTrue(controller.failedScopes.isEmpty)
+        XCTAssertNil(controller.errorsByScope[mainScope])
+    }
+
+    func testThreadSnapshotsReplayLiveChangesWithoutChangingOtherPinScopes() async throws {
+        let api = HeldPinAPI()
+        let controller = ChatPinController(apiClient: api, onInvalidToken: {})
+        let firstScope = ConversationKey(chatID: "chat", threadID: "10")
+        let secondScope = ConversationKey(chatID: "chat", threadID: "20")
+        let main = try pin("main", second: 1)
+        let removed = try threadPin("removed", second: 11, root: "10")
+        let edited = try threadPin("edited", second: 12, root: "10")
+        let added = try threadPin("added", second: 13, root: "10")
+        let other = try threadPin("other", second: 21, root: "20")
+        controller.applyRealtimeEvent(addedEvent(main))
+        controller.applyRealtimeEvent(addedEvent(other))
+        let load = Task { await controller.load(chatID: "chat", threadID: "10") }
+        await api.waitForRequests(1)
+        controller.applyRealtimeEvent(addedEvent(added))
+        controller.applyRealtimeEvent(
+            .threadPinRemoved(
+                .init(
+                    chatId: "chat", pinId: removed.id, messageId: removed.message.id,
+                    threadRootId: "10")))
+        controller.applyRealtimeEvent(
+            .messageUpdated(edited.message.replacingMessageText("edited")))
+        await api.finishList(0, with: .success(.init(pins: [removed, edited])))
+        await load.value
+        XCTAssertEqual(controller.pinsByScope[firstScope]?.map(\.id), [added.id, edited.id])
+        XCTAssertEqual(controller.pinsByScope[firstScope]?.last?.message.message, "edited")
+        XCTAssertEqual(controller.pinsByScope[secondScope]?.map(\.id), [other.id])
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [main.id])
+
+        // A malformed chat event must not cross into a thread collection.
+        controller.applyRealtimeEvent(
+            .pinAdded(
+                .init(
+                    chatId: "chat", pinId: removed.id, messageId: removed.message.id,
+                    threadRootId: "10", pin: removed)))
+        controller.applyRealtimeEvent(addedEvent(removed))
+        XCTAssertEqual(controller.pinsByScope[firstScope]?.map(\.id), [added.id, edited.id])
+        let requestedScopes = await api.requestedScopes()
+        XCTAssertEqual(requestedScopes, [firstScope])
+    }
+
+    func testRootPinMutationsAndFailuresAreIndependentBetweenMainChatAndThread() async throws {
+        let api = HeldPinAPI()
+        let controller = ChatPinController(apiClient: api, onInvalidToken: {})
+        let main = try pin("root", second: 10)
+        let threadScope = ConversationKey(chatID: "chat", threadID: "10")
+        let thread = PinResponse(
+            id: "thread-pin", chatId: "chat", threadRootId: "10", message: main.message,
+            pinnedBy: 1, pinnedAt: Date())
+        let mainCreate = Task { await controller.pin(main.message) }
+        await api.waitForRequests(1)
+        let threadCreate = Task { await controller.pin(thread.message, threadID: "10") }
+        await api.waitForRequests(2)
+        XCTAssertEqual(controller.pendingByScope[mainScope], [main.message.id])
+        XCTAssertEqual(controller.pendingByScope[threadScope], [main.message.id])
+        await api.finishCreate(0, with: .success(main))
+        await api.finishCreate(1, with: .failure(APIError.unavailable))
+        await mainCreate.value
+        await threadCreate.value
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [main.id])
+        XCTAssertNil(controller.pinsByScope[threadScope])
+        XCTAssertNotNil(controller.errorsByScope[threadScope])
+        XCTAssertNil(controller.errorsByScope[mainScope])
+        XCTAssertTrue(controller.pendingByScope[threadScope, default: []].isEmpty)
+
+        let retry = Task { await controller.pin(thread.message, threadID: "10") }
+        await api.waitForRequests(3)
+        await api.finishCreate(2, with: .success(thread))
+        await retry.value
+        let failedDelete = Task { await controller.unpin(thread) }
+        await api.waitForRequests(4)
+        await api.finishDelete(3, with: .failure(APIError.unavailable))
+        await failedDelete.value
+        XCTAssertEqual(controller.pinsByScope[threadScope]?.map(\.id), [thread.id])
+        XCTAssertNotNil(controller.errorsByScope[threadScope])
+        let delete = Task { await controller.unpin(thread) }
+        await api.waitForRequests(5)
+        await api.finishDelete(4, with: .success(()))
+        await delete.value
+        XCTAssertEqual(controller.pinsByScope[threadScope]?.count, 0)
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [main.id])
+        XCTAssertNil(controller.errorsByScope[threadScope])
+        let requestedScopes = await api.requestedScopes()
+        XCTAssertEqual(
+            requestedScopes,
+            [mainScope, threadScope, threadScope, threadScope, threadScope])
+    }
+
+    func testThreadListRejectsAnotherThreadsPinsAndReconnectRefreshesEachScope() async throws {
+        let api = HeldPinAPI()
+        let controller = ChatPinController(apiClient: api, onInvalidToken: {})
+        let firstScope = ConversationKey(chatID: "chat", threadID: "10")
+        let wrong = try threadPin("wrong", second: 21, root: "20")
+        let load = Task { await controller.load(chatID: "chat", threadID: "10") }
+        await api.waitForRequests(1)
+        await api.finishList(0, with: .success(.init(pins: [wrong])))
+        await load.value
+        XCTAssertTrue(controller.failedScopes.contains(firstScope))
+        XCTAssertNil(controller.pinsByScope[firstScope])
+        XCTAssertNil(controller.errorsByScope[mainScope])
+        controller.applyRealtimeEvent(addedEvent(wrong))
+        let reconnect = Task { await controller.reconcileAfterReconnect(activeChatIDs: ["chat"]) }
+        await api.waitForRequests(4)
+        for index in 1...3 { await api.finishList(index, with: .success(.init(pins: []))) }
+        await reconnect.value
+        let scopes = await api.requestedScopes()
+        XCTAssertEqual(
+            Set(scopes.suffix(3)),
+            [mainScope, firstScope, ConversationKey(chatID: "chat", threadID: "20")])
+        XCTAssertTrue(controller.failedScopes.isEmpty)
+    }
+
+    private func threadPin(_ id: String, second: Int, root: String) throws -> PinResponse {
+        PinResponse(
+            id: "pin-\(id)", chatId: "chat", threadRootId: root,
+            message: try TimelineTestFixtures.message(
+                id: UInt64(second), at: second, fields: ["replyRootId": root]),
+            pinnedBy: 1, pinnedAt: Date())
     }
 
     /// The pinned message's server ID is `second`, so ID order matches `createdAt` order.
@@ -174,12 +295,18 @@ final class ChatPinControllerTests: XCTestCase {
     }
 
     private func addedEvent(_ pin: PinResponse) -> RealtimeServerEvent {
-        .pinAdded(.init(chatId: pin.chatId, pinId: pin.id, messageId: pin.message.id, pin: pin))
+        let payload = PinUpdatePayload(
+            chatId: pin.chatId, pinId: pin.id, messageId: pin.message.id,
+            threadRootId: pin.threadRootId, pin: pin)
+        return pin.threadRootId == nil ? .pinAdded(payload) : .threadPinAdded(payload)
     }
 }
 
 private actor HeldPinAPI: ChahuaAPIClient {
     private var requestCount = 0
+    private var scopes: [ConversationKey] = []
+
+    func requestedScopes() -> [ConversationKey] { scopes }
     private var lists: [Int: CheckedContinuation<ListPinsResponse, Error>] = [:]
     private var creates: [Int: CheckedContinuation<PinResponse, Error>] = [:]
     private var deletes: [Int: CheckedContinuation<Void, Error>] = [:]
@@ -241,7 +368,8 @@ private actor HeldPinAPI: ChahuaAPIClient {
     }
 
     // Ignore cancellation deliberately: reset must fence even a transport that returns late.
-    func listPins(chatID: String) async throws -> ListPinsResponse {
+    func listPins(chatID: String, threadID: String?) async throws -> ListPinsResponse {
+        scopes.append(.init(chatID: chatID, threadID: threadID))
         let index = requestCount
         requestCount += 1
         return try await withCheckedThrowingContinuation {
@@ -250,7 +378,10 @@ private actor HeldPinAPI: ChahuaAPIClient {
         }
     }
 
-    func createPin(chatID: String, messageID: MessageID) async throws -> PinResponse {
+    func createPin(chatID: String, threadID: String?, messageID: MessageID) async throws
+        -> PinResponse
+    {
+        scopes.append(.init(chatID: chatID, threadID: threadID))
         let index = requestCount
         requestCount += 1
         return try await withCheckedThrowingContinuation {
@@ -259,7 +390,8 @@ private actor HeldPinAPI: ChahuaAPIClient {
         }
     }
 
-    func deletePin(chatID: String, pinID: String) async throws {
+    func deletePin(chatID: String, threadID: String?, pinID: String) async throws {
+        scopes.append(.init(chatID: chatID, threadID: threadID))
         let index = requestCount
         requestCount += 1
         try await withCheckedThrowingContinuation {

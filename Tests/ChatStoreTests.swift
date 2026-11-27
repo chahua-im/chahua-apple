@@ -6433,7 +6433,7 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
         pendingPolicyGroupInfo = nil
     }
 
-    func listPins(chatID: String) async throws -> ListPinsResponse {
+    func listPins(chatID: String, threadID: String?) async throws -> ListPinsResponse {
         guard conversationPageGroup?.id == chatID else { throw APIError.unavailable }
         return .init(pins: [])
     }
