@@ -706,9 +706,205 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(manifest, [.init(chatID: key.chatID, cursor: "visible")])
     }
 
+    func testInvitationTargetResolvesOnlyAnEligibleDirectChat() async throws {
+        let api = FakeChatAPI()
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        let peer = MemberSummary(uid: 2, username: "Grace", gender: 1)
+        await api.setConversationPageMetadata(
+            group: .init(id: "dm", myRole: .member, kind: .dm, peer: peer))
+        let cases: [(String, GroupInviteDeliveryError)] = [
+            (#"{"peerUid":2,"canDm":true}"#, .noDirectChat),
+            (#"{"peerUid":2,"canDm":true,"dmChatId":"dm","blocking":true}"#, .blocking),
+            (#"{"peerUid":2,"canDm":true,"dmChatId":"dm","blockedBy":true}"#, .blockedBy),
+            (#"{"peerUid":2,"canDm":false,"dmChatId":"dm"}"#, .cannotMessage),
+        ]
+        for (json, expected) in cases {
+            await api.setShareFriendRelationship(
+                try JSONDecoder().decode(FriendRelationshipResponse.self, from: Data(json.utf8)))
+            do {
+                _ = try await store.groupInviteDestination(peerUID: peer.uid)
+                XCTFail("An ineligible recipient must not produce a send destination")
+            } catch let error as GroupInviteDeliveryError {
+                XCTAssertEqual(error, expected)
+            }
+        }
+        await api.setShareFriendRelationship(
+            try JSONDecoder().decode(
+                FriendRelationshipResponse.self,
+                from: Data(#"{"peerUid":2,"canDm":true,"dmChatId":"dm"}"#.utf8)))
+        let destination = try await store.groupInviteDestination(peerUID: peer.uid)
+        XCTAssertEqual(destination.id, "dm")
+        XCTAssertEqual(destination.peer?.uid, peer.uid)
+        XCTAssertEqual(destination.kind, .dm)
+        await api.setConversationPageMetadata(
+            group: .init(
+                id: "dm", myRole: .member, kind: .dm,
+                peer: .init(uid: 3, username: "Other recipient", gender: 0)))
+        do {
+            _ = try await store.groupInviteDestination(peerUID: peer.uid)
+            XCTFail("The resolved DM must belong to the intended recipient")
+        } catch SpeakingWriteError.unavailable {}
+        await api.setConversationPageMetadata(
+            group: .init(id: "dm", myRole: .member, kind: .dm, peer: peer))
+        await api.setShareFriendRelationship(
+            try JSONDecoder().decode(
+                FriendRelationshipResponse.self,
+                from: Data(#"{"peerUid":2,"canDm":false,"dmChatId":"dm"}"#.utf8)))
+        do {
+            try await store.sendGroupInvite(
+                body: .init(
+                    sourceChatId: "group", inviteId: "invite", destinationChatId: "dm",
+                    clientGeneratedId: "denied"), intendedRecipientUID: peer.uid)
+            XCTFail("Dispatch must recheck a relationship changed after confirmation")
+        } catch GroupInviteDeliveryError.cannotMessage {}
+        let sends = await api.recordedInviteSendBodies()
+        XCTAssertTrue(sends.isEmpty)
+    }
+
+    func testInvitationCardRetryReusesCreatedInviteAndIdempotencyKey() async throws {
+        for type in [GroupInviteType.generic, .targeted, .membership] {
+            let api = FakeChatAPI()
+            let store = try inviteStore(api, uid: 2)
+            defer { store.reset() }
+            await api.setConversationPageMetadata(
+                group: .init(id: "group", myRole: .admin, kind: .group))
+            let creation = Task {
+                try await store.createGroupInvite(
+                    body: .init(
+                        chatId: "group", inviteType: type,
+                        targetUid: type == .targeted ? 1 : nil,
+                        requiredChatId: type == .membership ? "prerequisite" : nil))
+            }
+            await api.waitForInviteCreateRequests(1)
+            await api.finishInviteCreate(
+                0, with: .success(try invitePreview(type: type).invite))
+            let invite = try await creation.value
+            let destination: ChatListItem
+            if type == .membership {
+                await api.setConversationPageMetadata(
+                    group: .init(
+                        id: "prerequisite", myRole: .member, kind: .group,
+                        effectiveSpeakingMode: .unrestricted))
+                destination = try await store.groupInviteDestination(chatID: "prerequisite")
+            } else {
+                await api.setConversationPageMetadata(
+                    group: .init(
+                        id: "dm", myRole: .member, kind: .dm,
+                        peer: .init(uid: 1, username: "Recipient", gender: 0)))
+                await api.setShareFriendRelationship(
+                    try JSONDecoder().decode(
+                        FriendRelationshipResponse.self,
+                        from: Data(#"{"peerUid":1,"canDm":true,"dmChatId":"dm"}"#.utf8)))
+                destination = try await store.groupInviteDestination(peerUID: 1)
+            }
+            let attempt = GroupInviteSendAttempt(invite: invite, destination: destination)
+            do {
+                try await store.sendGroupInvite(
+                    body: attempt.body, intendedRecipientUID: type == .targeted ? 1 : nil)
+                XCTFail("The configured first send fails after invitation creation")
+            } catch APIError.unavailable {}
+            let message = try TimelineTestFixtures.message(id: 42, chatID: destination.id, at: 42)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try JSONSerialization.data(withJSONObject: [
+                "invite": JSONSerialization.jsonObject(with: encoder.encode(invite)),
+                "message": JSONSerialization.jsonObject(with: encoder.encode(message)),
+            ])
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            await api.setInviteSendResult(
+                .success(try decoder.decode(SendGroupInviteResponse.self, from: data)))
+            try await store.sendGroupInvite(
+                body: attempt.body, intendedRecipientUID: type == .targeted ? 1 : nil)
+            let creates = await api.recordedInviteCreateBodies()
+            let sends = await api.recordedInviteSendBodies()
+            let plainMessages = await api.sentMessageRequests
+            XCTAssertEqual(creates.count, 1)
+            XCTAssertEqual(creates.first?.inviteType, type)
+            XCTAssertEqual(sends.map(\.inviteId), [invite.id, invite.id])
+            XCTAssertEqual(sends.map(\.destinationChatId), [destination.id, destination.id])
+            XCTAssertEqual(
+                sends.map(\.clientGeneratedId),
+                [attempt.clientGeneratedID, attempt.clientGeneratedID])
+            XCTAssertTrue(
+                plainMessages.isEmpty, "Invitation cards must use the invitation operation")
+        }
+    }
+
+    func testInvitationDestinationsRejectSpeakingRestrictionsAndCancellation() async throws {
+        let api = FakeChatAPI()
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        for mode in [SpeakingMode.readOnly, .repliesOnly] {
+            await api.setConversationPageMetadata(
+                group: .init(
+                    id: "prerequisite", myRole: .member, kind: .group,
+                    effectiveSpeakingMode: mode))
+            do {
+                _ = try await store.groupInviteDestination(chatID: "prerequisite")
+                XCTFail("An invitation card is a main message, not a reply")
+            } catch SpeakingWriteError.restricted(let actual) {
+                XCTAssertEqual(actual, mode)
+            }
+        }
+        store.currentUserProfile = store.currentUserProfile?.withGroupChatWriteRestriction(true)
+        await api.setConversationPageMetadata(
+            group: .init(id: "prerequisite", myRole: .admin, kind: .group))
+        do {
+            _ = try await store.groupInviteDestination(chatID: "prerequisite")
+            XCTFail("Even administrators must obey the account's group-write restriction")
+        } catch SpeakingWriteError.groupChatWriteRestricted {}
+        store.currentUserProfile = store.currentUserProfile?.withGroupChatWriteRestriction(false)
+        await api.setConversationPageMetadata(
+            group: .init(id: "prerequisite", myRole: nil, kind: .group))
+        do {
+            _ = try await store.groupInviteDestination(chatID: "prerequisite")
+            XCTFail("A nonmember cannot send to the prerequisite group")
+        } catch SpeakingWriteError.unavailable {}
+        let cancelled = Task {
+            try await store.sendGroupInvite(
+                body: .init(
+                    sourceChatId: "group", inviteId: "invite",
+                    destinationChatId: "prerequisite", clientGeneratedId: "cancelled"))
+        }
+        cancelled.cancel()
+        do {
+            try await cancelled.value
+            XCTFail("Cancellation must not dispatch an invitation")
+        } catch is CancellationError {}
+        let sends = await api.recordedInviteSendBodies()
+        XCTAssertTrue(sends.isEmpty)
+    }
+
     #if os(macOS)
         private func formControls(in view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap { formControls(in: $0) }
+        }
+
+        private func pressInvitationControl(_ identifier: String, in root: NSView) throws {
+            let identifierSelector = NSSelectorFromString("accessibilityIdentifier")
+            let childrenSelector = NSSelectorFromString("accessibilityChildren")
+            func find(_ value: Any) -> NSObject? {
+                guard let element = value as? NSObject else { return nil }
+                if element.responds(to: identifierSelector),
+                    element.perform(identifierSelector)?.takeUnretainedValue() as? String
+                        == identifier
+                {
+                    return element
+                }
+                let children =
+                    element.responds(to: childrenSelector)
+                    ? element.perform(childrenSelector)?.takeUnretainedValue() as? [Any] : nil
+                for child in children ?? (value as? NSView)?.subviews ?? [] {
+                    if let found = find(child) { return found }
+                }
+                return nil
+            }
+            let element = try XCTUnwrap(find(root))
+            let press = NSSelectorFromString("accessibilityPerformPress")
+            XCTAssertTrue(element.responds(to: press))
+            _ = element.perform(press)
         }
 
         private func clickForm(_ point: NSPoint, in view: NSView) throws {
@@ -920,6 +1116,7 @@ final class ChatStoreTests: XCTestCase {
                     chatID: "group", onBack: {})
             }
             .formDiscardConfirmation(exitGuard)
+            .environment(\.accessibilityEnabled, true)
             let host = NSHostingController(rootView: root.frame(width: 700, height: 800))
             let window = NSWindow(
                 contentRect: CGRect(x: 0, y: 0, width: 700, height: 800),
@@ -933,11 +1130,11 @@ final class ChatStoreTests: XCTestCase {
                 window.close()
             }
             try await Task.sleep(for: .milliseconds(250))
-            try clickForm(NSPoint(x: 253, y: 362), in: host.view)
+            try pressInvitationControl("group-invite-expiry", in: host.view)
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertTrue(exitGuard.isProtected)
             try captureForm(host.view, name: "Invitation draft with expiry")
-            try clickForm(NSPoint(x: 300, y: 401), in: host.view)
+            try pressInvitationControl("group-invite-create", in: host.view)
             await api.waitForInviteCreateRequests(1)
             exitGuard.requestExit {}
             XCTAssertFalse(exitGuard.showsDiscardConfirmation)
@@ -945,7 +1142,7 @@ final class ChatStoreTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertTrue(exitGuard.isProtected)
             try captureForm(host.view, name: "Invitation failure retains draft")
-            try clickForm(NSPoint(x: 230, y: 428), in: host.view)
+            try pressInvitationControl("group-invite-create", in: host.view)
             await api.waitForInviteCreateRequests(2)
             await api.finishInviteCreate(1, with: .success(try invitePreview().invite))
             try await Task.sleep(for: .milliseconds(100))
@@ -1121,12 +1318,15 @@ final class ChatStoreTests: XCTestCase {
 
     private func invitePreview(
         code: String = "code", canJoin: Bool = true, member: Bool = false,
-        used: Bool = false, expired: Bool = false, revoked: Bool = false
+        used: Bool = false, expired: Bool = false, revoked: Bool = false,
+        type: GroupInviteType = .targeted
     ) throws -> GroupInvitePreview {
         var invite: [String: Any] = [
             "id": "invite-\(code)", "chatId": "group", "code": code,
-            "createdAt": "2026-01-01T00:00:00Z", "inviteType": "targeted", "targetUid": 1,
+            "createdAt": "2026-01-01T00:00:00Z", "inviteType": type.rawValue,
         ]
+        if type == .targeted { invite["targetUid"] = 1 }
+        if type == .membership { invite["requiredChatId"] = "prerequisite" }
         if used { invite["usedAt"] = "2026-01-02T00:00:00Z" }
         if expired { invite["expiresAt"] = "2000-01-01T00:00:00Z" }
         if revoked { invite["revokedAt"] = "2026-01-02T00:00:00Z" }
@@ -5845,6 +6045,9 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     private var inviteCreateBodies: [CreateGroupInviteBody] = []
     private var pendingInviteCreates: [Int: CheckedContinuation<GroupInvite, Error>] = [:]
     private var inviteCreateObservers: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var inviteSendBodies: [SendGroupInviteBody] = []
+    private var inviteSendResult: Result<SendGroupInviteResponse, Error> = .failure(
+        APIError.unavailable)
     private(set) var sentMessageRequests: [(chatID: String, body: CreateMessageBody)] = []
     private(set) var attachmentConfigRequests = 0
     private(set) var attachmentUploadRequests = 0
@@ -5906,6 +6109,17 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     }
 
     func recordedInviteCreateBodies() -> [CreateGroupInviteBody] { inviteCreateBodies }
+
+    func sendGroupInvite(body: SendGroupInviteBody) async throws -> SendGroupInviteResponse {
+        inviteSendBodies.append(body)
+        return try inviteSendResult.get()
+    }
+
+    func setInviteSendResult(_ result: Result<SendGroupInviteResponse, Error>) {
+        inviteSendResult = result
+    }
+
+    func recordedInviteSendBodies() -> [SendGroupInviteBody] { inviteSendBodies }
     var chatQueries: [ListChatsQuery] = []
     private var threadQueries: [ListThreadsQuery] = []
     private var receiptVisibility: ReadReceiptVisibility = .friends

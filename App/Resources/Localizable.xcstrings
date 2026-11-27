@@ -1,6 +1,114 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Create and send invitation" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "创建并发送邀请" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "建立並傳送邀請" } }
+      }
+    },
+    "Choose recipient" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择接收人" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "選擇收件者" } }
+      }
+    },
+    "Choose prerequisite group" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择前提群组" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "選擇先決群組" } }
+      }
+    },
+    "Choose destination chat" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择目标聊天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "選擇目標聊天" } }
+      }
+    },
+    "Invitation created. The card has not been confirmed sent. Retry without creating another invitation." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请已创建，但尚未确认卡片已发送。重试不会创建新的邀请。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請已建立，但尚未確認卡片已傳送。重試不會建立新的邀請。" } }
+      }
+    },
+    "Retry sending card" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重试发送卡片" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "重試傳送卡片" } }
+      }
+    },
+    "Send invitation card?" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "发送邀请卡片？" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "傳送邀請卡片？" } }
+      }
+    },
+    "Send an invitation card to %@?" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "向 %@ 发送邀请卡片？" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "向 %@ 傳送邀請卡片？" } }
+      }
+    },
+    "Invitation card sent." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请卡片已发送。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請卡片已傳送。" } }
+      }
+    },
+    "Invitation URL copied." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请网址已复制。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請網址已複製。" } }
+      }
+    },
+    "Direct chats" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "私聊" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "私訊" } }
+      }
+    },
+    "Search direct chats" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索私聊" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "搜尋私訊" } }
+      }
+    },
+    "No eligible direct chats are available." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有可用的符合条件的私聊。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "沒有可用的符合資格的私訊。" } }
+      }
+    },
+    "Invitation destination" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请发送目标" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請傳送目標" } }
+      }
+    },
+    "No eligible direct chat exists for this recipient." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此接收人没有符合条件的私聊。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此收件者沒有符合資格的私訊。" } }
+      }
+    },
+    "Unblock this user before sending an invitation card." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请先取消屏蔽此用户，再发送邀请卡片。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請先解除封鎖此使用者，再傳送邀請卡片。" } }
+      }
+    },
+    "This user does not allow you to send messages." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此用户不允许你发送消息。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此使用者不允許你傳送訊息。" } }
+      }
+    },
+    "You cannot send messages to this user." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "你无法向此用户发送消息。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "你無法向此使用者傳送訊息。" } }
+      }
+    },
     "" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6256,22 +6364,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消選取訊息"
-          }
-        }
-      }
-    },
-    "Destination Group" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "目标群组"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "目標群組"
           }
         }
       }

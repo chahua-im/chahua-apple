@@ -4455,7 +4455,12 @@ final class ChatStore: ObservableObject {
     }
 
     func createGroupInvite(body: CreateGroupInviteBody) async throws -> GroupInvite {
-        try await performGroupRequest(generation: generation) {
+        let requestGeneration = generation
+        let source = try await groupInfo(chatID: body.chatId)
+        guard source.kind == .group, source.myRole == .admin else {
+            throw SpeakingWriteError.unavailable
+        }
+        return try await performGroupRequest(generation: requestGeneration) {
             try await apiClient.createGroupInvite(body: body)
         }
     }
@@ -4466,9 +4471,73 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    func sendGroupInvite(body: SendGroupInviteBody) async throws {
+    /// Resolve the server-authoritative DM, never create one as a side effect of sending an invite.
+    func groupInviteDestination(peerUID: Int32) async throws -> ChatListItem {
         let requestGeneration = generation
-        try await requireSpeakingPermission(chatID: body.destinationChatId, threadID: nil)
+        let relationship = try await friendRelationship(peerUID: peerUID)
+        guard let chatID = relationship.dmChatId else {
+            throw GroupInviteDeliveryError.noDirectChat
+        }
+        try GroupInviteDeliveryError.requireDirectPermission(relationship)
+        let destination = try await checkedGroupInviteDestination(
+            chatID: chatID, relationship: relationship)
+        guard generation == requestGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard destination.kind == .dm, destination.peer?.uid == peerUID else {
+            throw SpeakingWriteError.unavailable
+        }
+        return destination
+    }
+
+    /// Recheck membership, relationship and main-message speaking permission before confirmation and dispatch.
+    func groupInviteDestination(chatID: String) async throws -> ChatListItem {
+        try await checkedGroupInviteDestination(chatID: chatID, relationship: nil)
+    }
+
+    private func checkedGroupInviteDestination(
+        chatID: String, relationship knownRelationship: FriendRelationshipResponse?
+    ) async throws -> ChatListItem {
+        let requestGeneration = generation
+        let info = try await groupInfo(chatID: chatID)
+        guard info.id == chatID, info.myRole != nil,
+            historyCache?.accessRevoked(chatID) != true
+        else { throw SpeakingWriteError.unavailable }
+        if info.kind == .dm {
+            guard let peer = info.peer else { throw SpeakingWriteError.unavailable }
+            let relationship: FriendRelationshipResponse
+            if let knownRelationship {
+                guard knownRelationship.peerUid == peer.uid else {
+                    throw SpeakingWriteError.unavailable
+                }
+                relationship = knownRelationship
+            } else {
+                relationship = try await friendRelationship(peerUID: peer.uid)
+            }
+            guard let directChatID = relationship.dmChatId else {
+                throw GroupInviteDeliveryError.noDirectChat
+            }
+            try GroupInviteDeliveryError.requireDirectPermission(relationship)
+            guard directChatID == chatID else { throw SpeakingWriteError.unavailable }
+        } else {
+            try await requireSpeakingPermission(chatID: chatID, threadID: nil)
+        }
+        guard generation == requestGeneration, !Task.isCancelled else { throw CancellationError() }
+        return .init(
+            id: info.id, name: info.name, avatar: info.avatar, unreadCount: 0,
+            archived: chat(id: info.id)?.archived ?? false, kind: info.kind, peer: info.peer,
+            membershipMessagePolicy: info.membershipMessagePolicy)
+    }
+
+    func sendGroupInvite(body: SendGroupInviteBody, intendedRecipientUID: Int32? = nil) async throws
+    {
+        let requestGeneration = generation
+        if let intendedRecipientUID {
+            let destination = try await groupInviteDestination(peerUID: intendedRecipientUID)
+            guard destination.id == body.destinationChatId else {
+                throw SpeakingWriteError.unavailable
+            }
+        } else {
+            _ = try await groupInviteDestination(chatID: body.destinationChatId)
+        }
         _ = try await performGroupRequest(generation: requestGeneration) {
             try await apiClient.sendGroupInvite(body: body)
         }
