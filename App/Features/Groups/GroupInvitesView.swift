@@ -21,6 +21,9 @@ struct GroupInvitesView: View {
     @State private var loading = false
     @State private var busy = false
     @State private var invites: [GroupInvite] = []
+    @State private var nextCursor: String?
+    @State private var loadingMore = false
+    @State private var pageError: String?
     @State private var type = GroupInviteType.generic
     @State private var target: MemberSummary?
     @State private var requiredGroup: SocialGroupSummary?
@@ -144,6 +147,14 @@ struct GroupInvitesView: View {
                         }
                         .padding(.vertical, 6)
                     }
+                    if loadingMore {
+                        ProgressView("Loading invitations…")
+                    } else if let pageError {
+                        Text(pageError).foregroundStyle(.secondary)
+                        Button("Retry") { Task { await load(more: true) } }
+                    } else if nextCursor != nil {
+                        Button("Load More") { Task { await load(more: true) } }
+                    }
                 }
             } else if !loading && error == nil {
                 Text("Only group administrators can manage invitations.")
@@ -151,7 +162,7 @@ struct GroupInvitesView: View {
             if busy { ProgressView() }
             if let notice { Text(notice).foregroundStyle(.secondary) }
         }
-        .disabled(busy || !isCurrentSession)
+        .disabled(busy || loading || loadingMore || !isCurrentSession)
         .navigationTitle("Group Invitations")
         .formBackProtection(exitGuard, onBack: onBack)
         .onChange(of: isDirty, initial: true) { _, _ in refreshExitProtection() }
@@ -162,6 +173,8 @@ struct GroupInvitesView: View {
                 operationTask?.cancel()
                 revoking = nil
                 invites = []
+                nextCursor = nil
+                pageError = nil
             }
             refreshExitProtection()
         }
@@ -175,6 +188,8 @@ struct GroupInvitesView: View {
             operationTask?.cancel()
             revoking = nil
             invites = []
+            nextCursor = nil
+            pageError = nil
             refreshExitProtection()
         }
         .task(id: chatID) { await load() }
@@ -224,11 +239,17 @@ struct GroupInvitesView: View {
             accountID: accountUID, sessionRevision: sessionRevision)
     }
 
-    private func load() async {
-        guard isCurrentSession, !accessRevoked, !loading, !busy else { return }
-        loading = true
-        error = nil
-        defer { loading = false }
+    private func load(more: Bool = false) async {
+        guard isCurrentSession, !accessRevoked, !loading, !loadingMore, !busy else { return }
+        let cursor = more ? nextCursor : nil
+        guard !more || cursor != nil else { return }
+        if more { loadingMore = true } else { loading = true }
+        pageError = nil
+        if !more { error = nil }
+        defer {
+            loading = false
+            loadingMore = false
+        }
         do {
             let info = try await store.groupInfo(chatID: chatID)
             guard isCurrentSession, !accessRevoked, !Task.isCancelled else { return }
@@ -237,12 +258,23 @@ struct GroupInvitesView: View {
                 invites = []
                 return
             }
-            let page = try await store.listGroupInvites(chatID: chatID)
+            let page = try await store.listGroupInvites(chatID: chatID, after: cursor)
             guard authorized, !Task.isCancelled else { return }
-            invites = page.invites
+            // An unchanged cursor must wait for explicit Retry, not loop forever.
+            guard cursor == nil || page.nextCursor != cursor else {
+                throw APIError.unexpectedResponse
+            }
+            var seen = more ? Set(invites.map(\.id)) : Set<String>()
+            let rows = page.invites.filter { $0.isActive && seen.insert($0.id).inserted }
+            if more { invites.append(contentsOf: rows) } else { invites = rows }
+            nextCursor = page.nextCursor
         } catch is CancellationError {} catch {
             guard isCurrentSession, !accessRevoked, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            if more {
+                pageError = error.localizedDescription
+            } else {
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -266,7 +298,8 @@ struct GroupInvitesView: View {
                     requiredChatId: type == .membership ? requiredGroup?.id : nil,
                     expiresAt: expires ? expiry : nil))
             guard authorized, !Task.isCancelled else { return }
-            invites.insert(invite, at: 0)
+            invites.removeAll { $0.id == invite.id }
+            if invite.isActive { invites.insert(invite, at: 0) }
             type = .generic
             target = nil
             requiredGroup = nil

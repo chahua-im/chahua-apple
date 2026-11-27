@@ -35,6 +35,12 @@ public struct GroupInvitePreview: Codable, Sendable {
 
 public struct GroupInvitesPage: Codable, Sendable {
     public let invites: [GroupInvite]
+    public let nextCursor: String?
+
+    public init(invites: [GroupInvite], nextCursor: String? = nil) {
+        self.invites = invites
+        self.nextCursor = nextCursor
+    }
 }
 
 public struct CreateGroupResponse: Codable, Sendable {
@@ -112,7 +118,8 @@ public protocol GroupAPIClient: Sendable {
     func createGroup(name: String) async throws -> CreateGroupResponse
     func previewGroupInvite(code: String) async throws -> GroupInvitePreview
     func redeemGroupInvite(code: String) async throws -> GroupInfoResponse
-    func listGroupInvites(chatID: String) async throws -> GroupInvitesPage
+    func listGroupInvites(chatID: String, activeOnly: Bool, after: String?) async throws
+        -> GroupInvitesPage
     func createGroupInvite(body: CreateGroupInviteBody) async throws -> GroupInvite
     func revokeGroupInvite(id: String) async throws
     func sendGroupInvite(body: SendGroupInviteBody) async throws -> SendGroupInviteResponse
@@ -134,7 +141,9 @@ extension GroupAPIClient {
     public func redeemGroupInvite(code: String) async throws -> GroupInfoResponse {
         throw APIError.unavailable
     }
-    public func listGroupInvites(chatID: String) async throws -> GroupInvitesPage {
+    public func listGroupInvites(chatID: String, activeOnly: Bool, after: String?) async throws
+        -> GroupInvitesPage
+    {
         throw APIError.unavailable
     }
     public func createGroupInvite(body: CreateGroupInviteBody) async throws -> GroupInvite {
@@ -183,10 +192,14 @@ extension ChahuaClient {
             decoding: RedeemGroupInviteResponse.self)
         return response.chat
     }
-    public func listGroupInvites(chatID: String) async throws -> GroupInvitesPage {
-        let query = [
+    public func listGroupInvites(chatID: String, activeOnly: Bool, after: String?) async throws
+        -> GroupInvitesPage
+    {
+        var query = [
             URLQueryItem(name: "groupId", value: chatID), URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "activeOnly", value: String(activeOnly)),
         ]
+        if let after { query.append(URLQueryItem(name: "after", value: after)) }
         return try await send(
             HTTPRequestSpec(method: .get, path: ["invites"], query: query),
             decoding: GroupInvitesPage.self)

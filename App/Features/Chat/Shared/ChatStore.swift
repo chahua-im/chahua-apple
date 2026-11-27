@@ -4448,9 +4448,9 @@ final class ChatStore: ObservableObject {
                 membershipMessagePolicy: info.membershipMessagePolicy)
     }
 
-    func listGroupInvites(chatID: String) async throws -> GroupInvitesPage {
+    func listGroupInvites(chatID: String, after: String? = nil) async throws -> GroupInvitesPage {
         try await performGroupRequest(generation: generation) {
-            try await apiClient.listGroupInvites(chatID: chatID)
+            try await apiClient.listGroupInvites(chatID: chatID, activeOnly: true, after: after)
         }
     }
 

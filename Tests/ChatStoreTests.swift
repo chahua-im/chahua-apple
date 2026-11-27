@@ -5717,7 +5717,9 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
 
     func recordedGroupUpdateBodies() -> [UpdateGroupBody] { groupUpdateBodies }
 
-    func listGroupInvites(chatID: String) async throws -> GroupInvitesPage {
+    func listGroupInvites(chatID: String, activeOnly: Bool, after: String?) async throws
+        -> GroupInvitesPage
+    {
         try JSONDecoder().decode(GroupInvitesPage.self, from: Data(#"{"invites":[]}"#.utf8))
     }
 

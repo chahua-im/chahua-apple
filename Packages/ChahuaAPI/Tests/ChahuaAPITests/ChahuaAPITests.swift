@@ -1327,6 +1327,33 @@ final class ChahuaAPITests: XCTestCase {
                 .queryItems,
             [URLQueryItem(name: "inviteCode", value: "code")])
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer candidate")
+
+        // Active-list continuation must preserve the opaque timestamp/ID cursor
+        // through URL query encoding.
+        let cursor = "2026-09-01T01:02:03+00:00|42"
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let firstPage = String(
+            decoding: try encoder.encode(
+                GroupInvitesPage(invites: [denied.invite], nextCursor: cursor)),
+            as: UTF8.self)
+        StubURLProtocol.handler = { request in
+            requests.append(request)
+            let query =
+                URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(query.first { $0.name == "activeOnly" }?.value, "true")
+            if let after = query.first(where: { $0.name == "after" }) {
+                XCTAssertEqual(after.value, cursor)
+                return (200, #"{"invites":[]}"#)
+            }
+            return (200, firstPage)
+        }
+        let first = try await client.listGroupInvites(chatID: "group", activeOnly: true, after: nil)
+        XCTAssertEqual(first.invites.first?.id, denied.invite.id)
+        let last = try await client.listGroupInvites(
+            chatID: "group", activeOnly: true, after: try XCTUnwrap(first.nextCursor))
+        XCTAssertTrue(last.invites.isEmpty)
+        XCTAssertNil(last.nextCursor)
     }
 
     func testInvitePreviewRejectsMissingAndNonBooleanEligibility() async throws {
