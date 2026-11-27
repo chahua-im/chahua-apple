@@ -9,9 +9,22 @@ final class DirectorySearchModel: ObservableObject {
         case idle, loading, loaded, failed
     }
 
+    enum InviteIssue: Equatable {
+        case missing, invalid, inactive
+
+        var message: String {
+            switch self {
+            case .missing: AppLanguage.localized("This invitation could not be found.")
+            case .invalid: AppLanguage.localized("This invitation code or URL is invalid.")
+            case .inactive: AppLanguage.localized("This invitation has expired or been revoked.")
+            }
+        }
+    }
+
     @Published private(set) var people: [MemberSummary] = []
     @Published private(set) var groups: [SocialGroupSummary] = []
     @Published private(set) var invite: GroupInvitePreview?
+    @Published private(set) var inviteIssue: InviteIssue?
     @Published private(set) var peoplePhase: Phase = .idle
     @Published private(set) var groupsPhase: Phase = .idle
     @Published private(set) var invitePhase: Phase = .idle
@@ -176,6 +189,7 @@ final class DirectorySearchModel: ObservableObject {
         people = []
         groups = []
         invite = nil
+        inviteIssue = nil
         inviteCode = nil
         peoplePhase = .idle
         groupsPhase = .idle
@@ -246,18 +260,41 @@ final class DirectorySearchModel: ObservableObject {
             do {
                 let response = try await store.previewGroupInvite(code: code)
                 guard current(token) else { return }
+                guard response.invite.code == code else { throw APIError.unexpectedResponse }
                 invite = response
                 invitePhase = .loaded
             } catch {
                 guard current(token) else { return }
-                invitePhase = .failed
+                let status: Int?
+                switch error {
+                case APIError.http(let value, _), APIError.invalidResponse(let value):
+                    status = value
+                default: status = nil
+                }
+                switch status {
+                case 400, 404:
+                    // A generated-looking username or UID is still an ordinary directory search.
+                    // Only an explicit link warrants a not-found/invalid invitation result.
+                    inviteIssue = code != term ? (status == 400 ? .invalid : .missing) : nil
+                    invitePhase = .loaded
+                case 410:
+                    inviteIssue = .inactive
+                    invitePhase = .loaded
+                default:
+                    invitePhase = .failed
+                }
             }
         }
     }
 
     private static func inviteCode(in value: String) -> String? {
         guard let code = GroupInviteLink.code(from: value) else { return nil }
-        // Links have an explicit invite route; bare usernames only resemble codes at 8–12 characters.
-        return code != value || (8...12).contains(code.count) ? code : nil
+        // Only generated ASCII alphanumeric codes warrant speculative directory lookups.
+        return code != value
+            || ((8...12).contains(code.utf8.count)
+                && code.utf8.allSatisfy {
+                    (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                })
+            ? code : nil
     }
 }

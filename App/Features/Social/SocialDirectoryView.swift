@@ -11,6 +11,9 @@ struct SocialDirectoryView: View {
 
     @State private var query = ""
     @StateObject private var model: DirectorySearchModel
+    @StateObject private var inviteExitGuard = FormExitGuard()
+    @State private var selectedInviteCode = ""
+    @State private var showsJoinGroup = false
 
     init(
         currentUserID: Int32, store: ChatStore, usersOnly: Bool = false,
@@ -25,7 +28,7 @@ struct SocialDirectoryView: View {
         _model = StateObject(
             wrappedValue: DirectorySearchModel(
                 currentUserID: currentUserID, store: store,
-                includesGroups: !usersOnly, includesInvites: false))
+                includesGroups: !usersOnly, includesInvites: !usersOnly))
     }
 
     var body: some View {
@@ -39,6 +42,44 @@ struct SocialDirectoryView: View {
                         ? "Find a user to inspect their profile and add as a friend."
                         : "Search people and groups you have joined. This does not search message history."
                 )
+                if !usersOnly {
+                    Text("Enter a group name, username, UID, invite code or invite link")
+                }
+            }
+            if !usersOnly,
+                model.invite != nil || model.inviteIssue != nil
+                    || model.invitePhase == .loading || model.invitePhase == .failed
+            {
+                Section("Invites") {
+                    if let invite = model.invite, let code = model.inviteCode {
+                        Button {
+                            guard model.canOpenInvite(code) else { return }
+                            selectedInviteCode = code
+                            showsJoinGroup = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                AvatarView(
+                                    url: invite.chat.avatar.flatMap(URL.init(string:)),
+                                    displayName: invite.chat.name ?? code, diameter: 40)
+                                VStack(alignment: .leading) {
+                                    Text(invite.chat.name ?? code).foregroundStyle(.primary)
+                                    Text(code).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "link").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if let issue = model.inviteIssue {
+                        Text(issue.message).foregroundStyle(.secondary)
+                    }
+                    if model.invitePhase == .loading {
+                        ProgressView("Searching…")
+                    } else if model.invitePhase == .failed {
+                        Text("Could not load invite").foregroundStyle(.secondary)
+                        Button("Retry") { model.retryInvite() }
+                    }
+                }
             }
             if !usersOnly,
                 !model.groups.isEmpty || model.groupsPhase == .loading
@@ -95,7 +136,8 @@ struct SocialDirectoryView: View {
             }
             if let error = model.openingError { Text(error).foregroundStyle(.red) }
             if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                model.isSettled, model.people.isEmpty, model.groups.isEmpty
+                model.isSettled, model.people.isEmpty, model.groups.isEmpty,
+                model.invite == nil, model.inviteIssue == nil
             {
                 Text("No results found").foregroundStyle(.secondary)
             }
@@ -104,6 +146,25 @@ struct SocialDirectoryView: View {
         .onAppear { model.start() }
         .onDisappear { model.stop() }
         .onChange(of: query) { _, value in model.search(value) }
+        .sheet(isPresented: $showsJoinGroup, onDismiss: { inviteExitGuard.invalidate() }) {
+            NavigationStack {
+                JoinGroupView(
+                    store: store, exitGuard: inviteExitGuard, initialCode: selectedInviteCode
+                ) { chat in
+                    showsJoinGroup = false
+                    onOpenChat(chat)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            inviteExitGuard.requestExit { showsJoinGroup = false }
+                        }
+                    }
+                }
+            }
+            .interactiveDismissDisabled(inviteExitGuard.isProtected)
+            .formDiscardConfirmation(inviteExitGuard)
+        }
     }
 }
 

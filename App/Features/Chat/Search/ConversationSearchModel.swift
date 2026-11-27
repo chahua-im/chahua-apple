@@ -130,7 +130,7 @@ final class ConversationSearchModel: ObservableObject {
 
     var isEmpty: Bool {
         !normalizedQuery.isEmpty && chats.isEmpty && groups.isEmpty && directory.people.isEmpty
-            && directory.invite == nil && directory.isSettled
+            && directory.invite == nil && directory.inviteIssue == nil && directory.isSettled
             && Scope.allCases.allSatisfy {
                 let page = state(for: $0)
                 return !page.isLoading && !page.failed && !page.hasMore

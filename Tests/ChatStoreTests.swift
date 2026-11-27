@@ -957,6 +957,168 @@ final class ChatStoreTests: XCTestCase {
         }
     #endif
 
+    func testDirectoryInvitationDetectionMatchesGeneratedCodesAndApplicationOrigin() throws {
+        for value in ["abcdefgh", "ABC123def456", "12345678"] {
+            XCTAssertEqual(GroupInviteLink.code(from: value), value)
+        }
+        for value in [
+            "https://chahua.app/chats/join/abcdefgh",
+            "https://chahua.app:443/chats/join/abcdefgh/",
+            "/chats/join/abcdefgh?source=search#preview",
+            "https://chahua.app/chats/join/%61bcdefgh",
+        ] {
+            XCTAssertEqual(GroupInviteLink.code(from: value), "abcdefgh")
+        }
+        for value in [
+            "https://other.app/chats/join/abcdefgh",
+            "//other.app/chats/join/abcdefgh",
+            "http://chahua.app/chats/join/abcdefgh",
+            "https://chahua.app:444/chats/join/abcdefgh",
+            "https://user@chahua.app/chats/join/abcdefgh",
+            "/chats//join/abcdefgh", "/chats/join/abc%2Fdef", "/chats/join/abcdefgh/extra",
+        ] {
+            XCTAssertNil(GroupInviteLink.code(from: value), value)
+        }
+        let api = FakeChatAPI()
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        let model = DirectorySearchModel(currentUserID: 1, store: store)
+        model.start()
+        defer { model.stop() }
+        for value in [
+            "short", "abcdefghijklm", "eight---", "你好你好你好你好",
+            "https://other.app/chats/join/abcdefgh",
+        ] {
+            model.search(value)
+            XCTAssertNil(model.inviteCode, value)
+        }
+        model.search("abcdefgh")
+        XCTAssertEqual(model.inviteCode, "abcdefgh")
+        model.search("/chats/join/short")
+        XCTAssertEqual(
+            model.inviteCode, "short", "Explicit links need not resemble generated codes")
+    }
+
+    func testDirectoryInvitationOutcomesPreserveHealthyResults() async throws {
+        let outcomes: [(String, Int, DirectorySearchModel.InviteIssue?)] = [
+            ("abcdefgh", 404, nil),
+            ("abcdefgh", 400, nil),
+            ("/chats/join/abcdefgh", 404, DirectorySearchModel.InviteIssue.missing),
+            ("/chats/join/abcdefgh", 400, .invalid),
+            ("abcdefgh", 410, .inactive),
+            ("/chats/join/abcdefgh", 503, nil),
+        ]
+        for (query, status, issue) in outcomes {
+            let api = FakeChatAPI()
+            let store = try inviteStore(api)
+            defer { store.reset() }
+            let model = DirectorySearchModel(currentUserID: 1, store: store)
+            model.start()
+            defer { model.stop() }
+            model.search(query)
+            await api.waitForInvitePreviewRequests(1)
+            await api.finishInvitePreview(
+                0, with: .failure(APIError.invalidResponse(statusCode: status)))
+            try await settleDirectory(model)
+            XCTAssertEqual(model.inviteIssue, issue)
+            XCTAssertEqual(model.invitePhase, status == 503 ? .failed : .loaded)
+            XCTAssertEqual(model.people.map(\.uid), [42])
+            XCTAssertEqual(model.groups.map(\.id), ["directory-group"])
+            XCTAssertEqual(model.peoplePhase, .loaded)
+            XCTAssertEqual(model.groupsPhase, .loaded)
+            XCTAssertFalse(model.canOpenInvite("abcdefgh"))
+            let redemptions = await api.recordedInviteRedeemCodes()
+            XCTAssertTrue(redemptions.isEmpty)
+        }
+    }
+
+    func testDirectoryInvitationPreviewOpensExistingJoinFlowWithoutRedeeming() async throws {
+        let api = FakeChatAPI()
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        let model = ConversationSearchModel(currentUserID: 1, store: store)
+        model.query = "https://chahua.app/chats/join/abcdefgh"
+        model.start()
+        defer { model.stop() }
+        await api.waitForInvitePreviewRequests(1)
+        await api.finishInvitePreview(0, with: .success(try invitePreview(code: "abcdefgh")))
+        try await settleDirectory(model.directory)
+        XCTAssertTrue(model.resultIDs.contains(.invite("abcdefgh")))
+        var openedCode: String?
+        model.open(
+            .invite("abcdefgh"), onOpenChat: { _ in XCTFail("Search must not join") },
+            onOpenProfile: { _ in XCTFail("Wrong result") }, onOpenInvite: { openedCode = $0 })
+        XCTAssertEqual(openedCode, "abcdefgh")
+        let join = JoinGroupModel(store: store, initialCode: try XCTUnwrap(openedCode))
+        XCTAssertEqual(join.parsedCode, "abcdefgh")
+        XCTAssertFalse(join.canSubmit, "Joining still requires the existing join flow's preview")
+        let writes = await api.recordedInviteRedeemCodes()
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testDirectoryInvitationRetryAndLateResponsesRespectQueryAndAccount() async throws {
+        let api = FakeChatAPI()
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        let model = DirectorySearchModel(currentUserID: 1, store: store)
+        model.start()
+        defer { model.stop() }
+        model.search("abcdefgh")
+        await api.waitForInvitePreviewRequests(1)
+        model.search("ijklmnop")
+        await api.waitForInvitePreviewRequests(2)
+        await api.finishInvitePreview(1, with: .failure(APIError.unavailable))
+        try await settleDirectory(model)
+        XCTAssertEqual(model.invitePhase, .failed)
+        model.retryInvite()
+        await api.waitForInvitePreviewRequests(3)
+        await api.finishInvitePreview(2, with: .success(try invitePreview(code: "ijklmnop")))
+        try await settleDirectory(model)
+        await api.finishInvitePreview(0, with: .success(try invitePreview(code: "abcdefgh")))
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(model.invite?.invite.code, "ijklmnop")
+        XCTAssertTrue(model.canOpenInvite("ijklmnop"))
+        model.search("qrstuvwx")
+        await api.waitForInvitePreviewRequests(4)
+        store.currentUserProfile = nil
+        await api.finishInvitePreview(3, with: .success(try invitePreview(code: "qrstuvwx")))
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(model.isAvailable)
+        XCTAssertNil(model.invite)
+        XCTAssertNil(model.inviteIssue)
+        XCTAssertFalse(model.canOpenInvite("qrstuvwx"))
+    }
+
+    func testDirectoryUsersOnlyDoesNotResolveInvitations() async throws {
+        let api = FakeChatAPI()
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        let model = DirectorySearchModel(
+            currentUserID: 1, store: store, includesGroups: false, includesInvites: false)
+        model.start()
+        defer { model.stop() }
+        model.search("https://chahua.app/chats/join/abcdefgh")
+        try await settleDirectory(model)
+        XCTAssertEqual(model.people.map(\.uid), [42])
+        XCTAssertTrue(model.groups.isEmpty)
+        XCTAssertNil(model.inviteCode)
+        let reads = await api.recordedInvitePreviewCodes()
+        XCTAssertTrue(reads.isEmpty)
+    }
+
+    private func settleDirectory(_ model: DirectorySearchModel) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while model.peoplePhase == .loading || model.groupsPhase == .loading
+            || model.invitePhase == .loading
+        {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Directory search did not settle")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     private func invitePreview(
         code: String = "code", canJoin: Bool = true, member: Bool = false,
         used: Bool = false, expired: Bool = false, revoked: Bool = false
@@ -5756,6 +5918,20 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     private var pendingInviteRedemptions: [Int: CheckedContinuation<GroupInfoResponse, Error>] = [:]
     private var invitePreviewObservers: [Int: CheckedContinuation<Void, Never>] = [:]
     private var inviteRedeemObservers: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    func searchUsers(query: String) async throws -> SearchUsersResponse {
+        try JSONDecoder().decode(
+            SearchUsersResponse.self,
+            from: Data(
+                #"{"members":[{"uid":42,"username":"Directory person","gender":0}],"excluded":[]}"#
+                    .utf8))
+    }
+
+    func searchJoinedGroups(query: String, after: String?) async throws -> SocialGroupsResponse {
+        try JSONDecoder().decode(
+            SocialGroupsResponse.self,
+            from: Data(#"{"groups":[{"id":"directory-group","name":"Directory group"}]}"#.utf8))
+    }
 
     func previewGroupInvite(code: String) async throws -> GroupInvitePreview {
         let index = invitePreviewCodes.count

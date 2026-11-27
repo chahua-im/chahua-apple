@@ -108,7 +108,8 @@ struct ConversationSearchView: View {
     @ViewBuilder
     private var invitesSection: some View {
         let directory = model.directory
-        if directory.invite != nil || directory.invitePhase == .loading
+        if directory.invite != nil || directory.inviteIssue != nil
+            || directory.invitePhase == .loading
             || directory.invitePhase == .failed
         {
             VStack(alignment: .leading, spacing: 8) {
@@ -131,6 +132,9 @@ struct ConversationSearchView: View {
                             Image(systemName: "link").foregroundStyle(.secondary)
                         }
                     }
+                }
+                if let issue = directory.inviteIssue {
+                    Text(issue.message).font(.callout).foregroundStyle(.secondary)
                 }
                 sectionStatus(
                     directory.invitePhase, failure: "Could not load invite",

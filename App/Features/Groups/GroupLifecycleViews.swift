@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 
 nonisolated enum GroupInviteLink {
+    @MainActor
     static func code(from value: String) -> String? {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if !value.isEmpty,
@@ -11,13 +12,19 @@ nonisolated enum GroupInviteLink {
         {
             return value
         }
-        guard let components = URLComponents(string: value),
-            components.scheme == nil
-                || ["https", "http"].contains(components.scheme?.lowercased() ?? "")
+        let origin = AppConfiguration.applicationURL
+        guard let url = URL(string: value, relativeTo: origin)?.absoluteURL,
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+            components.scheme?.lowercased() == origin.scheme?.lowercased(),
+            components.host?.lowercased() == origin.host?.lowercased(),
+            (components.port ?? 443) == (origin.port ?? 443),
+            components.user == nil, components.password == nil
         else { return nil }
-        let parts = components.path.split(separator: "/")
-        guard parts.count == 3, parts[0] == "chats", parts[1] == "join",
-            let code = String(parts[2]).removingPercentEncoding, !code.isEmpty,
+        let parts = components.percentEncodedPath.split(
+            separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 4 || (parts.count == 5 && parts[4].isEmpty),
+            parts[0].isEmpty, parts[1] == "chats", parts[2] == "join",
+            let code = String(parts[3]).removingPercentEncoding, !code.isEmpty,
             code.rangeOfCharacter(
                 from: CharacterSet(charactersIn: "/?#:").union(.whitespacesAndNewlines)) == nil
         else { return nil }
