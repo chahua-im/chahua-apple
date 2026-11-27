@@ -32,11 +32,9 @@ struct ReadReceiptPrivacySettingsView: View {
                         ReadReceiptPrivacyNote()
                     }
                     Section {
-                        exceptionsPlaceholder
+                        PrivacyExceptionsEditor(store: store, kind: .readReceipts)
                     } header: {
                         Text("Exceptions")
-                    } footer: {
-                        exceptionsNote
                     }
                 }
                 .formStyle(.grouped)
@@ -59,16 +57,13 @@ struct ReadReceiptPrivacySettingsView: View {
                         }
                         VStack(alignment: .leading, spacing: 8) {
                             sectionLabel("Exceptions")
-                            exceptionsPlaceholder
+                            PrivacyExceptionsEditor(store: store, kind: .readReceipts)
                                 .frame(
                                     maxWidth: .infinity, minHeight: optionRowHeight,
                                     alignment: .leading
                                 )
                                 .padding(.horizontal, 14)
                                 .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
-                            exceptionsNote
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, usesSplitLayout ? 4 : 0)
                         }
                     }
                     .frame(maxWidth: 620)
@@ -120,20 +115,6 @@ struct ReadReceiptPrivacySettingsView: View {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 4)
-    }
-
-    private var exceptionsPlaceholder: some View {
-        HStack {
-            Text("Never Share With")
-            Spacer()
-            Text("Coming soon")
-        }
-        .foregroundStyle(.secondary)
-    }
-
-    private var exceptionsNote: some View {
-        Text("Exceptions are not available yet.")
-            .font(.footnote)
     }
 
     private func retryLoad() {
@@ -216,7 +197,7 @@ struct FriendPrivacySettingsView: View {
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
-        .task(id: store.currentUserProfile?.uid) {
+        .task(id: "\(store.currentUserProfile?.uid ?? 0)-\(store.sessionRevision)") {
             async let receipts: Void = model.load()
             async let presence: Void = presenceModel.load()
             _ = await (receipts, presence)

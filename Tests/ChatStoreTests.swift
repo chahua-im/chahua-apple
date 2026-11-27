@@ -14,6 +14,89 @@ import XCTest
 
 @MainActor
 final class ChatStoreTests: XCTestCase {
+    func testPrivacyExceptionsRoundTripRetryAndInheritForBothPolicies() async throws {
+        let api = FakeChatAPI()
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        defer { store.reset() }
+        store.currentUserProfile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":0,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        let user = MemberSummary(uid: 17, username: "Friend", gender: 0)
+        func settle(_ model: PrivacyExceptionsModel) async throws {
+            for _ in 0..<100 {
+                if !model.isSaving { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("Privacy write did not settle")
+        }
+        for kind in PrivacyExceptionKind.allCases {
+            let model = PrivacyExceptionsModel(store: store, kind: kind)
+            await model.load()
+            XCTAssertEqual(model.rows, [])
+            await api.setPrivacyWriteFailure(true)
+            model.save(user: user, share: true)
+            model.save(user: user, share: false)
+            try await settle(model)
+            XCTAssertTrue(model.saveFailed)
+            XCTAssertEqual(model.rows, [])
+            await api.setPrivacyWriteFailure(false)
+            model.retrySave()
+            try await settle(model)
+            XCTAssertEqual(model.rows, [.init(user: user, share: true)])
+            model.save(user: user, share: false)
+            try await settle(model)
+            XCTAssertEqual(model.rows, [.init(user: user, share: false)])
+            model.save(user: user, share: nil)
+            try await settle(model)
+            XCTAssertEqual(model.rows, [])
+            switch kind {
+            case .presence:
+                let settings = try await store.friendPresenceSettings(peerUID: user.uid)
+                XCTAssertEqual(settings.override, .inherit)
+            case .readReceipts:
+                let settings = try await store.friendReadReceiptSettings(peerUID: user.uid)
+                XCTAssertEqual(settings.override, .inherit)
+            }
+            model.save(user: user, share: true)
+            try await settle(model)
+            model.clear()
+            try await settle(model)
+            XCTAssertEqual(model.rows, [])
+            await model.load()
+            XCTAssertEqual(model.rows, [])
+        }
+        let writes = await api.privacyWriteCount
+        XCTAssertEqual(
+            writes, 12, "Duplicate taps are ignored; retry retains the original share choice")
+    }
+
+    func testPrivacyExceptionsDiscardLateAccountWriteAndResetFailure() async throws {
+        let api = FakeChatAPI()
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        defer { store.reset() }
+        store.currentUserProfile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":0,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        let model = PrivacyExceptionsModel(store: store, kind: .presence)
+        await model.load()
+        await api.holdPrivacyWrite()
+        model.save(user: .init(uid: 17, gender: 0), share: false)
+        await api.waitForPrivacyWrite()
+        store.reset()
+        XCTAssertNil(model.rows)
+        XCTAssertFalse(model.isSaving)
+        await api.releasePrivacyWrite()
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertNil(model.rows, "Old account completion cannot repopulate a reset editor")
+        XCTAssertFalse(model.saveFailed)
+    }
+
     private func difference(
         _ cursor: String, complete: Bool = false, reset: String? = nil,
         chats: [ChatListItem] = [], threads: [ThreadListItem] = [],
@@ -6124,6 +6207,69 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     private var threadQueries: [ListThreadsQuery] = []
     private var receiptVisibility: ReadReceiptVisibility = .friends
     private var receiptOverrides: [Int32: FriendReadReceiptOverride] = [:]
+    private var presenceOverrides: [Int32: FriendPresenceOverride] = [:]
+    private var privacyWriteFailure = false
+    private(set) var privacyWriteCount = 0
+    private var holdsPrivacyWrite = false
+    private var pendingPrivacyWrite: CheckedContinuation<Void, Never>?
+    private var privacyWriteObserver: CheckedContinuation<Void, Never>?
+
+    func setPrivacyWriteFailure(_ value: Bool) { privacyWriteFailure = value }
+    func holdPrivacyWrite() { holdsPrivacyWrite = true }
+    func waitForPrivacyWrite() async {
+        if pendingPrivacyWrite != nil { return }
+        await withCheckedContinuation { privacyWriteObserver = $0 }
+    }
+    func releasePrivacyWrite() {
+        pendingPrivacyWrite?.resume()
+        pendingPrivacyWrite = nil
+    }
+    private func preparePrivacyWrite() async throws {
+        privacyWriteCount += 1
+        if holdsPrivacyWrite {
+            holdsPrivacyWrite = false
+            await withCheckedContinuation {
+                pendingPrivacyWrite = $0
+                privacyWriteObserver?.resume()
+                privacyWriteObserver = nil
+            }
+        }
+        if privacyWriteFailure { throw APIError.unavailable }
+    }
+    func privacyExceptions(kind: PrivacyExceptionKind) async throws -> PrivacyExceptionsResponse {
+        let pairs: [(Int32, Bool)]
+        switch kind {
+        case .presence:
+            pairs = presenceOverrides.compactMap { uid, value in
+                value == .inherit ? nil : (uid, value == .share)
+            }
+        case .readReceipts:
+            pairs = receiptOverrides.compactMap { uid, value in
+                value == .inherit ? nil : (uid, value == .share)
+            }
+        }
+        return .init(
+            exceptions: pairs.sorted { $0.0 < $1.0 }.map {
+                .init(user: .init(uid: $0.0, username: "Friend", gender: 0), share: $0.1)
+            })
+    }
+    func clearPrivacyExceptions(kind: PrivacyExceptionKind) async throws {
+        try await preparePrivacyWrite()
+        switch kind {
+        case .presence: presenceOverrides = [:]
+        case .readReceipts: receiptOverrides = [:]
+        }
+    }
+    func friendPresenceSettings(peerUID: Int32) async throws -> FriendPresenceSettingsResponse {
+        .init(override: presenceOverrides[peerUID] ?? .inherit)
+    }
+    func updateFriendPresenceSettings(peerUID: Int32, override: FriendPresenceOverride)
+        async throws -> FriendPresenceSettingsResponse
+    {
+        try await preparePrivacyWrite()
+        presenceOverrides[peerUID] = override
+        return .init(override: override)
+    }
     private var bulkDeleteResults: [Result<BulkDeletedPayload, Error>] = []
     private var bulkDeleteIDs: [[MessageID]] = []
     private var invitePreviewCodes: [String] = []
@@ -6509,6 +6655,7 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     func updateFriendReadReceiptSettings(peerUID: Int32, override: FriendReadReceiptOverride)
         async throws -> FriendReadReceiptSettingsResponse
     {
+        try await preparePrivacyWrite()
         receiptOverrides[peerUID] = override
         return .init(override: override)
     }

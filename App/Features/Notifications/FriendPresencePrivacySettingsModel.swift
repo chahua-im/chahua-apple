@@ -19,6 +19,9 @@ final class FriendPresencePrivacySettingsModel: ObservableObject {
     private var revision = 0
     private var accountObservation: AnyCancellable?
 
+    private var sessionObservation: AnyCancellable?
+    private var overrideObservation: AnyCancellable?
+    private var refreshTask: Task<Void, Never>?
     init(store: ChatStore, peerUID: Int32) {
         self.store = store
         self.peerUID = peerUID
@@ -27,6 +30,14 @@ final class FriendPresencePrivacySettingsModel: ObservableObject {
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in self?.resetForAccountChange() }
+
+        sessionObservation = store.$sessionRevision.dropFirst()
+            .sink { [weak self] _ in self?.resetForAccountChange() }
+        overrideObservation = store.privacyOverridesChanged.sink { [weak self] kind in
+            guard let self, kind == .presence, !isSaving else { return }
+            refreshTask?.cancel()
+            refreshTask = Task { [weak self] in await self?.load() }
+        }
     }
 
     func load() async {
@@ -94,5 +105,6 @@ final class FriendPresencePrivacySettingsModel: ObservableObject {
         loadPhase = .idle
         isSaving = false
         saveError = nil
+        refreshTask?.cancel()
     }
 }

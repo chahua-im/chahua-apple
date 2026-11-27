@@ -135,6 +135,55 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         }
     }
 
+    public func privacyExceptions(kind: PrivacyExceptionKind) async throws
+        -> PrivacyExceptionsResponse
+    {
+        try await privacyRPC("privacy.listExceptions", params: PrivacyKindParams(kind: kind))
+    }
+
+    public func clearPrivacyExceptions(kind: PrivacyExceptionKind) async throws {
+        let _: PrivacyEmptyResult = try await privacyRPC(
+            "privacy.clearExceptions", params: PrivacyKindParams(kind: kind))
+    }
+
+    public func privacyFriends() async throws -> PrivacyFriendsResponse {
+        try await privacyRPC("friends.list", params: PrivacyEmptyParams())
+    }
+
+    private func privacyRPC<Params: Encodable & Sendable, Result: Decodable & Sendable>(
+        _ method: String, params: Params
+    ) async throws -> Result {
+        let generation = sessionGeneration
+        guard sessionAuthorized else { throw CancellationError() }
+        if let refreshTask { _ = try await refreshTask.value }
+        try checkSession(generation)
+        guard let token, !token.isEmpty else { throw APIError.invalidToken }
+        do {
+            let result: Result = try await SessionRPC.call(
+                socket: session.webSocketTask(with: try webSocketRequest()),
+                token: token, appVersion: configuration.appVersion,
+                method: method, params: params, timeout: configuration.requestTimeout)
+            try checkSession(generation)
+            return result
+        } catch {
+            try checkSession(generation)
+            throw error
+        }
+    }
+
+    private struct PrivacyKindParams: Encodable, Sendable { let kind: PrivacyExceptionKind }
+    private struct PrivacyEmptyParams: Encodable, Sendable {}
+    // JSON-RPC encodes Rust's unit result as null, not an empty response object.
+    private struct PrivacyEmptyResult: Decodable, Sendable {
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            guard container.decodeNil() else {
+                throw DecodingError.dataCorruptedError(
+                    in: container, debugDescription: "Expected null")
+            }
+        }
+    }
+
     private struct PreviewLinksParams: Encodable, Sendable {
         let chatId: String
         let urls: [String]

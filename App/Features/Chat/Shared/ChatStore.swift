@@ -3009,6 +3009,33 @@ final class ChatStore: ObservableObject {
         presenceScopeChanges.send(())
     }
 
+    let privacyOverridesChanged = PassthroughSubject<PrivacyExceptionKind, Never>()
+
+    func privacyExceptions(kind: PrivacyExceptionKind) async throws -> PrivacyExceptionsResponse {
+        try await performGroupRequest(generation: generation) {
+            try await apiClient.privacyExceptions(kind: kind)
+        }
+    }
+
+    func privacyFriends() async throws -> PrivacyFriendsResponse {
+        try await performGroupRequest(generation: generation) {
+            try await apiClient.privacyFriends()
+        }
+    }
+
+    func clearPrivacyExceptions(kind: PrivacyExceptionKind) async throws {
+        let requestGeneration = generation
+        try await performGroupRequest(generation: requestGeneration) {
+            try await apiClient.clearPrivacyExceptions(kind: kind)
+            guard generation == requestGeneration else { throw CancellationError() }
+            switch kind {
+            case .presence: invalidateIndividualPresence()
+            case .readReceipts: invalidateReadReceipts()
+            }
+            privacyOverridesChanged.send(kind)
+        }
+    }
+
     func presenceSettings() async throws -> PresenceSettingsResponse {
         try await performGroupRequest(generation: generation) {
             try await apiClient.presenceSettings()
@@ -3044,6 +3071,7 @@ final class ChatStore: ObservableObject {
                 peerUID: peerUID, override: override)
             guard generation == requestGeneration else { throw CancellationError() }
             invalidateIndividualPresence()
+            privacyOverridesChanged.send(.presence)
             return settings
         }
     }
@@ -3101,6 +3129,7 @@ final class ChatStore: ObservableObject {
                 peerUID: peerUID, override: override)
             guard generation == requestGeneration else { throw CancellationError() }
             invalidateReadReceipts(peerUID: peerUID)
+            privacyOverridesChanged.send(.readReceipts)
             return settings
         }
     }

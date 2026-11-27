@@ -31,6 +31,8 @@ final class ReadReceiptPrivacySettingsModel: ObservableObject {
     private var sessionObservation: AnyCancellable?
     private var accountObservation: AnyCancellable?
 
+    private var overrideObservation: AnyCancellable?
+    private var refreshTask: Task<Void, Never>?
     var choices: [Choice] {
         switch scope {
         case .account: ReadReceiptVisibility.allCases.map(Choice.visibility)
@@ -57,6 +59,11 @@ final class ReadReceiptPrivacySettingsModel: ObservableObject {
             .sink { [weak self] _ in self?.resetForAccountChange() }
         sessionObservation = store.$sessionRevision.dropFirst()
             .sink { [weak self] _ in self?.resetForAccountChange() }
+        overrideObservation = store.privacyOverridesChanged.sink { [weak self] kind in
+            guard let self, kind == .readReceipts, case .friend = scope, !isSaving else { return }
+            refreshTask?.cancel()
+            refreshTask = Task { [weak self] in await self?.load() }
+        }
     }
 
     func load() async {
@@ -168,6 +175,7 @@ final class ReadReceiptPrivacySettingsModel: ObservableObject {
         selection = nil
         baseline = nil
         loadPhase = .idle
+        refreshTask?.cancel()
         isSaving = false
         saveError = nil
     }

@@ -76,6 +76,11 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
     func updateFriendReadReceiptSettings(peerUID: Int32, override: FriendReadReceiptOverride)
         async throws -> FriendReadReceiptSettingsResponse
 
+    /// Complete caller-owned exception lists and atomic clear (authenticated RPC).
+    func privacyExceptions(kind: PrivacyExceptionKind) async throws -> PrivacyExceptionsResponse
+    func clearPrivacyExceptions(kind: PrivacyExceptionKind) async throws
+    func privacyFriends() async throws -> PrivacyFriendsResponse
+
     /// Fetches the current attachment size limit with `GET /attachments/config`.
     func attachmentConfig() async throws -> AttachmentConfigResponse
 
@@ -403,6 +408,20 @@ extension ChahuaAPIClient {
 
     public func threadReadState(chatID: String, threadID: String) async throws -> ReadStateResponse
     {
+        throw APIError.unavailable
+    }
+
+    public func privacyExceptions(kind: PrivacyExceptionKind) async throws
+        -> PrivacyExceptionsResponse
+    {
+        throw APIError.unavailable
+    }
+
+    public func clearPrivacyExceptions(kind: PrivacyExceptionKind) async throws {
+        throw APIError.unavailable
+    }
+
+    public func privacyFriends() async throws -> PrivacyFriendsResponse {
         throw APIError.unavailable
     }
 

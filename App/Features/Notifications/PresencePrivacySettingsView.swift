@@ -31,11 +31,9 @@ struct PresencePrivacySettingsView: View {
                         privacyNote
                     }
                     Section {
-                        exceptionsPlaceholder
+                        PrivacyExceptionsEditor(store: store, kind: .presence)
                     } header: {
                         Text("Exceptions")
-                    } footer: {
-                        exceptionsNote
                     }
                 }
                 .formStyle(.grouped)
@@ -51,9 +49,7 @@ struct PresencePrivacySettingsView: View {
                         Text("Exceptions")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        settingsCard { exceptionsPlaceholder }
-                        exceptionsNote
-                            .foregroundStyle(.secondary)
+                        settingsCard { PrivacyExceptionsEditor(store: store, kind: .presence) }
                     }
                     .frame(maxWidth: 620)
                     .padding(32)
@@ -138,19 +134,6 @@ struct PresencePrivacySettingsView: View {
             "Online status and last seen are visible only when both people allow sharing with each other. Group online counts are not affected."
         )
         .font(.footnote)
-    }
-
-    private var exceptionsPlaceholder: some View {
-        // TODO: Enable exceptions management when the backend provides its API.
-        LabeledContent("Never Share With") {
-            Text("Coming soon")
-        }
-        .foregroundStyle(.secondary)
-    }
-
-    private var exceptionsNote: some View {
-        Text("Exceptions are not available yet.")
-            .font(.footnote)
     }
 
     private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {

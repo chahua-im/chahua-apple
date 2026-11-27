@@ -6,6 +6,89 @@ import XCTest
 @testable import ChahuaAPI
 
 final class RealtimeConnectionTests: XCTestCase {
+    func testPrivacyExceptionsUseAuthenticatedRPCWithExactKindsAndAtomicClear() async throws {
+        let server = try await RealtimeLoopbackServer.start()
+        do {
+            let client: any ChahuaAPIClient = ChahuaClient(
+                configuration: .init(baseURL: await server.baseURL), token: "installed")
+            for kind in PrivacyExceptionKind.allCases {
+                await server.setPreviewReply(
+                    #""result":{"exceptions":[{"user":{"uid":17,"username":"Ada","gender":0},"share":false}]}"#
+                )
+                let list = try await client.privacyExceptions(kind: kind)
+                XCTAssertEqual(list.exceptions.map(\.id), [17])
+                XCTAssertEqual(list.exceptions.map(\.share), [false])
+                await server.setPreviewReply(#""result":null"#)
+                try await client.clearPrivacyExceptions(kind: kind)
+            }
+            await server.setPreviewReply(
+                #""result":{"friends":[{"user":{"uid":17,"username":"Ada","gender":0},"since":"2026-01-01T00:00:00Z"}]}"#
+            )
+            let friends = try await client.privacyFriends()
+            XCTAssertEqual(friends.friends.map(\.user.uid), [17])
+            let frames = try await server.rpcFrames.map {
+                try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any])
+            }
+            let operations = frames.filter {
+                let method = $0["method"] as? String
+                return method != "session.open" && method != "session.setAppState"
+            }
+            XCTAssertEqual(
+                operations.compactMap { $0["method"] as? String },
+                [
+                    "privacy.listExceptions", "privacy.clearExceptions",
+                    "privacy.listExceptions", "privacy.clearExceptions", "friends.list",
+                ])
+            for (operation, kind) in zip(
+                operations.prefix(4), ["presence", "presence", "readReceipts", "readReceipts"])
+            {
+                let params = try XCTUnwrap(operation["params"] as? [String: String])
+                XCTAssertEqual(params, ["kind": kind], "No peer direction or pagination is sent")
+            }
+            for frame in frames where frame["method"] as? String == "session.open" {
+                let params = try XCTUnwrap(frame["params"] as? [String: Any])
+                XCTAssertEqual(params["token"] as? String, "installed")
+            }
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+    }
+
+    func testPrivacyExceptionsRejectDeniedAndMalformedListsWithoutDefaults() async throws {
+        let server = try await RealtimeLoopbackServer.start()
+        let client = ChahuaClient(
+            configuration: .init(baseURL: await server.baseURL), token: "installed")
+        do {
+            await server.setPreviewReply(#""error":{"code":1003,"message":"Forbidden"}"#)
+            do {
+                try await client.clearPrivacyExceptions(kind: .readReceipts)
+                XCTFail("Denied clear must not report success")
+            } catch APIError.http(let status, _) {
+                XCTAssertEqual(status, 403)
+            }
+            for body in [
+                #""result":{}"#, #""result":{"exceptions":[{"user":{"uid":17,"gender":0}}]}"#,
+            ] {
+                await server.setPreviewReply(body)
+                do {
+                    _ = try await client.privacyExceptions(kind: .presence)
+                    XCTFail("Malformed lists must not become an empty list or hidden override")
+                } catch is DecodingError {}
+            }
+            let frames = await server.rpcFrames
+            XCTAssertEqual(
+                frames.filter {
+                    String(decoding: $0, as: UTF8.self).contains("privacy.clearExceptions")
+                }.count, 1, "Clear is never automatically retried")
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+    }
+
     func testDraftPreviewUsesAuthenticatedRPCAndPreservesExactChatID() async throws {
         let server = try await RealtimeLoopbackServer.start()
         do {
@@ -719,7 +802,10 @@ private actor RealtimeLoopbackServer {
                         let frame = try JSONDecoder().decode(PreviewRPCFrame.self, from: data)
                         rpcFrames.append(data)
                         if frame.method == "messages.previewLinks"
-                            || frame.method == "stickers.createFromMessage",
+                            || frame.method == "stickers.createFromMessage"
+                            || frame.method == "privacy.listExceptions"
+                            || frame.method == "privacy.clearExceptions"
+                            || frame.method == "friends.list",
                             let previewReply
                         {
                             try await wire.sendFrame(
