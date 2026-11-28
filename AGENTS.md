@@ -80,6 +80,12 @@ Third-party code that must live in-repo (patched forks, non-SPM C/C++, binary xc
 - Give the user concise verification steps and the expected behavior. Distinguish checks performed from behavior awaiting manual verification.
 - Treat user-reported verification as authoritative; do not repeat checks they have already completed.
 
+### Feature test plan
+
+- When adding a feature, add or extend an item in `docs/testplan/plan.js` for each applicable platform. Keep the iOS and macOS paths separate; shared features belong in both.
+- The test plan is a concise feature checklist for developers and quality assurance (QA) testers who know the app, not a detailed procedure. Name the feature and briefly state the visible behavior to check. Use clear, plain wording; explain unfamiliar terms instead of using internal shorthand.
+- Keep items short while making the expected result clear. Preserve existing item IDs when updating wording so saved results and notes remain valid.
+
 ## Documentation
 Try to keep code documentation inline when needed. Do not update `docs/setup.md` unless explicitly requested by the user.
 

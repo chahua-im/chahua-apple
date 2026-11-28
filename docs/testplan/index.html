@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Chahua · Apple client test plan</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="plan.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to test plan</a>
+  <header class="site-header">
+    <a class="brand" href="#" id="home-link"><span class="brand-mark" aria-hidden="true">茶</span> Chahua <span class="muted">/ Test lab</span></a>
+    <span id="save-state" role="status">Results stay in this browser</span>
+  </header>
+  <main id="main" tabindex="-1">
+    <section id="path-picker" class="landing" aria-labelledby="welcome-title">
+      <p class="eyebrow">APPLE CLIENT · MANUAL ACCEPTANCE</p>
+      <h1 id="welcome-title">iOS & macOS<br>feature checklists.</h1>
+      <p class="intro">For developers and testers who know the app. Check each feature, mark the result, and note what needs work.</p>
+      <div class="path-grid">
+        <button class="path-card" data-platform="iOS">
+          <span class="path-icon" aria-hidden="true">▯</span>
+          <span class="path-title">iOS <span aria-hidden="true">↗</span></span>
+          <span class="muted">iPhone & iPad · touch, camera, sharing, push</span>
+          <span class="path-progress" id="ios-progress"></span>
+        </button>
+        <button class="path-card" data-platform="macOS">
+          <span class="path-icon" aria-hidden="true">▱</span>
+          <span class="path-title">macOS <span aria-hidden="true">↗</span></span>
+          <span class="muted">Mac · keyboard, windows, files, menus</span>
+          <span class="path-progress" id="macos-progress"></span>
+        </button>
+      </div>
+      <aside class="notice"><strong>Separate runs, shared coverage.</strong> Each path keeps its own device details, progress, results, and notes. Test app behavior on the device; this page does not connect to your server or run the tests.</aside>
+      <p class="small muted">Saved locally on this browser and origin. Export a backup before clearing browser data, changing host/port, or starting a new run. Do not record passwords, tokens, or private conversations.</p>
+      <noscript><p class="error">Enable JavaScript to use the guided test plan.</p></noscript>
+    </section>
+
+    <section id="workspace" hidden aria-labelledby="path-title">
+      <div class="workspace-heading">
+        <div><button class="text-button" id="change-path">← Choose platform</button><h1 id="path-title"></h1><p class="muted" id="path-subtitle"></p></div>
+        <div class="toolbar"><button id="export-json">Export backup</button><button id="export-report">Export report</button><button id="import-run">Restore backup</button><input type="file" id="import-file" accept=".json,application/json" hidden></div>
+      </div>
+      <div class="summary-panel">
+        <div class="progress-heading"><strong id="progress-label"></strong><span class="muted" id="run-verdict"></span></div>
+        <progress id="run-progress" value="0" max="1" aria-label="Tests with a recorded result"></progress>
+        <div class="status-counts" id="status-counts"></div>
+      </div>
+      <details id="run-details" class="run-details" open>
+        <summary>Run details <span class="muted">— record these before testing</span></summary>
+        <form id="context-form" autocomplete="off">
+          <div class="context-grid">
+            <label>Tester<input name="tester" placeholder="Name or initials" maxlength="300"></label>
+            <label>App version / build<input name="build" placeholder="Version, build, commit" maxlength="300"></label>
+            <label>Device<input name="device" placeholder="Device model" maxlength="300"></label>
+            <label>Operating system<input name="os" placeholder="OS version" maxlength="300"></label>
+            <label>Test server URL<input name="server" type="url" placeholder="https://test.example.org" maxlength="500"></label>
+            <label>Server version / capabilities<input name="serverVersion" placeholder="Build, enabled features" maxlength="500"></label>
+            <label>Test account labels<input name="accounts" placeholder="A: owner, B: member, C: outsider (no secrets)" maxlength="500"></label>
+            <label>Peer client / device<input name="peer" placeholder="Independent client, version, device" maxlength="500"></label>
+          </div>
+          <label>Environment notes<textarea name="environment" rows="2" placeholder="Permissions, network setup, test data, unavailable server features. No credentials." maxlength="20000"></textarea></label>
+        </form>
+        <div class="details-footer"><span class="small muted" id="run-date"></span><button id="reset-run" class="danger-button">Start a new run…</button></div>
+      </details>
+      <div class="guide-layout">
+        <nav class="test-navigation" aria-label="Test steps">
+          <div class="filters">
+            <label>Find a test<input id="search" type="search" placeholder="Feature or test ID" autocomplete="off"></label>
+            <label>Show<select id="status-filter"><option value="all">All tests</option><option value="pending">Not run</option><option value="acceptable">Acceptable</option><option value="needs-work">Needs work</option><option value="blocked">Blocked</option><option value="not-applicable">Not applicable</option></select></label>
+            <span id="filter-count" class="small muted" role="status"></span>
+          </div>
+          <div id="test-list"></div>
+        </nav>
+        <div class="test-content">
+          <p id="empty-state" class="notice" hidden>No tests match these filters. Clear the search or choose All tests.</p>
+          <article id="test-card" aria-labelledby="test-title">
+            <p class="eyebrow" id="test-position"></p>
+            <h2 id="test-title" tabindex="-1"></h2>
+            <p id="test-id" class="test-id muted"></p>
+            <section class="instruction-block"><h3>Check</h3><ul id="test-checks"></ul></section>
+            <fieldset id="result-options"><legend>Your result</legend>
+              <label class="result-option"><input type="radio" name="result" value="pending"> Not run</label>
+              <label class="result-option"><input type="radio" name="result" value="acceptable"> Acceptable</label>
+              <label class="result-option"><input type="radio" name="result" value="needs-work"> Needs work</label>
+              <label class="result-option"><input type="radio" name="result" value="blocked"> Blocked</label>
+              <label class="result-option"><input type="radio" name="result" value="not-applicable"> Not applicable</label>
+            </fieldset>
+            <label class="notes-label" for="test-notes">Notes</label>
+            <p class="small muted" id="notes-help">Failures, blockers, issue links or screenshots. No secrets.</p>
+            <textarea id="test-notes" rows="3" maxlength="50000" aria-describedby="notes-help" placeholder="What needs work?"></textarea>
+            <p class="small muted" id="result-updated"></p>
+            <div class="step-controls"><button id="previous-test">← Previous</button><button id="next-unreviewed">Next not run</button><button id="next-test" class="primary">Next →</button></div>
+            <p class="small muted">Next and Previous follow the visible test list. Next not run searches the full platform path. Nothing is marked acceptable automatically.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-message"></p><div class="toolbar"><button value="cancel" autofocus>Cancel</button><button value="confirm" class="primary">Continue</button></div></form>
+  </dialog>
+  <footer>Chahua Apple test plan · <span id="plan-version"></span> · <a href="README.md">Guide & storage details</a></footer>
+</body>
+</html>

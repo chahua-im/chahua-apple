@@ -18,6 +18,14 @@ Message action menus use the same compact, two-row layout on iPhone, iPad, and M
 
 Follow the [setup guide](docs/setup.md) for the development environment and signing assets, then open `chahua-apple.xcodeproj` in Xcode and select an iOS or macOS destination.
 
+Pass `--api <url>` at launch to override the bundled API URL for that process:
+
+```sh
+open -a Chahua --args --api https://api.example.com
+```
+
+Quit an already running instance first. In Xcode, add `--api` and the URL under **Scheme → Run → Arguments Passed On Launch**. The URL must use HTTP or HTTPS. Without `--api`, the app uses its bundled `APIBaseURL`; the override is not saved.
+
 ## Documentation
 
 - [Documentation index](docs/README.md) — architecture, feature behavior, and API reference.

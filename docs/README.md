@@ -10,6 +10,7 @@
 ## Product planning
 
 - [PWA → Apple feature parity plan](pwa-parity-checklist.md) — source-reviewed iOS/macOS gaps, delivery order, and acceptance criteria.
+- [Interactive Apple test plan](testplan/index.html) — separate iOS and macOS guided paths with per-test results, notes, and exports. See the [run instructions](testplan/README.md) to serve it locally.
 
 ## Architecture
 

@@ -1,0 +1,190 @@
+window.TEST_PLAN = {
+  // Wording-only revision: stable IDs retain existing results and backups.
+  version: '2026-11-27',
+  sections: [
+    {
+      id: 'prepare',
+      title: 'Setup',
+      tests: [
+        { id: 'prepare-build-server', title: 'Test build and server', platforms: ['iOS', 'macOS'], checks: ['Correct build, device and nonproduction server.'] },
+        { id: 'prepare-accounts-roles', title: 'Accounts and roles', platforms: ['iOS', 'macOS'], checks: ['Two accounts, a peer client, direct messages (DMs), and owner/admin/member roles.'] },
+        { id: 'prepare-capabilities', title: 'Server and device setup', platforms: ['iOS', 'macOS'], checks: ['Uploads, search, push and app links enabled; signed builds ready for sharing tests.'] },
+        { id: 'prepare-message-corpus', title: 'Test content', platforms: ['iOS', 'macOS'], checks: ['Long histories, threads, unread messages, media and files ready.'] }
+      ]
+    },
+    {
+      id: 'authentication',
+      title: 'Sign-in and accounts',
+      tests: [
+        { id: 'auth-credential-sign-in', title: 'Sign in', platforms: ['iOS', 'macOS'], checks: ['Valid/invalid credentials, empty input and repeated submission.'] },
+        { id: 'auth-online-restoration', title: 'Session restore', platforms: ['iOS', 'macOS'], checks: ['Relaunch stays signed in; account content and drafts return.'] },
+        { id: 'auth-expiry-and-transient-failure', title: 'Session errors', platforms: ['iOS', 'macOS'], checks: ['Expired session, temporary server failure and recovery without losing local work.'] },
+        { id: 'auth-slow-attempt-fencing', title: 'Slow sign-in', platforms: ['iOS', 'macOS'], checks: ['Slow feedback, timeout and Retry; old attempts cannot replace the current session.'] },
+        { id: 'auth-account-server-isolation', title: 'Account isolation', platforms: ['iOS', 'macOS'], checks: ['No messages, drafts or permissions leak between accounts or servers.'] }
+      ]
+    },
+    {
+      id: 'conversation-navigation',
+      title: 'Conversation list',
+      tests: [
+        { id: 'navigation-list-scopes', title: 'Tabs and navigation', platforms: ['iOS', 'macOS'], checks: ['All, Groups, DMs, Threads, Archived, Settings and + actions.', 'Back preserves selection, scroll and draft.'] },
+        { id: 'navigation-list-pagination-refresh', title: 'List loading', platforms: ['iOS', 'macOS'], checks: ['Load more chats, refresh, and Retry after a failure.', 'New messages move the correct chat to the top.'] },
+        { id: 'navigation-chat-people-search', title: 'Chats and people search', platforms: ['iOS', 'macOS'], checks: ['Active/archived chats, people, joined groups and invitations.', 'Open results, clear query, no results and Retry.'] },
+        { id: 'navigation-archive-confirmation', title: 'Archive and unarchive', platforms: ['iOS', 'macOS'], checks: ['Chats and threads; confirm, cancel and failure.'] },
+        { id: 'navigation-visible-read-progress', title: 'Mark visible messages as read', platforms: ['iOS', 'macOS'], checks: ['Open a chat or thread with unread messages; check where it starts.', 'Messages shown on screen become read. Newer messages below the screen stay unread until you scroll to them.'] }
+      ]
+    },
+    {
+      id: 'composer',
+      title: 'Composer and drafts',
+      tests: [
+        { id: 'composer-text-submit', title: 'Send text', platforms: ['iOS', 'macOS'], checks: ['Multiline, emoji, empty input, repeated Send and keyboard behavior.'] },
+        { id: 'composer-draft-scope-durability', title: 'Drafts', platforms: ['iOS', 'macOS'], checks: ['Text, reply, attachments and compression survive navigation/relaunch in their own chat or thread.'] },
+        { id: 'composer-ime-formatting', title: 'Chinese input and formatting', platforms: ['iOS', 'macOS'], checks: ['Choosing a Chinese input suggestion must not send the message.', 'Bold/italic shortcuts, selection and Undo.'] },
+        { id: 'composer-attachment-editor', title: 'Attachment editor', platforms: ['iOS', 'macOS'], checks: ['Add, remove, reorder, caption, reply, cancel and Send.', 'Keyboard and long captions keep controls reachable.'] },
+        { id: 'composer-pending-edit-remove', title: 'Pending messages', platforms: ['iOS', 'macOS'], checks: ['Edit/save/cancel, Retry and Remove from Outbox; ordinary drafts stay intact.'] }
+      ]
+    },
+    {
+      id: 'rich-messages',
+      title: 'Message rendering',
+      tests: [
+        { id: 'rich-markdown-grammar', title: 'Markdown', platforms: ['iOS', 'macOS'], checks: ['Bold, italic, strike, code, lists and links.', 'Unsupported markup stays literal.'] },
+        { id: 'rich-spoilers-code', title: 'Spoilers and code blocks', platforms: ['iOS', 'macOS'], checks: ['Reveal spoiler text; hidden text cannot be selected or copied.', 'Code highlighting, sideways scrolling, and Copy without changing spaces or line breaks.'] },
+        { id: 'rich-mentions-identities', title: 'Mentions and system links', platforms: ['iOS', 'macOS'], checks: ['Suggestions, display names, profile links and system-message targets.', 'Deleted or inaccessible targets.'] },
+        { id: 'rich-backend-link-previews', title: 'Link previews', platforms: ['iOS', 'macOS'], checks: ['Enable/disable, three-preview limit, draft restore and editing.', 'Ready, pending and unavailable previews do not delay Send.'] },
+        { id: 'rich-reactions-search-details', title: 'Reactions', platforms: ['iOS', 'macOS'], checks: ['Add/remove, emoji search, skin tones, recent emoji, counts and the list of people who reacted.', 'Reaction limits and permission changes.'] }
+      ]
+    },
+    {
+      id: 'message-actions',
+      title: 'Message actions',
+      tests: [
+        { id: 'actions-copy-reply-menu', title: 'Menu, Copy and Reply', platforms: ['iOS', 'macOS'], checks: ['All menu pages are reachable; Copy uses mention names instead of user IDs.', 'Open the message quoted in a reply; cancel a reply without losing typed text.'] },
+        { id: 'actions-published-edit', title: 'Edit messages', platforms: ['iOS', 'macOS'], checks: ['Text and image captions; save, discard and failed-update Retry.', 'Original draft and attachments survive.'] },
+        { id: 'actions-single-recall', title: 'Recall a message', platforms: ['iOS', 'macOS'], checks: ['Confirm/cancel, own/admin permissions and failure.', 'Peer, quotes and previews update.'] },
+        { id: 'actions-selection-bulk-recall', title: 'Selection and bulk recall', platforms: ['iOS', 'macOS'], checks: ['Select to here, scroll boundaries, 100-message limit and batch deletion.', 'Cancel and failure preserve selection.'] },
+        { id: 'actions-forward-modal', title: 'Forward', platforms: ['iOS', 'macOS'], checks: ['Single/merged messages and whole threads to chats, threads or Saved Messages.', 'Preview, change destination, cancel and Retry; no duplicate sends.'] }
+      ]
+    },
+    {
+      id: 'attachments-audio',
+      title: 'Media, files and voice',
+      tests: [
+        { id: 'media-acquire-compress', title: 'Photos and videos', platforms: ['iOS', 'macOS'], checks: ['Compression on/off, animation, transparency, order, limits and failed uploads.'] },
+        { id: 'media-ordinary-files', title: 'Files', platforms: ['iOS', 'macOS'], checks: ['Send, caption, download, open, export and Retry.', 'Original filename and bytes preserved.'] },
+        { id: 'media-ios-camera', title: 'Camera', platforms: ['iOS'], checks: ['Capture from composer and attachment preview; cancel, permission denial and recovery.'] },
+        { id: 'media-record-voice', title: 'Voice recording', platforms: ['iOS', 'macOS'], checks: ['Record, lock where available, preview, discard and Send.', 'Microphone denial and interruptions.'] },
+        { id: 'media-image-video-viewer', title: 'Media viewer', platforms: ['iOS', 'macOS'], checks: ['Gallery, zoom, animation, video progress/playback, save/export and Retry.', 'Cached media reopens offline.'] },
+        { id: 'media-persistent-voice-player', title: 'Voice playback', platforms: ['iOS', 'macOS'], checks: ['Seek, speed, pause/resume, source navigation and one active player.', 'Navigation, interruptions and sign-out.'] }
+      ]
+    },
+    {
+      id: 'history-threads-search',
+      title: 'History, threads and search',
+      tests: [
+        { id: 'history-window-pagination', title: 'Timeline loading', platforms: ['iOS', 'macOS'], checks: ['Initial placeholders, older/newer pages, live updates and Retry.', 'Scroll position, resize and jump to latest.'] },
+        { id: 'history-chat-message-search', title: 'Message search', platforms: ['iOS', 'macOS'], checks: ['Query validation, sorting, paging, empty/error states and Retry.', 'Open/highlight chat or thread results; Back retains search.'] },
+        { id: 'history-thread-create-participants', title: 'Threads and participants', platforms: ['iOS', 'macOS'], checks: ['Create/open threads, send replies and check reply counts.', 'Return to the original message; load more participants and open their profiles.'] },
+        { id: 'history-thread-discovery-subscriptions', title: 'Thread discovery and subscriptions', platforms: ['iOS', 'macOS'], checks: ['Browse all chat threads, including unsubscribed ones.', 'Subscribe, archive/unarchive, paging and Retry.'] },
+        { id: 'history-chat-attachment-browser', title: 'Media and file browser', platforms: ['iOS', 'macOS'], checks: ['Images, videos and files; independent paging and errors.', 'Locate Message opens the correct chat/thread; Back retains position.'] }
+      ]
+    },
+    {
+      id: 'pins-saved-activity',
+      title: 'Pins, saved messages and activity',
+      tests: [
+        { id: 'pins-shared-permissions', title: 'Pins', platforms: ['iOS', 'macOS'], checks: ['Pin/unpin, header and full list.', 'DM participant and group-admin permissions; live role changes.'] },
+        { id: 'saved-capture-and-page', title: 'Saved Messages', platforms: ['iOS', 'macOS'], checks: ['Save/remove text, media and forwarded records; collection paging and details.'] },
+        { id: 'saved-source-loss-status-failure', title: 'Saved copies after source changes', platforms: ['iOS', 'macOS'], checks: ['Saved copies stay readable after the original is edited, recalled, or no longer accessible.', 'Go to Source opens the original when allowed; Retry recovers failed saved-status loading.'] },
+        { id: 'activity-mentions-reactions-receipts', title: 'Unread activity and online status', platforms: ['iOS', 'macOS'], checks: ['Mention/reaction buttons open the right message; check unread badges, read receipts and online/last-seen status.', 'When someone hides their status or receipts, previously shown information disappears.'] }
+      ]
+    },
+    {
+      id: 'stickers',
+      title: 'Stickers',
+      tests: [
+        { id: 'stickers-send-favorite-pack', title: 'Send, favorite and subscribe', platforms: ['iOS', 'macOS'], checks: ['Send without consuming drafts; pack preview, favorites and subscribe/unsubscribe.'] },
+        { id: 'stickers-discovery-search-pages', title: 'Discover stickers', platforms: ['iOS', 'macOS'], checks: ['Composer/Settings entries, Trending/Popular, search, paging and Retry.'] },
+        { id: 'stickers-owned-pack-management', title: 'Manage owned packs', platforms: ['iOS', 'macOS'], checks: ['Create, rename, upload, reorder, remove and delete.', 'Add an eligible message image to a pack.'] },
+        { id: 'stickers-render-preferences-fencing', title: 'Sticker playback and preferences', platforms: ['iOS', 'macOS'], checks: ['Animation, scroll/reuse, load failure, auto-sort and Quick Reactions.', 'Account changes do not reuse old content.'] }
+      ]
+    },
+    {
+      id: 'social',
+      title: 'Profiles and friends',
+      tests: [
+        { id: 'social-profile-entry-return', title: 'Profiles', platforms: ['iOS', 'macOS'], checks: ['Chat, avatar, mention and member entries; Message, Forum Profile and Copy ID.', 'Back preserves the conversation.'] },
+        { id: 'social-request-submit-policies', title: 'Send friend requests', platforms: ['iOS', 'macOS'], checks: ['Direct, verification message, question and forbidden policies.', 'Validation, duplicate submission and Retry.'] },
+        { id: 'social-request-inbox-history', title: 'Friend request history', platforms: ['iOS', 'macOS'], checks: ['Incoming/sent records, verification details, accept, reject and archive.', 'Concurrent decisions and Retry.'] },
+        { id: 'social-remove-block-index', title: 'Remove and block', platforms: ['iOS', 'macOS'], checks: ['Remove friend, block/unblock, confirmations and Blocked Users list.', 'Relationship changes update both clients.'] },
+        { id: 'social-peer-privacy-overrides', title: 'Per-friend privacy', platforms: ['iOS', 'macOS'], checks: ['Change who can see read receipts and online status for one friend; changes save immediately.', 'Check account defaults when no friend-specific choice is set, and recovery after a failed save.'] }
+      ]
+    },
+    {
+      id: 'groups',
+      title: 'Groups',
+      tests: [
+        { id: 'groups-create-edit-identity', title: 'Create and edit groups', platforms: ['iOS', 'macOS'], checks: ['Create, name, description and avatar; validation, discard and Retry.'] },
+        { id: 'groups-invite-management', title: 'Manage invitations', platforms: ['iOS', 'macOS'], checks: ['Invite types, expiry, selectors, copy/share and revoke.', 'Draft retention and admin permissions.'] },
+        { id: 'groups-invite-preview-join', title: 'Join by invitation', platforms: ['iOS', 'macOS'], checks: ['Code, link and invite card; preview before Join.', 'Expired, revoked, restricted and already-member states.'] },
+        { id: 'groups-member-management', title: 'Members and roles', platforms: ['iOS', 'macOS'], checks: ['Search, paging, profiles, promote/demote and removal.', 'Owner/admin/member boundaries and live permission changes.'] },
+        { id: 'groups-speaking-and-account-ban', title: 'Speaking restrictions', platforms: ['iOS', 'macOS'], checks: ['Unrestricted, threads-only, replies-only, read-only, member rules and account bans.', 'Sends, edits, reactions, recall, forwarding and permission recovery.'] },
+        { id: 'groups-membership-visibility-leave', title: 'Membership and announcements', platforms: ['iOS', 'macOS'], checks: ['Join/leave/removal, rejoin and live list updates.', 'Account/group announcement visibility and access loss.'] }
+      ]
+    },
+    {
+      id: 'settings-storage',
+      title: 'Settings and storage',
+      tests: [
+        { id: 'settings-explicit-privacy-save', title: 'Account privacy', platforms: ['iOS', 'macOS'], checks: ['Read receipts and last-seen/online; Save, discard and Retry.', 'Leaving with unsaved changes asks what to do; leaving during Save cannot interrupt it.'] },
+        { id: 'settings-friend-verification-save', title: 'Friend request policy', platforms: ['iOS', 'macOS'], checks: ['All policy modes, question validation, explicit Save and discard.'] },
+        { id: 'settings-appearance-text-badges', title: 'Appearance', platforms: ['iOS', 'macOS'], checks: ['System/light/dark, message text sizes and badge colors.', 'Immediate updates and relaunch persistence.'] },
+        { id: 'settings-conversation-preferences', title: 'Conversation preferences', platforms: ['iOS', 'macOS'], checks: ['Show/hide avatars and names, include threads in All, and change unread-count display.', 'Choices survive relaunch, stay with the correct account, and recover after a failed save.'] },
+        { id: 'settings-cache-history-clear', title: 'Clear history and media', platforms: ['iOS', 'macOS'], checks: ['Storage sizes, clear history and clear media separately.', 'Drafts/outbox survive; server messages remain.'] },
+        { id: 'settings-reset-local-database', title: 'Reset local database', platforms: ['iOS', 'macOS'], checks: ['Cancel/confirm; history, drafts and unsent work cleared.', 'Session, server data and separate media cache retained.'] }
+      ]
+    },
+    {
+      id: 'notifications-links',
+      title: 'Notifications and links',
+      tests: [
+        { id: 'notifications-device-permission', title: 'Device push', platforms: ['iOS', 'macOS'], checks: ['Enable/disable, system permission denial/recovery and debug status.', 'Opt-out survives relaunch.'] },
+        { id: 'notifications-delivery-open-reply', title: 'Notification delivery and reply', platforms: ['iOS', 'macOS'], checks: ['Open notifications with the app visible, in the background, and fully closed; the right chat/thread opens.', 'Reply from the notification without losing drafts or changing send order.'] },
+        { id: 'notifications-defaults-exceptions', title: 'Notification preferences', platforms: ['iOS', 'macOS'], checks: ['DM/group defaults, add/edit/remove exceptions, paging and Remove all.', 'Save/cancel and Retry.'] },
+        { id: 'notifications-mute-deadlines', title: 'Mute', platforms: ['iOS', 'macOS'], checks: ['Mute temporarily or forever, customize, and Unmute; after temporary mute ends, the previous notification choice applies again.', 'Check translated end-time labels and recovery after failed changes.'] },
+        { id: 'links-public-message-invitation', title: 'External links', platforms: ['iOS', 'macOS'], checks: ['Copy/open group message, thread and invitation links; running, cold and signed out.', 'Invalid/inaccessible targets.'] }
+      ]
+    },
+    {
+      id: 'offline-recovery',
+      title: 'Offline and recovery',
+      tests: [
+        { id: 'offline-cold-cache-boundary', title: 'Offline launch', platforms: ['iOS', 'macOS'], checks: ['After signing in online, relaunch offline and open previously downloaded chats, threads and media.', 'Content not downloaded shows an offline message; reconnect loads it. First sign-in requires a connection.'] },
+        { id: 'offline-enqueue-supported-actions', title: 'Offline sends', platforms: ['iOS', 'macOS'], checks: ['Queue supported text, replies, media, voice, stickers and forwards while offline.', 'Only previously allowed destinations can queue sends; queued messages survive relaunch and send after reconnecting.'] },
+        { id: 'recovery-fifo-retry-idempotency', title: 'Retry unsent messages', platforms: ['iOS', 'macOS'], checks: ['Messages send in order within each chat; a failed send does not block another chat.', 'Retry interrupted uploads/sends and restart the app: no duplicates, and server-requested retry delays are respected.'] },
+        { id: 'recovery-replay-coverage-access', title: 'Missed updates', platforms: ['iOS', 'macOS'], checks: ['Reconnect loads missed messages, edits, recalls, membership and permission changes.', 'Missing history is not shown as complete; failed refresh can be retried, including on older supported servers.'] },
+        { id: 'recovery-background-storage-session', title: 'Lifecycle and local work', platforms: ['iOS', 'macOS'], checks: ['Background/relaunch, session expiry and storage failures retain local work.', 'Confirmed sign-out purges it; Cancel does not.'] }
+      ]
+    },
+    {
+      id: 'platform-integrations',
+      title: 'Platform features',
+      tests: [
+        { id: 'ios-share-extension', title: 'iOS share extension', platforms: ['iOS'], checks: ['Text, links, images and videos; destination, caption, compression and Send.', 'Failure/Retry, offline and signed-out states.'] },
+        { id: 'macos-window-keyboard-paste-drop', title: 'Mac window and input', platforms: ['macOS'], checks: ['Resize, keyboard navigation, Escape, paste/drop, reorder and long captions.', 'Close/reopen retains drafts.'] },
+        { id: 'macos-update-command', title: 'Mac updates', platforms: ['macOS'], checks: ['Check for Updates availability, cancel, failure, signed install and relaunch.'] }
+      ]
+    },
+    {
+      id: 'quality-release',
+      title: 'Final checks',
+      tests: [
+        { id: 'quality-language-save-chinese', title: 'Languages', platforms: ['iOS', 'macOS'], checks: ['English, Simplified Chinese, Traditional Chinese and System Default.', 'Explicit Save/discard, relaunch, menus, errors and date labels.'] },
+        { id: 'quality-accessibility-motion', title: 'Accessibility', platforms: ['iOS', 'macOS'], checks: ['VoiceOver, keyboard access, larger text, Reduce Motion and reachable controls.'] },
+        { id: 'quality-bounded-device-performance', title: 'Performance and layout', platforms: ['iOS', 'macOS'], checks: ['Scroll long chats and media while new messages arrive; resize the window or rotate the device.', 'Check first load and reopening downloaded content: no freezes, wrong images, lost drafts or unexpected scroll jumps.'] },
+        { id: 'release-review-evidence-cleanup', title: 'Review and cleanup', platforms: ['iOS', 'macOS'], checks: ['Review failures/blockers, export results and restore test-account settings.', 'Remove only disposable test data.'] }
+      ]
+    }
+  ]
+};

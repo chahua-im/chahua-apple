@@ -6,14 +6,25 @@ enum AppConfiguration {
     static let applicationURL = URL(string: "https://chahua.app")!
 
     static let apiConfiguration: ChahuaConfiguration = {
+        let arguments = ProcessInfo.processInfo.arguments
+        let rawValue: String?
+        if let index = arguments.firstIndex(of: "--api") {
+            guard arguments.indices.contains(index + 1) else {
+                preconditionFailure("--api requires an HTTP or HTTPS URL.")
+            }
+            rawValue = arguments[index + 1]
+        } else {
+            rawValue = Bundle.main.object(forInfoDictionaryKey: "APIBaseURL") as? String
+        }
+
         guard
-            let rawValue = Bundle.main.object(forInfoDictionaryKey: "APIBaseURL") as? String,
+            let rawValue,
             let baseURL = URL(string: rawValue),
             let scheme = baseURL.scheme?.lowercased(),
             ["http", "https"].contains(scheme),
             baseURL.host != nil
         else {
-            preconditionFailure("APIBaseURL is missing or invalid.")
+            preconditionFailure("APIBaseURL or --api must specify a valid HTTP or HTTPS URL.")
         }
 
         return ChahuaConfiguration(baseURL: baseURL, appVersion: appVersionHeader)
