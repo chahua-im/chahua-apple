@@ -400,17 +400,32 @@ final class MessageMentionLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
             guard let color = value as? BubbleNativeColor, !self.isConcealed(at: range.location)
             else { return }
             let glyphs = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            self.enumerateEnclosingRects(
-                forGlyphRange: glyphs,
-                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
-            ) { rect, _ in
-                color.setFill()
-                let background = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0, dy: 1)
-                #if os(macOS)
-                    NSBezierPath(roundedRect: background, xRadius: 4, yRadius: 4).fill()
-                #else
-                    UIBezierPath(roundedRect: background, cornerRadius: 4).fill()
-                #endif
+            self.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
+                let visibleGlyphs = NSIntersectionRange(glyphs, lineGlyphs)
+                let visibleCharacters = self.characterRange(
+                    forGlyphRange: visibleGlyphs, actualGlyphRange: nil)
+                let line = CTLineCreateWithAttributedString(
+                    textStorage.attributedSubstring(from: visibleCharacters))
+                let ink = CTLineGetImageBounds(line, nil)
+                guard !ink.isNull, !ink.isEmpty else { return }
+                let baseline = fragment.minY + self.location(forGlyphAt: visibleGlyphs.location).y
+                // Selection rectangles include asymmetric line leading. Center the
+                // pill on painted glyphs, including Chinese fallback fonts and emoji.
+                self.enumerateEnclosingRects(
+                    forGlyphRange: visibleGlyphs,
+                    withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                    in: container
+                ) { rect, _ in
+                    color.setFill()
+                    let background = CGRect(
+                        x: rect.minX + origin.x, y: baseline - ink.maxY - 2 + origin.y,
+                        width: rect.width, height: ink.height + 4)
+                    #if os(macOS)
+                        NSBezierPath(roundedRect: background, xRadius: 4, yRadius: 4).fill()
+                    #else
+                        UIBezierPath(roundedRect: background, cornerRadius: 4).fill()
+                    #endif
+                }
             }
         }
         textStorage.enumerateAttribute(.bubbleSpoiler, in: characters) { _, range, _ in

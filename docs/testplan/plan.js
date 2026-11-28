@@ -51,7 +51,7 @@ window.TEST_PLAN = {
       tests: [
         { id: 'rich-markdown-grammar', title: 'Markdown', platforms: ['iOS', 'macOS'], checks: ['Bold, italic, strike, code, lists and links.', 'Unsupported markup stays literal.'] },
         { id: 'rich-spoilers-code', title: 'Spoilers and code blocks', platforms: ['iOS', 'macOS'], checks: ['Reveal spoiler text; hidden text cannot be selected or copied.', 'Code highlighting, sideways scrolling, and Copy without changing spaces or line breaks.'] },
-        { id: 'rich-mentions-identities', title: 'Mentions and system links', platforms: ['iOS', 'macOS'], checks: ['Suggestions, display names, profile links and system-message targets.', 'Deleted or inaccessible targets.'] },
+        { id: 'rich-mentions-identities', title: 'Mentions and system links', platforms: ['iOS', 'macOS'], checks: ['Suggestions, display names, profile links and system-message targets.', 'Mention backgrounds stay vertically centered on their text, including Chinese names, emoji, larger text and wrapped lines.', 'Deleted or inaccessible targets.'] },
         { id: 'rich-backend-link-previews', title: 'Link previews', platforms: ['iOS', 'macOS'], checks: ['Enable/disable, three-preview limit, draft restore and editing.', 'Ready, pending and unavailable previews do not delay Send.'] },
         { id: 'rich-reactions-search-details', title: 'Reactions', platforms: ['iOS', 'macOS'], checks: ['Add/remove, emoji search, skin tones, recent emoji, counts and the list of people who reacted.', 'Reaction limits and permission changes.'] }
       ]

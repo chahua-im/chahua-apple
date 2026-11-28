@@ -58,6 +58,109 @@ final class MessageTextLayoutTests: XCTestCase {
         }
     }
 
+    func testMentionPillIsVerticallyCenteredOnRenderedGlyphs() throws {
+        let scale: CGFloat = 3
+        for name in ["七海千秋", "Ada gj", "Ada 👩🏽‍💻"] {
+            let mentions = try JSONDecoder().decode(
+                [MentionInfo].self,
+                from: JSONSerialization.data(
+                    withJSONObject: [["uid": 2, "username": name, "gender": 0]]))
+            for fontSize: CGFloat in [14, 28] {
+                for outgoing in [false, true] {
+                    for width: CGFloat in [100, 900] {
+                        let layout = MessageTextLayout(
+                            attributedText: MessageTextContent.attributedText(
+                                text: "@[uid:2] 那个论坛服务器上如果要setup firewall的话",
+                                mentions: mentions, currentUserID: 1, isOutgoing: outgoing,
+                                font: .systemFont(ofSize: fontSize)))
+                        let geometry = layout.geometry(for: width)
+                        let manager = layout.layoutManager
+                        var mention = NSRange()
+                        _ = layout.storage.attribute(
+                            .bubbleMentionID, at: 0, effectiveRange: &mention)
+                        let mentionGlyphs = manager.glyphRange(
+                            forCharacterRange: mention, actualCharacterRange: nil)
+
+                        func render(
+                            _ glyphs: NSRange, background: Bool, foreground: Bool
+                        ) throws -> (bounds: CGRect, image: CGImage) {
+                            let pixelWidth = Int(ceil((width + 16) * scale))
+                            let pixelHeight = Int(ceil((geometry.size.height + 16) * scale))
+                            let context = try XCTUnwrap(
+                                CGContext(
+                                    data: nil, width: pixelWidth, height: pixelHeight,
+                                    bitsPerComponent: 8, bytesPerRow: pixelWidth * 4,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue
+                                        | CGImageAlphaInfo.premultipliedLast.rawValue))
+                            context.translateBy(x: 0, y: CGFloat(pixelHeight))
+                            context.scaleBy(x: scale, y: -scale)
+                            #if os(macOS)
+                                NSGraphicsContext.saveGraphicsState()
+                                NSGraphicsContext.current = NSGraphicsContext(
+                                    cgContext: context, flipped: true)
+                                defer { NSGraphicsContext.restoreGraphicsState() }
+                            #else
+                                UIGraphicsPushContext(context)
+                                defer { UIGraphicsPopContext() }
+                            #endif
+                            let origin = CGPoint(x: 8, y: 8)
+                            if background {
+                                manager.drawBackground(forGlyphRange: glyphs, at: origin)
+                            }
+                            if foreground { manager.drawGlyphs(forGlyphRange: glyphs, at: origin) }
+                            let pixels = try XCTUnwrap(context.data).assumingMemoryBound(
+                                to: UInt8.self)
+                            var bounds = CGRect.null
+                            for y in 0..<pixelHeight {
+                                for x in 0..<pixelWidth
+                                where pixels[y * context.bytesPerRow + x * 4 + 3] > 8 {
+                                    bounds = bounds.union(
+                                        CGRect(x: x, y: y, width: 1, height: 1))
+                                }
+                            }
+                            return (bounds, try XCTUnwrap(context.makeImage()))
+                        }
+
+                        var fragments: [NSRange] = []
+                        manager.enumerateLineFragments(forGlyphRange: mentionGlyphs) {
+                            _, _, _, glyphs, _ in
+                            fragments.append(NSIntersectionRange(mentionGlyphs, glyphs))
+                        }
+                        for fragment in fragments {
+                            let pill = try render(fragment, background: true, foreground: false)
+                            let ink = try render(fragment, background: false, foreground: true)
+                            XCTAssertFalse(pill.bounds.isNull)
+                            XCTAssertFalse(ink.bounds.isNull)
+                            XCTAssertEqual(
+                                pill.bounds.midY, ink.bounds.midY, accuracy: 1,
+                                "\(name), \(fontSize) pt, width \(width), outgoing \(outgoing)")
+                            XCTAssertLessThan(pill.bounds.minY, ink.bounds.minY)
+                            XCTAssertGreaterThan(pill.bounds.maxY, ink.bounds.maxY)
+                        }
+                        if name == "七海千秋", fontSize == 14, outgoing, width == 900 {
+                            let result = try render(
+                                manager.glyphRange(for: layout.textContainer),
+                                background: true, foreground: true)
+                            #if os(macOS)
+                                let image = NSImage(
+                                    cgImage: result.image,
+                                    size: CGSize(
+                                        width: result.image.width, height: result.image.height))
+                            #else
+                                let image = UIImage(cgImage: result.image)
+                            #endif
+                            let attachment = XCTAttachment(image: image)
+                            attachment.name = "Centered Chinese mention"
+                            attachment.lifetime = .keepAlways
+                            add(attachment)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testNativeDeliveryAnimationStopsOffscreenAndOnReuse() throws {
         let view = TimelineDeliveryStatusView(frame: CGRect(x: 0, y: 0, width: 24, height: 20))
         #if os(macOS)
