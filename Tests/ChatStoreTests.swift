@@ -14,6 +14,122 @@ import XCTest
 
 @MainActor
 final class ChatStoreTests: XCTestCase {
+    func testCaptionOnlyEditEncodesRetainedAttachmentsAndAppliesServerResponse() async throws {
+        let image = AttachmentResponse(
+            id: "image", url: "https://example.com/image", kind: "image/png", size: 42,
+            fileName: "image.png")
+        let file = AttachmentResponse(
+            id: "file", url: "https://example.com/file", kind: "application/pdf", size: 24,
+            fileName: "file.pdf")
+        let message = try TimelineTestFixtures.message(id: 1, at: 0, text: "caption")
+            .replacingAttachments([image, file])
+        // Refreshed media metadata distinguishes the server response from the optimistic edit.
+        let refreshedImage = AttachmentResponse(
+            id: image.id, url: "https://example.com/refreshed-image", kind: image.kind,
+            size: image.size, fileName: image.fileName)
+        let response = message.replacingMessageText("edited caption")
+            .replacingAttachments([refreshedImage, file])
+        let api = FakeChatAPI(messageResults: [
+            "chat": [.success(try TimelineTestFixtures.page([message]))]
+        ])
+        await api.setMessageUpdateResults([.success(response)])
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        defer { store.reset() }
+        store.retainChatForNavigation(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .dm))
+        let model = ConversationTimelineModel(
+            chatID: "chat", currentUserID: 1, isGroupChat: false, source: store,
+            messageStore: store.conversationMessages)
+        defer { model.close() }
+        await model.open()
+
+        let succeeded = await store.updateMessage(message, text: " edited caption ")
+        XCTAssertTrue(succeeded)
+        let bodies = await api.messageUpdateBodies
+        let body = try XCTUnwrap(bodies.first)
+        let encoded = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(body)) as? [String: Any])
+        XCTAssertEqual(encoded["attachmentIds"] as? [String], ["image", "file"])
+        XCTAssertEqual(encoded["message"] as? String, "edited caption")
+        let updated = try XCTUnwrap(
+            model.rows.compactMap { row -> MessageResponse? in
+                guard case .message(let row) = row else { return nil }
+                return row.entry.remoteMessage
+            }.first)
+        XCTAssertEqual(updated, response)
+        XCTAssertEqual(updated.attachments.map(\.id), ["image", "file"])
+        XCTAssertEqual(updated.message, "edited caption")
+        XCTAssertTrue(updated.isEdited)
+        XCTAssertTrue(updated.hasAttachments)
+    }
+
+    func testEditingAttachmentSelectionPreservesOrderAndExplicitRemoval() async throws {
+        let first = AttachmentResponse(
+            id: "first", url: "https://example.com/first", kind: "image/png", size: 42,
+            fileName: "first.png")
+        let second = AttachmentResponse(
+            id: "second", url: "https://example.com/second", kind: "application/pdf", size: 24,
+            fileName: "second.pdf")
+        var message = try TimelineTestFixtures.message(id: 1, at: 0, text: "caption")
+            .replacingAttachments([first, second])
+        let selections = [[second, first], [second], []]
+        let responses = selections.map {
+            message.replacingMessageText("caption").replacingAttachments($0)
+        }
+        let api = FakeChatAPI(messageResults: [
+            "chat": [.success(try TimelineTestFixtures.page([message]))]
+        ])
+        await api.setMessageUpdateResults(responses.map { .success($0) })
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        defer { store.reset() }
+        store.retainChatForNavigation(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .dm))
+        let model = ConversationTimelineModel(
+            chatID: "chat", currentUserID: 1, isGroupChat: false, source: store,
+            messageStore: store.conversationMessages)
+        defer { model.close() }
+        await model.open()
+        var observed: [[AttachmentResponse]] = []
+        let observer = store.conversationMessages.changes.sink { change in
+            if case .realtime(.messageUpdated(let updated)) = change {
+                observed.append(updated.attachments)
+            }
+        }
+        defer { observer.cancel() }
+        for response in responses {
+            let succeeded = await store.updateMessage(
+                message, text: "caption", attachmentIDs: response.attachments.map(\.id))
+            XCTAssertTrue(succeeded)
+            let updated = model.rows.compactMap { row -> MessageResponse? in
+                guard case .message(let row) = row else { return nil }
+                return row.entry.remoteMessage
+            }.first
+            XCTAssertEqual(updated, response)
+            message = response
+        }
+        let bodies = await api.messageUpdateBodies
+        XCTAssertEqual(bodies.map(\.attachmentIds), [["second", "first"], ["second"], []])
+        XCTAssertEqual(observed, selections.flatMap { [$0, $0] })
+    }
+
+    func testEditingRejectsMissingAttachmentRecordsInsteadOfUnlinkingMedia() async throws {
+        let message = try TimelineTestFixtures.message(
+            id: 1, at: 0, text: "caption", fields: ["hasAttachments": true])
+        let api = FakeChatAPI()
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        defer { store.reset() }
+        let defaultSelection = await store.updateMessage(message, text: "edited")
+        let emptySelection = await store.updateMessage(
+            message, text: "edited", attachmentIDs: [])
+        XCTAssertFalse(defaultSelection)
+        XCTAssertFalse(emptySelection)
+        let bodies = await api.messageUpdateBodies
+        XCTAssertTrue(bodies.isEmpty)
+    }
+
     func testEditingRetainsAndUnlinksUnavailableAttachmentsWithoutUploading() async throws {
         let api = FakeChatAPI()
         let store = ChatStore(
@@ -6499,6 +6615,11 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     private var holdsNextMessageUpdate = false
     private var heldMessageUpdate: CheckedContinuation<MessageResponse, Error>?
     private(set) var messageUpdateBodies: [UpdateMessageBody] = []
+    private var messageUpdateResults: [Result<MessageResponse, Error>] = []
+
+    func setMessageUpdateResults(_ results: [Result<MessageResponse, Error>]) {
+        messageUpdateResults = results
+    }
 
     func holdNextMessageUpdate() { holdsNextMessageUpdate = true }
 
@@ -6511,6 +6632,7 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
         -> MessageResponse
     {
         messageUpdateBodies.append(body)
+        if !messageUpdateResults.isEmpty { return try messageUpdateResults.removeFirst().get() }
         guard holdsNextMessageUpdate else { throw APIError.unavailable }
         holdsNextMessageUpdate = false
         return try await withCheckedThrowingContinuation {

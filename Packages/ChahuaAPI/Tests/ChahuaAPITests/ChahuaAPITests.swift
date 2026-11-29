@@ -109,7 +109,7 @@ final class ChahuaAPITests: XCTestCase {
         }
     }
 
-    func testMessageUpdateOmitsUnchangedAttachmentsAndPreservesEmptyOrOrderedSelection()
+    func testMessageUpdateAlwaysEncodesCompleteEmptyOrOrderedAttachmentSelection()
         async throws
     {
         let requests = RequestRecorder()
@@ -127,7 +127,7 @@ final class ChahuaAPITests: XCTestCase {
             configuration: .init(baseURL: URL(string: "https://api.example")!),
             token: "candidate", session: testSession())
         for body in [
-            UpdateMessageBody(message: "text only"),
+            UpdateMessageBody(message: "caption only", attachmentIds: ["first", "second"]),
             UpdateMessageBody(message: "remove media", attachmentIds: []),
             UpdateMessageBody(message: "reorder", attachmentIds: ["second", "first"]),
         ] {
@@ -138,8 +138,8 @@ final class ChahuaAPITests: XCTestCase {
         }
         XCTAssertEqual(requests.values.map(\.httpMethod), ["PATCH", "PATCH", "PATCH"])
         XCTAssertTrue(requests.values.allSatisfy { $0.url?.path == "/chats/chat/messages/7" })
-        XCTAssertNil(bodies[0]["attachmentIds"])
-        XCTAssertEqual(bodies[0]["message"] as? String, "text only")
+        XCTAssertEqual(bodies[0]["attachmentIds"] as? [String], ["first", "second"])
+        XCTAssertEqual(bodies[0]["message"] as? String, "caption only")
         XCTAssertEqual(bodies[1]["attachmentIds"] as? [String], [])
         XCTAssertEqual(bodies[2]["attachmentIds"] as? [String], ["second", "first"])
     }

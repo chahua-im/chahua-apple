@@ -185,7 +185,7 @@ extension ChahuaClient {
         )
     }
 
-    /// Replaces text and, when supplied, the complete ordered attachment selection.
+    /// Replaces text and the complete ordered attachment selection.
     public func updateMessage(
         chatID: String,
         messageID: MessageID,
@@ -233,11 +233,12 @@ extension ChahuaClient {
 }
 public struct UpdateMessageBody: Codable, Hashable, Sendable {
     public let message: String
-    public let attachmentIds: [String]?
+    /// Complete selection in display order. An empty array removes all attachments.
+    public let attachmentIds: [String]
     public let metadata: MessageMetadataInput?
 
     public init(
-        message: String, attachmentIds: [String]? = nil, metadata: MessageMetadataInput? = nil
+        message: String, attachmentIds: [String], metadata: MessageMetadataInput? = nil
     ) {
         self.message = message
         self.attachmentIds = attachmentIds

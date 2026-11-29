@@ -202,7 +202,7 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
     func searchMessages(chatID: String, query: SearchMessagesQuery) async throws
         -> SearchMessagesResponse
 
-    /// Replaces the text of an existing message with `PATCH /chats/{chatID}/messages/{messageID}`.
+    /// Replaces text and the complete ordered attachment selection with `PATCH /chats/{chatID}/messages/{messageID}`.
     func updateMessage(chatID: String, messageID: MessageID, body: UpdateMessageBody) async throws
         -> MessageResponse
 

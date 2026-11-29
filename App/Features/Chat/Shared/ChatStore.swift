@@ -2858,12 +2858,19 @@ final class ChatStore: ObservableObject {
         _ message: MessageResponse, text: String, attachmentIDs: [String]? = nil,
         metadata: MessageMetadataInput? = nil
     ) async -> Bool {
+        // A partial record cannot supply the complete selection required by the server.
+        // Refuse the edit rather than unlink attachments whose IDs are not loaded.
+        guard !message.hasAttachments || !message.attachments.isEmpty else { return false }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments =
-            attachmentIDs.map { ids in
-                let retained = Set(ids)
-                return message.attachments.filter { retained.contains($0.id) }
-            } ?? message.attachments
+        let selectedAttachmentIDs = attachmentIDs ?? message.attachments.map(\.id)
+        let attachments: [AttachmentResponse]
+        if let attachmentIDs {
+            let byID = Dictionary(
+                uniqueKeysWithValues: message.attachments.lazy.map { ($0.id, $0) })
+            attachments = attachmentIDs.compactMap { byID[$0] }
+        } else {
+            attachments = message.attachments
+        }
         guard !message.isDeleted, !text.isEmpty || !attachments.isEmpty,
             text != message.message?.trimmingCharacters(in: .whitespacesAndNewlines)
                 || attachments != message.attachments || metadata != nil
@@ -2884,7 +2891,8 @@ final class ChatStore: ObservableObject {
             appliedOptimistically = true
             let updated = try await apiClient.updateMessage(
                 chatID: message.chatId, messageID: message.id,
-                body: .init(message: text, attachmentIds: attachmentIDs, metadata: metadata))
+                body: .init(message: text, attachmentIds: selectedAttachmentIDs, metadata: metadata)
+            )
             guard generation == requestGeneration else { return false }
             historyCache?.accept(.messageUpdated(updated), fromSocket: false)
             conversationMessages.apply(.messageUpdated(updated))
