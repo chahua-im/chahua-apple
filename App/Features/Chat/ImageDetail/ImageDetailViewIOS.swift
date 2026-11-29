@@ -33,7 +33,7 @@
 
     @MainActor
     final class ImageDetailViewControllerIOS: UIViewController, UIScrollViewDelegate,
-        UIGestureRecognizerDelegate
+        UIGestureRecognizerDelegate, UIAdaptivePresentationControllerDelegate
     {
         private(set) var gallery: MessageImageGallery
         private let mediaContext: AppMediaContext?
@@ -91,6 +91,7 @@
         ]
         private enum SaveResult {
             case saved(itemID: String, fileName: String, isVideo: Bool)
+            case copied
             case failed(String, isVideo: Bool)
         }
 
@@ -98,11 +99,26 @@
         private var isSaving = false
         private var deferredSaveResult: SaveResult?
         private var feedbackDismissTask: Task<Void, Never>?
+        private enum ImageExportAction { case copy, share }
+        private var imageExportTask: Task<Void, Never>?
+        private var activityController: UIActivityViewController?
+
+        private var isBusy: Bool {
+            isSaving || imageExportTask != nil || activityController != nil
+        }
+
+        private var canExportSelectedImage: Bool {
+            canInteract && !isBusy && viewIfLoaded?.window != nil
+                && gallery.items.indices.contains(selectedIndex)
+                && gallery.items[selectedIndex].state == .available
+                && !gallery.items[selectedIndex].isVideo
+        }
 
         private var canInteract: Bool {
             isVisible && applicationIsActive && !isPaging && !isTransitioning
                 && !isDraggingToDismiss
                 && !isChangingViewport && !dismissalStarted && !isTornDown
+                && activityController == nil
         }
 
         init(
@@ -129,6 +145,7 @@
             saveTask = nil
             isSaving = false
             deferredSaveResult = nil
+            cancelImageExport()
             guard isViewLoaded else { return }
             for index in Array(pages.keys) where previous.items[index] != updated.items[index] {
                 if let page = pages.removeValue(forKey: index) { removePage(page) }
@@ -140,6 +157,27 @@
 
         override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
         override var prefersHomeIndicatorAutoHidden: Bool { true }
+
+        // This native viewer owns the responder chain and iPad sharing presentation;
+        // SwiftUI commands/ShareLink cannot supply those hooks inside this controller.
+        override var canBecomeFirstResponder: Bool { !dismissalStarted && !isTornDown }
+
+        override var keyCommands: [UIKeyCommand]? {
+            [
+                UIKeyCommand(
+                    title: AppLanguage.localized("Copy"), action: #selector(copy(_:)),
+                    input: "c", modifierFlags: .command)
+            ]
+        }
+
+        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if action == #selector(copy(_:)) { return canExportSelectedImage }
+            return super.canPerformAction(action, withSender: sender)
+        }
+
+        override func copy(_ sender: Any?) {
+            exportSelectedImage(.copy)
+        }
 
         override func loadView() {
             let root = ImageDetailRootViewIOS()
@@ -256,6 +294,8 @@
             presentationHandoffInFlight = false
             isVisible = true
             updatePageStates()
+            if activityController == nil { becomeFirstResponder() }
+            presentDeferredSaveResultIfNeeded()
             guard !appeared else { return }
             appeared = true
             let show = {
@@ -282,6 +322,13 @@
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
             isVisible = false
+            resignFirstResponder()
+            cancelImageExport()
+            if activityController != nil {
+                presentationHandoffInFlight = false
+                updatePageStates()
+                return
+            }
             presentationHandoffGeneration += 1
             let generation = presentationHandoffGeneration
             // UIKit reports gallery disappearance before AVKit's full-screen delegate.
@@ -464,6 +511,10 @@
             saveTask?.cancel()
             saveTask = nil
             deferredSaveResult = nil
+            cancelImageExport()
+            resignFirstResponder()
+            activityController?.dismiss(animated: false)
+            activityController = nil
             feedbackDismissTask?.cancel()
             feedbackDismissTask = nil
             NotificationCenter.default.removeObserver(self)
@@ -566,7 +617,8 @@
                         completion([])
                         return
                     }
-                    let isVideo = self.gallery.items[self.selectedIndex].isVideo
+                    let item = self.gallery.items[self.selectedIndex]
+                    let isVideo = item.isVideo
                     var actions: [UIMenuElement] = []
                     if let videoPage = self.pages[self.selectedIndex] as? ImageDetailVideoPageIOS {
                         actions.append(videoPage.makeLoopAction())
@@ -580,6 +632,25 @@
                         ) { [weak self] _ in
                             self?.saveSelectedItem()
                         })
+                    if !isVideo {
+                        let attributes: UIMenuElement.Attributes =
+                            self.canExportSelectedImage ? [] : [.disabled]
+                        actions.append(
+                            UIAction(
+                                title: AppLanguage.localized("Copy"),
+                                image: UIImage(systemName: "doc.on.doc"), attributes: attributes
+                            ) { [weak self] _ in
+                                self?.exportSelectedImage(.copy, expectedItem: item)
+                            })
+                        actions.append(
+                            UIAction(
+                                title: AppLanguage.localized("Share"),
+                                image: UIImage(systemName: "square.and.arrow.up"),
+                                attributes: attributes
+                            ) { [weak self] _ in
+                                self?.exportSelectedImage(.share, expectedItem: item)
+                            })
+                    }
                     completion(actions)
                 }
             ])
@@ -701,7 +772,7 @@
             }
             backButton.isEnabled = canInteract
             moreButton.isEnabled =
-                canInteract && !isSaving && gallery.items[selectedIndex].state == .available
+                canInteract && !isBusy && gallery.items[selectedIndex].state == .available
             previousButton.isEnabled = canInteract && currentIsFit && selectedIndex > 0
             nextButton.isEnabled =
                 canInteract && currentIsFit && selectedIndex + 1 < gallery.items.count
@@ -745,7 +816,7 @@
         private var canHideVideoChrome: Bool {
             canInteract && (pages[selectedIndex] as? ImageDetailVideoPageIOS)?.isPlaying == true
                 && !chromeTouchActive && !menuVisible && !keyboardActive && !hasKeyboardFocus
-                && !isSaving && feedbackDismissTask == nil
+                && !isBusy && feedbackDismissTask == nil
                 && !ImageDetailVideoPageIOS.accessibilityKeepsChromeVisible
         }
 
@@ -820,7 +891,7 @@
         @objc private func nextTapped() { _ = goToPage(selectedIndex + 1) }
 
         private func saveSelectedItem() {
-            guard !isSaving, canInteract, gallery.items.indices.contains(selectedIndex) else {
+            guard !isBusy, canInteract, gallery.items.indices.contains(selectedIndex) else {
                 return
             }
             let item = gallery.items[selectedIndex]
@@ -849,6 +920,112 @@
             }
         }
 
+        private func cancelImageExport() {
+            imageExportTask?.cancel()
+            imageExportTask = nil
+        }
+
+        private func exportSelectedImage(
+            _ action: ImageExportAction, expectedItem: MessageImageItem? = nil
+        ) {
+            guard canExportSelectedImage else { return }
+            let item = gallery.items[selectedIndex]
+            guard expectedItem == nil || expectedItem == item else { return }
+            let index = selectedIndex
+            imageExportTask = Task { [weak self, mediaContext] in
+                do {
+                    let export = try await ImageDetailImageExport.prepare(
+                        from: item, mediaContext: mediaContext)
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.canInteract, self.selectedIndex == index,
+                        self.viewIfLoaded?.window != nil,
+                        self.gallery.items.indices.contains(index),
+                        self.gallery.items[index] == item
+                    else {
+                        self.cancelImageExport()
+                        self.updatePageStates()
+                        return
+                    }
+                    switch action {
+                    case .copy:
+                        try export.copyToPasteboard()
+                        self.imageExportTask = nil
+                        self.updatePageStates()
+                        self.presentSaveResult(.copied)
+                    case .share:
+                        let configuration = UIActivityItemsConfiguration(
+                            itemProviders: [export.makeItemProvider()])
+                        self.imageExportTask = nil
+                        self.presentImageShare(configuration)
+                    }
+                } catch is CancellationError {
+                    guard !Task.isCancelled, let self else { return }
+                    self.imageExportTask = nil
+                    self.updatePageStates()
+                } catch {
+                    guard !Task.isCancelled, let self else { return }
+                    self.imageExportTask = nil
+                    self.updatePageStates()
+                    self.presentSaveResult(.failed(error.localizedDescription, isVideo: false))
+                }
+            }
+            updatePageStates()
+        }
+
+        private func presentImageShare(_ configuration: UIActivityItemsConfiguration) {
+            // UIKit must own system sharing and its iPad popover anchor within this
+            // existing native viewer; SwiftUI ShareLink cannot present from its chrome.
+            guard canInteract, presentedViewController == nil else {
+                updatePageStates()
+                return
+            }
+            let activity = UIActivityViewController(activityItemsConfiguration: configuration)
+            activityController = activity
+            activity.popoverPresentationController?.sourceView = moreButton
+            activity.popoverPresentationController?.sourceRect = moreButton.bounds
+            activity.completionWithItemsHandler = { [weak self, weak activity] _, _, _, error in
+                Task { @MainActor [weak self, weak activity] in
+                    guard let self, let activity else { return }
+                    let finish = { [weak self, weak activity] in
+                        guard let activity else { return }
+                        self?.finishImageShare(activity, error: error)
+                    }
+                    if activity.presentingViewController != nil {
+                        activity.dismiss(animated: true, completion: finish)
+                    } else {
+                        finish()
+                    }
+                }
+            }
+            resignFirstResponder()
+            updatePageStates()
+            updateVideoChrome(reveal: true)
+            present(activity, animated: true)
+            activity.presentationController?.delegate = self
+        }
+
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            guard
+                let activity = presentationController.presentedViewController
+                    as? UIActivityViewController
+            else { return }
+            finishImageShare(activity)
+        }
+
+        private func finishImageShare(_ activity: UIActivityViewController, error: Error? = nil) {
+            guard activityController === activity else { return }
+            activityController = nil
+            guard !isTornDown, !dismissalStarted else { return }
+            isVisible = viewIfLoaded?.window != nil
+            becomeFirstResponder()
+            updatePageStates()
+            updateVideoChrome(reveal: true)
+            if let error {
+                presentSaveResult(.failed(error.localizedDescription, isVideo: false))
+            }
+            presentDeferredSaveResultIfNeeded()
+        }
+
         private func finishSaving(_ result: SaveResult?) {
             guard !isTornDown else { return }
             isSaving = false
@@ -872,6 +1049,8 @@
             }
 
             switch result {
+            case .copied:
+                showFeedbackToast(AppLanguage.localized("Copied"))
             case .saved(let itemID, let fileName, let isVideo):
                 let isCurrentItem = gallery.items[selectedIndex].id == itemID
                 showFeedbackToast(
@@ -957,6 +1136,7 @@
             guard canInteract, pages[selectedIndex]?.isAtFit == true,
                 gallery.items.indices.contains(index), index != selectedIndex
             else { return false }
+            cancelImageExport()
             isPaging = true
             updatePageStates()
             pager.setContentOffset(
@@ -968,6 +1148,7 @@
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             isPaging = true
+            cancelImageExport()
             updatePageStates()
         }
 
@@ -1093,6 +1274,8 @@
         private func dismissGallery(downward: Bool) {
             guard !dismissalStarted, !isTornDown else { return }
             dismissalStarted = true
+            cancelImageExport()
+            resignFirstResponder()
             isTransitioning = true
             isDraggingToDismiss = false
             updatePageStates()

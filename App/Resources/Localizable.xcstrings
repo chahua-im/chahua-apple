@@ -17034,6 +17034,22 @@
         }
       }
     },
+    "Share" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分享"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分享"
+          }
+        }
+      }
+    },
     "Share Pack" : {
       "localizations" : {
         "en" : {
@@ -18420,6 +18436,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法下載圖片，請再試一次。"
+          }
+        }
+      }
+    },
+    "The image couldn’t be prepared. Please try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备图片，请重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法準備圖片，請再試一次。"
           }
         }
       }

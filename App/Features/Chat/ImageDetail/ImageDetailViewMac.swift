@@ -34,7 +34,7 @@
     }
 
     @MainActor
-    final class MessageImageDetailMacView: NSView {
+    final class MessageImageDetailMacView: NSView, NSMenuItemValidation {
         var onDismiss: () -> Void
         var onHeaderLayout: ((CGFloat) -> Void)?
         var playbackClearance: CGFloat = 0 {
@@ -81,7 +81,7 @@
         private var buttonGlassSurfaces: [(button: NSButton, glass: NSView)] = []
         private let titleLabel = NSTextField(labelWithString: "")
         private let timeLabel = NSTextField(labelWithString: "")
-        private var saveTask: Task<Void, Never>?
+        private var mediaActionTask: Task<Void, Never>?
         private let toastBackground = NSVisualEffectView()
         private let toastLabel = NSTextField(wrappingLabelWithString: "")
         private var toastDismissTask: Task<Void, Never>?
@@ -244,7 +244,7 @@
             chromeHideTask?.cancel()
             if let interactionMonitor { NSEvent.removeMonitor(interactionMonitor) }
             wheelEndTask?.cancel()
-            saveTask?.cancel()
+            mediaActionTask?.cancel()
             toastDismissTask?.cancel()
         }
 
@@ -273,6 +273,8 @@
                 chromeHideTask = nil
                 if let interactionMonitor { NSEvent.removeMonitor(interactionMonitor) }
                 interactionMonitor = nil
+                mediaActionTask?.cancel()
+                mediaActionTask = nil
                 restoreFocus()
             }
             super.viewWillMove(toWindow: newWindow)
@@ -290,8 +292,8 @@
             animationGeneration += 1
             wheelEndTask?.cancel()
             wheelEndTask = nil
-            saveTask?.cancel()
-            saveTask = nil
+            mediaActionTask?.cancel()
+            mediaActionTask = nil
             toastDismissTask?.cancel()
             toastDismissTask = nil
             NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -360,8 +362,8 @@
             }
             let previous = gallery
             gallery = updated
-            saveTask?.cancel()
-            saveTask = nil
+            mediaActionTask?.cancel()
+            mediaActionTask = nil
             for index in Array(pages.keys) where previous.items[index] != updated.items[index] {
                 pages[index]?.cancel()
                 pages.removeValue(forKey: index)?.removeFromSuperview()
@@ -421,7 +423,7 @@
             countLabel.isHidden = gallery.items.count == 1
             fileNameLabel.stringValue = gallery.items[selectedIndex].fileName
             moreButton.isEnabled =
-                acceptsInteraction && saveTask == nil
+                acceptsInteraction && mediaActionTask == nil
                 && gallery.items[selectedIndex].state == .available
             nextButton.nextKeyView =
                 activePage?.retryButton.isHidden == false ? activePage?.retryButton : closeButton
@@ -766,8 +768,52 @@
         @objc private func previousImage() { changePage(by: -1) }
         @objc private func nextImage() { changePage(by: 1) }
 
+        private var canCopyImage: Bool {
+            acceptsInteraction && !didDismiss && window != nil && mediaActionTask == nil
+                && gallery.items[selectedIndex].state == .available
+                && !gallery.items[selectedIndex].isVideo
+        }
+
+        // AppKit's responder action is needed for the system Edit > Copy command and
+        // focused native descendants; a SwiftUI shortcut cannot supply this chain here.
+        // Keep the action present even when disabled so it cannot copy text behind us.
+        func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+            if menuItem.action == #selector(copy(_:)) { return canCopyImage }
+            return true
+        }
+
+        @objc func copy(_ sender: Any?) {
+            guard canCopyImage else { return }
+            let item = gallery.items[selectedIndex]
+            noteInteraction()
+            mediaActionTask = Task { [weak self, mediaContext] in
+                do {
+                    let export = try await ImageDetailImageExport.prepare(
+                        from: item, mediaContext: mediaContext)
+                    guard !Task.isCancelled, let self, !self.isInvalidated,
+                        !self.isDismissing, self.window != nil,
+                        self.gallery.items[self.selectedIndex] == item
+                    else { return }
+                    try export.copyToPasteboard()
+                    self.mediaActionTask = nil
+                    self.updateControls()
+                    self.showExportToast(AppLanguage.localized("Copied"))
+                } catch {
+                    guard !Task.isCancelled, let self, !self.isInvalidated,
+                        !self.isDismissing, self.window != nil,
+                        self.gallery.items[self.selectedIndex] == item
+                    else { return }
+                    self.mediaActionTask = nil
+                    self.updateControls()
+                    guard !(error is CancellationError) else { return }
+                    self.showExportToast(error.localizedDescription)
+                }
+            }
+            updateControls()
+        }
+
         @objc private func showImageMenu() {
-            guard acceptsInteraction, saveTask == nil,
+            guard acceptsInteraction, mediaActionTask == nil,
                 gallery.items[selectedIndex].state == .available
             else {
                 return
@@ -788,6 +834,12 @@
                 menu.addItem(loop)
                 menu.addItem(.separator())
             }
+            let copyItem = NSMenuItem(
+                title: AppLanguage.localized("Copy"), action: #selector(copy(_:)),
+                keyEquivalent: "c")
+            copyItem.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+            copyItem.target = self
+            menu.addItem(copyItem)
             let save = NSMenuItem(
                 title: gallery.items[selectedIndex].isVideo
                     ? AppLanguage.localized("Save Video") : AppLanguage.localized("Save Image"),
@@ -801,28 +853,30 @@
         }
 
         @objc private func saveMedia() {
-            guard acceptsInteraction, saveTask == nil else { return }
+            guard acceptsInteraction, mediaActionTask == nil else { return }
             let item = gallery.items[selectedIndex]
             guard item.state == .available else { return }
-            saveTask = Task { [weak self, mediaContext] in
+            mediaActionTask = Task { [weak self, mediaContext] in
                 do {
                     let saved = try await ImageDetailSave.save(item, mediaContext: mediaContext)
                     guard !Task.isCancelled, let self, !self.isInvalidated else { return }
-                    if saved { self.showSaveToast(AppLanguage.localized("Saved \(item.fileName)")) }
-                    self.saveTask = nil
+                    if saved {
+                        self.showExportToast(AppLanguage.localized("Saved \(item.fileName)"))
+                    }
+                    self.mediaActionTask = nil
                     self.updateControls()
                 } catch {
                     guard !Task.isCancelled, let self, !self.isInvalidated else { return }
-                    self.saveTask = nil
+                    self.mediaActionTask = nil
                     self.updateControls()
                     guard !(error is CancellationError) else { return }
-                    self.showSaveToast(error.localizedDescription)
+                    self.showExportToast(error.localizedDescription)
                 }
             }
             updateControls()
         }
 
-        private func showSaveToast(_ message: String) {
+        private func showExportToast(_ message: String) {
             guard !isInvalidated, !isDismissing else { return }
             toastDismissTask?.cancel()
             toastLabel.stringValue = message
@@ -1025,6 +1079,8 @@
             else { return }
             resetDrag()
             noteInteraction()
+            mediaActionTask?.cancel()
+            mediaActionTask = nil
             activePage?.setActive(false, reduceMotion: reduceMotion)
             window?.makeFirstResponder(self)
             settle(offset: CGPoint(x: -CGFloat(direction) * pageStride, y: 0)) { [weak self] in
@@ -1070,6 +1126,8 @@
         private func dismiss(downward: Bool) {
             guard !isDismissing, !isInvalidated else { return }
             isDismissing = true
+            mediaActionTask?.cancel()
+            mediaActionTask = nil
             chromeHideTask?.cancel()
             chromeHideTask = nil
             animationGeneration += 1

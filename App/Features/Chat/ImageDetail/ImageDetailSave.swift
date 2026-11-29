@@ -138,7 +138,8 @@ enum ImageDetailSave {
     #endif
 }
 
-private struct ImageDetailOriginal {
+/// Shared original-byte preparation for Save, Copy, and Share.
+struct ImageDetailOriginal {
     let url: URL
     private let temporaryDirectory: URL?
     private let videoLease: VideoFileLease?
@@ -167,7 +168,7 @@ private struct ImageDetailOriginal {
         }
         try Task.checkCancellation()
         // Cached image representations may be re-encoded. They can be viewed offline
-        // but are not proof of the original bytes promised by Save.
+        // but are not proof of the original bytes promised by Save, Copy, or Share.
         guard
             mediaContext?.loadPolicy.allowsNetwork(
                 isVideo: item.isVideo, userInitiated: true) == true
