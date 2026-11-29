@@ -151,7 +151,7 @@ struct SavedMessagesView: View {
 /// dedicated cache that never receives edits, recalls or membership events.
 private struct SavedMessageDetailView: View {
     let store: ChatStore
-    let item: SavedMessageResponse
+    private let initialItem: SavedMessageResponse
     let onOpenSource: () async -> Void
     @ObservedObject private var saved: SavedMessageController
     @State private var snapshot: ForwardedRecordSnapshot?
@@ -165,9 +165,13 @@ private struct SavedMessageDetailView: View {
 
     init(store: ChatStore, item: SavedMessageResponse, onOpenSource: @escaping () async -> Void) {
         self.store = store
-        self.item = item
+        self.initialItem = item
         self.onOpenSource = onOpenSource
         _saved = ObservedObject(wrappedValue: store.savedMessages)
+    }
+
+    private var item: SavedMessageResponse {
+        saved.items.first(where: { $0.id == initialItem.id }) ?? initialItem
     }
 
     private var content: some View {
@@ -233,7 +237,8 @@ private struct SavedMessageDetailView: View {
                     NavigationStack {
                         MessageFileAttachmentView(
                             url: URL(string: file.url), fileName: file.fileName,
-                            contentType: file.kind, byteCount: file.size
+                            contentType: file.kind, byteCount: file.size,
+                            state: file.state
                         )
                         .padding()
                         .frame(minWidth: 300, minHeight: 180)
@@ -268,20 +273,38 @@ private struct SavedMessageDetailView: View {
                     )
                 }
             }
-            .task(id: saved.revision) {
+            .task(id: item) {
                 guard let uid = store.currentUserProfile?.uid, item.messageType != .forwarded else {
                     return
                 }
                 let revision = saved.revision
+                let currentItem = item
                 let captured = ForwardedRecordSnapshot(
-                    response: ForwardedMessagesResponse(total: 1, messages: [item.capturedRecord]),
+                    response: ForwardedMessagesResponse(
+                        total: 1, messages: [currentItem.capturedRecord]),
                     currentUserID: uid)
                 await captured.timeline.open()
-                guard !Task.isCancelled, revision == saved.revision else {
+                guard !Task.isCancelled, revision == saved.revision, currentItem == item else {
                     captured.invalidate()
                     return
                 }
+                snapshot?.invalidate()
                 snapshot = captured
+                if imageDetailPresenter?.gallery?.id == presentedGalleryID {
+                    imageDetailPresenter?.refresh(
+                        messageID: currentItem.originalMessageId.description,
+                        attachments: currentItem.attachments)
+                }
+                if let file = presentedFile {
+                    presentedFile = currentItem.attachments.first(where: { $0.id == file.id })
+                }
+                if let controller = VoicePlaybackSession.shared.controller,
+                    let identity = controller.identity, identity.captured,
+                    identity.chatID == currentItem.originalChatId,
+                    identity.messageID == currentItem.originalMessageId
+                {
+                    controller.receive(currentItem.capturedRecord.timelineMessage)
+                }
             }
             .onChange(of: saved.revision) { _, _ in
                 snapshot?.invalidate()
@@ -328,9 +351,13 @@ private struct SavedMessageDetailView: View {
         var actions = TimelineBubbleActions()
         actions.interactionContext = readOnlyContext
         actions.openMention = { profileUID = $0 }
-        actions.openAttachment = { presentedFile = $0 }
+        actions.openAttachment = { attachment, _ in
+            guard attachment.state == .available else { return }
+            presentedFile = attachment
+        }
         actions.openMedia = { gallery in
             var gallery = gallery
+            gallery.liveChatID = nil
             gallery.conversationTitle = AppLanguage.localized("Saved Messages")
             imageDetailPresenter?.present(gallery)
             if imageDetailPresenter?.gallery?.id == gallery.id { presentedGalleryID = gallery.id }

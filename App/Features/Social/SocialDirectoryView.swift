@@ -146,25 +146,27 @@ struct SocialDirectoryView: View {
         .onAppear { model.start() }
         .onDisappear { model.stop() }
         .onChange(of: query) { _, value in model.search(value) }
-        .sheet(isPresented: $showsJoinGroup, onDismiss: { inviteExitGuard.invalidate() }) {
-            NavigationStack {
-                JoinGroupView(
-                    store: store, exitGuard: inviteExitGuard, initialCode: selectedInviteCode
-                ) { chat in
-                    showsJoinGroup = false
-                    onOpenChat(chat)
-                }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
-                            inviteExitGuard.requestExit { showsJoinGroup = false }
+        .sheet(
+            isPresented: $showsJoinGroup, onDismiss: { inviteExitGuard.invalidate() },
+            content: {
+                NavigationStack {
+                    JoinGroupView(
+                        store: store, exitGuard: inviteExitGuard, initialCode: selectedInviteCode
+                    ) { chat in
+                        showsJoinGroup = false
+                        onOpenChat(chat)
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") {
+                                inviteExitGuard.requestExit { showsJoinGroup = false }
+                            }
                         }
                     }
                 }
-            }
-            .interactiveDismissDisabled(inviteExitGuard.isProtected)
-            .formDiscardConfirmation(inviteExitGuard)
-        }
+                .interactiveDismissDisabled(inviteExitGuard.isProtected)
+                .formDiscardConfirmation(inviteExitGuard)
+            })
     }
 }
 

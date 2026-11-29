@@ -1,4 +1,5 @@
 #if os(iOS)
+    import ChahuaAPI
     import Combine
     import Kingfisher
     import SwiftUI
@@ -20,6 +21,7 @@
             controller.onDismiss = onDismiss
             controller.onHeaderLayout = onHeaderLayout
             controller.playbackClearance = playbackClearance
+            controller.updateGallery(gallery)
         }
 
         static func dismantleUIViewController(
@@ -33,7 +35,7 @@
     final class ImageDetailViewControllerIOS: UIViewController, UIScrollViewDelegate,
         UIGestureRecognizerDelegate
     {
-        private let gallery: MessageImageGallery
+        private(set) var gallery: MessageImageGallery
         private let mediaContext: AppMediaContext?
         var onDismiss: () -> Void
         var onHeaderLayout: ((CGFloat) -> Void)?
@@ -116,6 +118,25 @@
         }
 
         required init?(coder: NSCoder) { nil }
+
+        func updateGallery(_ updated: MessageImageGallery) {
+            guard !isTornDown, updated.id == gallery.id, updated.items != gallery.items else {
+                return
+            }
+            let previous = gallery
+            gallery = updated
+            saveTask?.cancel()
+            saveTask = nil
+            isSaving = false
+            deferredSaveResult = nil
+            guard isViewLoaded else { return }
+            for index in Array(pages.keys) where previous.items[index] != updated.items[index] {
+                if let page = pages.removeValue(forKey: index) { removePage(page) }
+            }
+            updatePageWindow()
+            updateChrome()
+            view.setNeedsLayout()
+        }
 
         override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
         override var prefersHomeIndicatorAutoHidden: Bool { true }
@@ -539,7 +560,9 @@
             // Resolved on each open so the title follows the selected page's media type.
             moreButton.menu = UIMenu(children: [
                 UIDeferredMenuElement.uncached { [weak self] completion in
-                    guard let self, self.gallery.items.indices.contains(self.selectedIndex) else {
+                    guard let self, self.gallery.items.indices.contains(self.selectedIndex),
+                        self.gallery.items[self.selectedIndex].state == .available
+                    else {
                         completion([])
                         return
                     }
@@ -618,7 +641,7 @@
                 let item = gallery.items[index]
                 let page: any ImageDetailPageContentIOS
                 let userInitiated = index == gallery.selectedIndex
-                if item.isVideo {
+                if item.isVideo, item.state == .available {
                     let videoPage = ImageDetailVideoPageIOS(
                         item: item, mediaContext: mediaContext, userInitiated: userInitiated)
                     videoPage.onPlaybackChanged = { [weak self] in
@@ -677,7 +700,8 @@
                 page.accessibilityElementsHidden = index != selectedIndex
             }
             backButton.isEnabled = canInteract
-            moreButton.isEnabled = canInteract && !isSaving
+            moreButton.isEnabled =
+                canInteract && !isSaving && gallery.items[selectedIndex].state == .available
             previousButton.isEnabled = canInteract && currentIsFit && selectedIndex > 0
             nextButton.isEnabled =
                 canInteract && currentIsFit && selectedIndex + 1 < gallery.items.count
@@ -800,6 +824,7 @@
                 return
             }
             let item = gallery.items[selectedIndex]
+            guard item.state == .available else { return }
             isSaving = true
             updateMoreButtonConfiguration()
             updatePageStates()
@@ -1322,7 +1347,7 @@
             {
                 scrollView.pinchGestureRecognizer?.isEnabled = interactive && installedImage != nil
             }
-            if visible, !requested {
+            if visible, !requested, item.state == .available {
                 requested = true
                 loader.load(item, mediaContext: mediaContext, userInitiated: userInitiated)
             } else if !visible, loading {
@@ -1377,8 +1402,11 @@
             guard !tornDown else { return }
             self.loading = loading
             failed = failure != nil
-            errorLabel.text = AppLanguage.localized(
-                failure == .notDownloaded ? "Media not downloaded" : "Unable to load image")
+            errorLabel.text =
+                item.state == .unavailable
+                ? AppLanguage.localized("Attachment unavailable")
+                : AppLanguage.localized(
+                    failure == .notDownloaded ? "Media not downloaded" : "Unable to load image")
             retryButton.configuration?.title = AppLanguage.localized(
                 failure == .notDownloaded ? "Download" : "Retry")
             setNeedsLayout()
@@ -1395,9 +1423,10 @@
         }
 
         private func updateLoadingChrome() {
-            let showError = failed && installedImage == nil
+            let unavailable = item.state == .unavailable
+            let showError = unavailable || failed && installedImage == nil
             errorLabel.isHidden = !showError
-            retryButton.isHidden = !showError
+            retryButton.isHidden = unavailable || !showError
             imageCanvas.isHidden = installedImage == nil
             if visible && installedImage == nil && !failed && loading {
                 spinner.startAnimating()
@@ -1475,7 +1504,7 @@
         }
 
         @objc private func retry() {
-            guard mayInteract?() == true, !loading else { return }
+            guard item.state == .available, mayInteract?() == true, !loading else { return }
             requested = true
             userInitiated = true
             loader.load(item, mediaContext: mediaContext, userInitiated: true)

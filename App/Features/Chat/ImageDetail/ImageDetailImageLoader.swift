@@ -1,3 +1,4 @@
+import ChahuaAPI
 import Combine
 import Foundation
 import Kingfisher
@@ -27,6 +28,11 @@ final class ImageDetailImageLoader: ObservableObject {
         cancel()
         self.item = item
         self.contextID = contextID
+        guard item.state == .available else {
+            image = nil
+            failure = nil
+            return
+        }
         let policy = mediaContext?.loadPolicy ?? .cacheOnly
         let allowsNetwork = policy.allowsNetwork(userInitiated: userInitiated)
         policyObservation = mediaContext?.loadPolicyChanges.sink {
@@ -44,6 +50,7 @@ final class ImageDetailImageLoader: ObservableObject {
         self.allowsNetwork = allowsNetwork
         image = nil
         failure = nil
+        guard item.state == .available else { return }
         guard let url = item.url,
             url.isFileURL || ((url.scheme == "https" || url.scheme == "http") && url.host != nil)
         else {

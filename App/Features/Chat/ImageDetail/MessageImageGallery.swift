@@ -9,12 +9,17 @@ struct MessageImageItem: Identifiable, Hashable {
     let contentType: String
     let fileName: String
     let pixelSize: CGSize?
+    let state: AttachmentState
 
-    init(id: String, url: URL?, contentType: String, fileName: String, width: Int?, height: Int?) {
+    init(
+        id: String, url: URL?, contentType: String, fileName: String, width: Int?, height: Int?,
+        state: AttachmentState = .available
+    ) {
         self.id = id
         self.url = url
         self.contentType = contentType
         self.fileName = fileName
+        self.state = state
         if let width, let height, width > 0, height > 0 {
             pixelSize = CGSize(width: width, height: height)
         } else {
@@ -26,28 +31,49 @@ struct MessageImageItem: Identifiable, Hashable {
     var isImage: Bool { contentType.lowercased().hasPrefix("image/") }
 }
 
-/// An immutable snapshot of one message's images and videos, never a conversation-wide
-/// media query.
+/// One message's ordered media slots. Refreshed metadata does not change their identity or order.
 struct MessageImageGallery: Identifiable {
     let id = UUID()
     let messageID: String
-    let items: [MessageImageItem]
+    private(set) var items: [MessageImageItem]
     let selectedIndex: Int
     var conversationTitle: String?
     let sentAt: Date?
+    /// Captured records leave this nil: source-message changes cannot revoke a snapshot.
+    var liveChatID: String?
 
     init?(
         messageID: String, items: [MessageImageItem], selectedID: String,
         sentAt: Date? = nil
     ) {
         let media = items.filter { $0.isImage || $0.isVideo }
-        guard let selectedIndex = media.firstIndex(where: { $0.id == selectedID }) else {
+        guard let selectedIndex = media.firstIndex(where: { $0.id == selectedID }),
+            media[selectedIndex].state == .available
+        else {
             return nil
         }
         self.messageID = messageID
         self.items = media
         self.selectedIndex = selectedIndex
         self.sentAt = sentAt
+    }
+
+    mutating func refresh(attachments: [AttachmentResponse]) {
+        let metadata = Dictionary(
+            attachments.lazy.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        items = items.map { item in
+            guard let attachment = metadata[item.id] else {
+                return MessageImageItem(
+                    id: item.id, url: item.url, contentType: item.contentType,
+                    fileName: item.fileName, width: item.pixelSize.map { Int($0.width) },
+                    height: item.pixelSize.map { Int($0.height) }, state: .unavailable)
+            }
+            return MessageImageItem(
+                id: attachment.id, url: URL(string: attachment.url),
+                contentType: attachment.kind, fileName: attachment.fileName,
+                width: attachment.width.map(Int.init), height: attachment.height.map(Int.init),
+                state: attachment.state)
+        }
     }
 
     init?(entry: ConversationTimelineEntry, attachmentIndex: Int) {
@@ -77,12 +103,14 @@ struct MessageImageGallery: Identifiable {
                 MessageImageItem(
                     id: attachment.id, url: URL(string: attachment.url),
                     contentType: attachment.kind, fileName: attachment.fileName,
-                    width: attachment.width.map(Int.init), height: attachment.height.map(Int.init))
+                    width: attachment.width.map(Int.init), height: attachment.height.map(Int.init),
+                    state: attachment.state)
             }
         }
         guard items.indices.contains(attachmentIndex) else { return nil }
         self.init(
             messageID: messageID, items: items, selectedID: items[attachmentIndex].id,
             sentAt: sentAt)
+        liveChatID = entry.presentationMessage?.chatId
     }
 }

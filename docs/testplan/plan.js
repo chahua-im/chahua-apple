@@ -1,6 +1,6 @@
 window.TEST_PLAN = {
-  // Wording-only revision: stable IDs retain existing results and backups.
-  version: '2026-11-27',
+  // Stable IDs retain existing results and backups.
+  version: '2026-11-28',
   sections: [
     {
       id: 'prepare',
@@ -76,7 +76,9 @@ window.TEST_PLAN = {
         { id: 'media-ios-camera', title: 'Camera', platforms: ['iOS'], checks: ['Capture from composer and attachment preview; cancel, permission denial and recovery.'] },
         { id: 'media-record-voice', title: 'Voice recording', platforms: ['iOS', 'macOS'], checks: ['Record, lock where available, preview, discard and Send.', 'Microphone denial and interruptions.'] },
         { id: 'media-image-video-viewer', title: 'Media viewer', platforms: ['iOS', 'macOS'], checks: ['Gallery, zoom, animation, video progress/playback, save/export and Retry.', 'Cached media reopens offline.'] },
-        { id: 'media-persistent-voice-player', title: 'Voice playback', platforms: ['iOS', 'macOS'], checks: ['Seek, speed, pause/resume, source navigation and one active player.', 'Navigation, interruptions and sign-out.'] }
+        { id: 'media-persistent-voice-player', title: 'Voice playback', platforms: ['iOS', 'macOS'], checks: ['Seek, speed, pause/resume, source navigation and one active player.', 'Navigation, interruptions and sign-out.'] },
+        { id: 'media-unavailable-ios', title: 'Unavailable attachments', platforms: ['iOS'], checks: ['Images, videos, files and voice with unavailable state show a placeholder without loading, playback, save or export.', 'Gallery navigation retains unavailable slots; compact previews keep their captured media type.', 'Availability refreshes on reads, without expiry timers or polling; refreshed viewer metadata replaces cached media with a placeholder.', 'Editing retains unavailable attachments unless removed; media browsing shows available items only.', 'Saved and forwarded reads resolve current shared media state; recalling one message leaves other references usable.'] },
+        { id: 'media-unavailable-macos', title: 'Unavailable attachments', platforms: ['macOS'], checks: ['Images, videos, files and voice with unavailable state show a placeholder without loading, playback, save or export.', 'Gallery navigation retains unavailable slots; compact previews keep their captured media type.', 'Availability refreshes on reads, without expiry timers or polling; refreshed viewer metadata replaces cached media with a placeholder.', 'Editing retains unavailable attachments unless removed; media browsing shows available items only.', 'Saved and forwarded reads resolve current shared media state; recalling one message leaves other references usable.'] }
       ]
     },
     {

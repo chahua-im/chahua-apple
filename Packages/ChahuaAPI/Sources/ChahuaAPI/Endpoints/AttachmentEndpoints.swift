@@ -32,7 +32,6 @@ private struct AttachmentUploadBody: Encodable {
     let purpose: String
     let width: Int
     let height: Int
-    let order: Int
 }
 
 private struct AttachmentUploadResponse: Decodable {
@@ -52,7 +51,7 @@ extension ChahuaClient {
 
     public func requestAttachmentUpload(
         fileName: String, contentType: String, purpose: AttachmentUploadPurpose,
-        size: Int64, width: Int, height: Int, order: Int
+        size: Int64, width: Int, height: Int
     ) async throws -> OutgoingUploadAllocation {
         let response = try await send(
             HTTPRequestSpec.json(
@@ -60,7 +59,7 @@ extension ChahuaClient {
                 body: AttachmentUploadBody(
                     filename: fileName, contentType: contentType, size: size,
                     purpose: purpose.rawValue,
-                    width: width, height: height, order: order
+                    width: width, height: height
                 ),
                 capturesRetryAfter: true),
             decoding: AttachmentUploadResponse.self

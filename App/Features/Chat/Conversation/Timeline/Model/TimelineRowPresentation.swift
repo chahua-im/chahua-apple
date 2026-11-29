@@ -62,7 +62,7 @@ struct TimelineRowPresentation {
         switch message.entry {
         case .pending(let pending):
             if let remote = pending.optimisticMessage, let attachment = remote.attachments.first {
-                return URL(string: attachment.url)
+                return attachment.state == .unavailable ? nil : URL(string: attachment.url)
             }
             guard pending.attachments.count == 1, let attachment = pending.attachments.first,
                 attachment.mimeType.lowercased().hasPrefix("audio/"),
@@ -71,6 +71,7 @@ struct TimelineRowPresentation {
             return URL(fileURLWithPath: attachment.uploadPath)
         case .remote(let remote):
             guard remote.attachments.count == 1, let attachment = remote.attachments.first,
+                attachment.state == .available,
                 attachment.kind.lowercased().hasPrefix("audio/"),
                 let url = URL(string: attachment.url),
                 url.scheme?.lowercased() == "https", url.host?.isEmpty == false

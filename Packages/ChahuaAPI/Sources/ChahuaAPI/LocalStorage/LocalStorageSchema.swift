@@ -1,3 +1,5 @@
+import CoreFoundation
+import Foundation
 import GRDB
 
 func migrateLocalStorage(_ queue: DatabaseQueue) throws {
@@ -227,6 +229,7 @@ func migrateLocalStorage(_ queue: DatabaseQueue) throws {
                 ) WITHOUT ROWID;
                 """)
     }
+    migrator.registerMigration("v15_attachment_state", migrate: migrateAttachmentStates)
     let superseded = try queue.read { db in
         // SQLite can coerce non-text values to String. A malformed ledger is
         // an error, not evidence that a newer client migrated this database.
@@ -316,4 +319,67 @@ private func addLocalReplyContext(_ db: Database) throws {
             try db.execute(sql: "ALTER TABLE \(table) ADD COLUMN reply_to_message BLOB")
         }
     }
+}
+
+private func migrateAttachmentStates(_ db: Database) throws {
+    // Full records live in cached messages, staged latest-message sidecars, and
+    // durable forwarding sources inside outbox content. Compact previews also
+    // occur in draft replies and installed/staged conversation payloads. Migrate
+    // all six Codable columns recursively so nested reply/forward projections
+    // cannot turn a known unavailable attachment into an available one. The v10
+    // outbox has local upload slots, not LocalEditAttachment.server references;
+    // preserve those slots, upload IDs, paths, order, and all unrelated JSON.
+    // This is a one-time disk migration, not a legacy wire decoding alias.
+    let payloads: [(table: String, keys: [String], columns: [String])] = [
+        ("draft", ["chat_id", "thread_id"], ["content"]),
+        ("outgoing_message", ["client_generated_id"], ["content"]),
+        ("cached_message", ["chat_id", "message_id"], ["payload"]),
+        ("cached_conversation", ["chat_id", "thread_id"], ["payload"]),
+        ("list_sync_stage", ["chat_id", "thread_id"], ["payload", "latest_message"]),
+    ]
+    for (table, keys, columns) in payloads {
+        let selection = (keys + columns).joined(separator: ", ")
+        let rows = try Row.fetchCursor(db, sql: "SELECT \(selection) FROM \(table)")
+        while let row = try rows.next() {
+            for column in columns {
+                guard let data: Data = row[column] else { continue }
+                var changed = false
+                let migrated = try migrateAttachmentJSON(
+                    JSONSerialization.jsonObject(with: data), changed: &changed)
+                guard changed else { continue }
+                let predicate = keys.map { "\($0) = ?" }.joined(separator: " AND ")
+                var arguments: [DatabaseValue] = [
+                    try JSONSerialization.data(withJSONObject: migrated).databaseValue
+                ]
+                arguments.append(contentsOf: keys.map { row[$0] as DatabaseValue })
+                try db.execute(
+                    sql: "UPDATE \(table) SET \(column) = ? WHERE \(predicate)",
+                    arguments: StatementArguments(arguments))
+            }
+        }
+    }
+}
+
+private func migrateAttachmentJSON(_ value: Any, changed: inout Bool) throws -> Any {
+    if let values = value as? [Any] {
+        return try values.map { try migrateAttachmentJSON($0, changed: &changed) }
+    }
+    guard var object = value as? [String: Any] else { return value }
+    for (key, child) in object {
+        object[key] = try migrateAttachmentJSON(child, changed: &changed)
+    }
+    guard object["kind"] is String, let legacy = object["unavailable"] else { return object }
+    if ["id", "url", "size", "fileName"].allSatisfy({ object[$0] != nil }) {
+        guard let flag = legacy as? NSNumber,
+            CFGetTypeID(flag) == CFBooleanGetTypeID()
+        else { throw LocalStorageError.corruptRecord }
+        if object["state"] == nil {
+            object["state"] = flag.boolValue ? "unavailable" : "available"
+        }
+    } else if object.keys.contains(where: { $0 != "kind" && $0 != "unavailable" }) {
+        return object
+    }
+    object.removeValue(forKey: "unavailable")
+    changed = true
+    return object
 }

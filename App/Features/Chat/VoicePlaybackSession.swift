@@ -9,10 +9,12 @@ final class VoicePlaybackSession: ObservableObject {
     struct Identity: Hashable {
         let chatID: String
         let messageID: MessageID
+        let captured: Bool
 
         init(_ message: MessageResponse) {
             chatID = message.chatId
             messageID = message.id
+            captured = message.clientGeneratedId.hasPrefix("captured-")
         }
     }
 
@@ -66,6 +68,41 @@ final class VoicePlaybackSession: ObservableObject {
         controller = nil
         previous?.pause()
         previous?.releaseIfUnowned()
+    }
+
+    /// Source-message events do not replace media metadata from a saved or forwarded read.
+    func receive(_ change: ConversationChange) {
+        guard let identity = controller?.identity, !identity.captured else { return }
+        switch change {
+        case .realtime(let event):
+            switch event {
+            case .messageDeleted(let message):
+                receive(.realtime(.messageUpdated(message.redactedForDeletion())))
+            case .message(let message), .messageUpdated(let message):
+                guard Identity(message) == identity else { return }
+                if message.isDeleted || message.attachments.isEmpty
+                    || message.attachments.contains(where: { $0.state == .unavailable })
+                {
+                    controller?.receive(message)
+                    progress.removeValue(forKey: identity)
+                }
+            case .messagesBulkDeleted(let payload):
+                if payload.chatId == identity.chatID
+                    && payload.messageIds.contains(identity.messageID)
+                {
+                    if let message = controller?.message {
+                        controller?.receive(message.redactedForDeletion())
+                    }
+                    progress.removeValue(forKey: identity)
+                }
+            default: break
+            }
+        case .syncHistoryInvalidated(let chatID, _):
+            if chatID == identity.chatID { controller?.stop() }
+        case .reset:
+            stop()
+        default: break
+        }
     }
 
     /// Call at sign-out/account invalidation, not when navigating away from a chat.

@@ -1861,7 +1861,7 @@ final class OutgoingMessageQueueTests: XCTestCase {
         try await h.queue.discardDraftAttachments(chatID: "draft")
         let refresh = Task { await h.queue.drainScheduledRefresh() }
         try await eventually { await h.api.uploadCount() == 3 }
-        await h.api.finishUpload("remote-1")
+        await h.api.finishUpload("remote-2")
         try await eventually { await h.api.requests().count == 1 }
         let request = try await firstRequest(h.api)
         await h.api.finish(0, with: .success(try response(request)))
@@ -1889,11 +1889,11 @@ final class OutgoingMessageQueueTests: XCTestCase {
         let paused = await h.api.requests()
         XCTAssertTrue(paused.isEmpty)
         try await eventually { await h.api.uploadCount() == 3 }
-        await h.api.finishUpload("remote-1")
+        await h.api.finishUpload("remote-2")
         try await eventually { await h.api.requests().count == 1 }
         let first = try await firstRequest(h.api)
         XCTAssertEqual(first.body.message, "A")
-        XCTAssertEqual(first.body.attachmentIds, ["remote-0", "remote-1"])
+        XCTAssertEqual(first.body.attachmentIds, ["remote-0", "remote-2"])
     }
 
     func testUploadRetryAfterRetainsOtherCheckpointAndBlocksManualRetryAfterRestart() async throws {
@@ -2238,6 +2238,7 @@ private actor HeldQueueAPI: ChahuaAPIClient {
     private var mutationCalls = 0
     private var uploadsEnabled = false
     private var uploads = 0
+    private var allocations = 0
     private var heldUploads: [String: CheckedContinuation<Void, Error>] = [:]
 
     private enum UnexpectedActivityCall: Error { case unread }
@@ -2287,11 +2288,13 @@ private actor HeldQueueAPI: ChahuaAPIClient {
     }
     func requestAttachmentUpload(
         fileName: String, contentType: String, purpose: AttachmentUploadPurpose,
-        size: Int64, width: Int, height: Int, order: Int
+        size: Int64, width: Int, height: Int
     ) async throws -> OutgoingUploadAllocation {
         guard uploadsEnabled else { throw APIError.unavailable }
+        let attachmentID = "remote-\(allocations)"
+        allocations += 1
         return OutgoingUploadAllocation(
-            attachmentId: "remote-\(order)", uploadURL: URL(string: "https://unused.invalid")!,
+            attachmentId: attachmentID, uploadURL: URL(string: "https://unused.invalid")!,
             headers: [:])
     }
     func listOwnedStickerPacks() async throws -> [StickerPackSummary] { throw APIError.unavailable }

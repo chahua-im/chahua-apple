@@ -24,9 +24,15 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
         let session = VoicePlaybackSession.shared
         let identity = message.map(VoicePlaybackSession.Identity.init)
         if let identity, let retained = session.controller, retained.identity == identity {
+            retained.message = message
+            if url == nil { retained.stop() }
             return retained
         }
-        if let controller, controller.identity == identity { return controller }
+        if let controller, controller.identity == identity {
+            controller.message = message
+            if url == nil { controller.stop() }
+            return controller
+        }
         let next = VoicePlaybackController()
         next.message = message
         next.identity = identity
@@ -63,6 +69,15 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
 
     func setSpeed(_ speed: Float) {
         player?.rate = speed
+    }
+
+    func receive(_ message: MessageResponse) {
+        self.message = message
+        if message.isDeleted || message.attachments.isEmpty
+            || message.attachments.contains(where: { $0.state == .unavailable })
+        {
+            stop()
+        }
     }
 
     private static weak var requested: VoicePlaybackController?
@@ -130,6 +145,9 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
     }
 
     private func prepare(url requestedURL: URL) -> Task<Void, Never>? {
+        guard message?.isDeleted != true,
+            message?.attachments.contains(where: { $0.state == .unavailable }) != true
+        else { return nil }
         let session = VoicePlaybackSession.shared
         let url = session.controller === self ? source ?? requestedURL : requestedURL
         if source == url {
@@ -189,6 +207,9 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
     }
 
     func toggle(url: URL) {
+        guard message?.isDeleted != true,
+            message?.attachments.contains(where: { $0.state == .unavailable }) != true
+        else { return }
         if isPlaying || wantsPlayback {
             pause()
             return

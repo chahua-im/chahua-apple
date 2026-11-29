@@ -4,6 +4,51 @@ import XCTest
 @testable import ChahuaAPI
 
 final class LinkPreviewTests: XCTestCase {
+    func testCompactAttachmentSummaryUsesKindAndPreservesBodyAndDeletionPrecedence() {
+        let sender = User(uid: 1, gender: 0, name: "Ada", avatarUrl: nil, userGroup: nil)
+        let labels = MessagePreviewRenderer.Labels(
+            attachment: "[File]", deleted: "[Deleted]", image: "[Image]", invite: "[Invite]",
+            sticker: "[Sticker]", video: "[Video]", voiceMessage: "[Voice]")
+        func preview(
+            type: MessageType = .text, body: String? = nil,
+            attachments: [MessagePreviewAttachment]
+        ) -> MessagePreview {
+            MessagePreview(
+                id: MessageID(1), clientGeneratedId: "one", createdAt: .distantPast,
+                sender: sender, messageType: type, attachments: attachments, message: body)
+        }
+        for (kind, expected) in [
+            ("image/jpeg", "[Image]"), ("video/mp4", "[Video]"),
+            ("application/pdf", "[File]"), ("audio/ogg", "[Voice]"),
+        ] {
+            let attachments = [MessagePreviewAttachment(kind: kind)]
+            for body in [nil, "", " \n\t"] as [String?] {
+                XCTAssertEqual(
+                    MessagePreviewRenderer.render(
+                        preview(body: body, attachments: attachments), labels: labels),
+                    expected)
+            }
+            XCTAssertEqual(
+                MessagePreviewRenderer.render(
+                    preview(attachments: attachments).redactedForDeletion(), labels: labels),
+                "[Deleted]")
+        }
+        for (type, expected) in [(MessageType.audio, "[Voice]"), (.file, "[File]")] {
+            XCTAssertEqual(
+                MessagePreviewRenderer.render(
+                    preview(type: type, attachments: [.init(kind: "audio/ogg")]), labels: labels),
+                expected)
+        }
+        let attachments = Array(repeating: MessagePreviewAttachment(kind: "image/jpeg"), count: 3)
+        XCTAssertEqual(
+            MessagePreviewRenderer.render(preview(attachments: attachments), labels: labels),
+            "[Image][Image][Image]")
+        XCTAssertEqual(
+            MessagePreviewRenderer.render(
+                preview(body: "Caption\ncontinues", attachments: attachments), labels: labels),
+            "[Image][Image][Image] Caption continues")
+    }
+
     func testExistingPreviewPayloadWithoutDescriptionRemainsValid() throws {
         let preview = try JSONDecoder().decode(
             MessageLinkPreview.self,

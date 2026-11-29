@@ -154,16 +154,20 @@
             else { return }
             let attachments = row.entry.mediaAttachments
             guard attachments.indices.contains(index) else { return }
+            if case .server(let attachment) = attachments[index], attachment.state == .unavailable {
+                return
+            }
             switch attachments[index] {
             case .local(let file) where row.entry.messageType == .file:
                 binding.actions.openAttachment?(
                     AttachmentResponse(
                         id: file.id, url: URL(fileURLWithPath: file.sourcePath).absoluteString,
-                        kind: file.mimeType, size: file.byteCount, fileName: file.fileName))
+                        kind: file.mimeType, size: file.byteCount, fileName: file.fileName),
+                    row.entry.presentationMessage?.id)
                 return
             case .server(let attachment)
             where row.entry.messageType == .file || attachment.isDocumentAttachment:
-                binding.actions.openAttachment?(attachment)
+                binding.actions.openAttachment?(attachment, row.entry.presentationMessage?.id)
                 return
             default:
                 break
@@ -214,6 +218,7 @@
         private var captionSize: CGFloat = 12
         private var overflowCount = 0
         private var document = false
+        private var unavailable = false
         private lazy var openAccessibilityElement = OpenAccessibilityElement(tile: self)
 
         private var retryAccessibilityElements: [Any] {
@@ -319,6 +324,8 @@
             displayScale: CGFloat,
             captionSize: CGFloat, mediaContext: AppMediaContext?, canOpen: Bool
         ) {
+            let unavailable = attachment.state == .unavailable
+            if unavailable { imageView.clear() }
             clearSticker()
             discardLocal()
             self.gallery = gallery
@@ -327,6 +334,10 @@
             let video = !asFile && attachment.kind.lowercased().hasPrefix("video/")
             configureSurface(gallery: gallery, video: video, overflow: overflow)
             document = asFile || attachment.isDocumentAttachment
+            if unavailable {
+                configureUnavailable(attachment)
+                return
+            }
             if video {
                 imageView.configure(
                     url: URL(string: attachment.url), contentMode: gallery ? .fill : .fit,
@@ -368,6 +379,34 @@
                         ? AppLanguage.localized("Open image") : AppLanguage.localized("Image")
             updateTapMarker()
             setNeedsLayout()
+        }
+
+        private func configureUnavailable(_ attachment: AttachmentResponse) {
+            unavailable = true
+            imageView.isHidden = true
+            surface.backgroundColor = .secondarySystemBackground
+            let label = AppLanguage.localized("Attachment unavailable")
+            showWarning(
+                symbol: "nosign", label: document ? attachment.fileName : label,
+                color: .secondaryLabel)
+            if document {
+                warningLabel.numberOfLines = 1
+                warningLabel.textAlignment = .left
+                warningLabel.lineBreakMode = .byTruncatingMiddle
+                documentSizeLabel.text = label + " · " + attachment.documentSize
+                documentSizeLabel.textAlignment = .left
+                documentSizeLabel.font = .systemFont(ofSize: captionSize * 0.9)
+                documentSizeLabel.textColor = .secondaryLabel
+                documentSizeLabel.isHidden = false
+            }
+            isEnabled = false
+            accessibilityTraits = .image
+            accessibilityLabel =
+                document
+                ? attachment.fileName + ", " + label + ", " + attachment.documentSize : label
+            updateTapMarker()
+            setNeedsLayout()
+            refreshVisibility()
         }
 
         func configurePending(
@@ -509,7 +548,9 @@
         }
 
         func refreshViewportVisibility() {
-            guard active != (requestedVisible && timelineMediaIsVisible) else { return }
+            guard active != (!unavailable && requestedVisible && timelineMediaIsVisible) else {
+                return
+            }
             refreshVisibility()
         }
 
@@ -593,13 +634,13 @@
         }
 
         override func accessibilityActivate() -> Bool {
-            guard isEnabled, onOpen != nil else { return false }
+            guard !unavailable, isEnabled, onOpen != nil else { return false }
             activate()
             return true
         }
 
         @objc private func activate() {
-            guard isEnabled else { return }
+            guard !unavailable, isEnabled else { return }
             onOpen?()
         }
 
@@ -667,6 +708,7 @@
         }
 
         private func resetChrome() {
+            unavailable = false
             document = false
             accessibilityValue = nil
             documentSizeLabel.isHidden = true
@@ -696,7 +738,7 @@
         }
 
         private func refreshVisibility() {
-            let visible = requestedVisible && timelineMediaIsVisible
+            let visible = !unavailable && requestedVisible && timelineMediaIsVisible
             if active != visible {
                 active = visible
                 if !visible {
@@ -707,7 +749,7 @@
             imageView.setVisible(visible)
             // The sticker surface observes its own viewport/window lifecycle. A
             // transient offscreen result here must not latch its requested visibility off.
-            stickerView?.setVisible(requestedVisible)
+            stickerView?.setVisible(!unavailable && requestedVisible)
             if visible {
                 startLocalIfNeeded()
                 startOverflowBlurIfNeeded()
@@ -715,7 +757,8 @@
         }
 
         private func startLocalIfNeeded() {
-            guard active, let path = localPath, localImage == nil, !localFailed, localWorker == nil
+            guard !unavailable, active, let path = localPath, localImage == nil, !localFailed,
+                localWorker == nil
             else { return }
             let current = localGeneration
             let worker = Task.detached(priority: .utility) { () -> CGImage? in
@@ -737,7 +780,7 @@
             localCompletion = Task { [weak self] in
                 let image = await worker.value
                 guard !Task.isCancelled, let self, self.localGeneration == current,
-                    self.localPath == path, self.active
+                    self.localPath == path, !self.unavailable, self.active
                 else { return }
                 self.localWorker = nil
                 self.localCompletion = nil
@@ -759,7 +802,6 @@
         }
 
         private func discardLocal() {
-            guard localPath != nil else { return }
             cancelLocal()
             localPath = nil
             localAttachmentGeneration = nil

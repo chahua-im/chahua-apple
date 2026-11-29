@@ -91,7 +91,7 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
     /// Allocates an attachment ID and presigned PUT URL; allocation is not upload completion.
     func requestAttachmentUpload(
         fileName: String, contentType: String, purpose: AttachmentUploadPurpose,
-        size: Int64, width: Int, height: Int, order: Int
+        size: Int64, width: Int, height: Int
     ) async throws -> OutgoingUploadAllocation
 
     /// Fetches one server-ordered page from `GET /chats`.

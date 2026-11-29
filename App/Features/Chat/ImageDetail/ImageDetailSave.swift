@@ -1,3 +1,4 @@
+import ChahuaAPI
 import Foundation
 import UniformTypeIdentifiers
 
@@ -13,7 +14,7 @@ import UniformTypeIdentifiers
 enum ImageDetailSave {
     static func save(_ item: MessageImageItem, mediaContext: AppMediaContext?) async throws -> Bool
     {
-        guard item.isImage || item.isVideo else {
+        guard item.state == .available, item.isImage || item.isVideo else {
             throw ImageDetailSaveError.unavailable(isVideo: false)
         }
 
@@ -26,6 +27,7 @@ enum ImageDetailSave {
             let original = try await ImageDetailOriginal.prepare(
                 from: item, mediaContext: mediaContext)
             defer { original.removeTemporaryFile() }
+            try Task.checkCancellation()
             try await saveToPhotoLibrary(original, isVideo: item.isVideo)
             return true
         #elseif os(macOS)
@@ -33,6 +35,7 @@ enum ImageDetailSave {
             let original = try await ImageDetailOriginal.prepare(
                 from: item, mediaContext: mediaContext)
             defer { original.removeTemporaryFile() }
+            try Task.checkCancellation()
             return try await saveWithPanel(original, item: item)
         #else
             throw ImageDetailSaveError.unavailable(isVideo: item.isVideo)
@@ -143,7 +146,7 @@ private struct ImageDetailOriginal {
     static func prepare(
         from item: MessageImageItem, mediaContext: AppMediaContext?
     ) async throws -> Self {
-        guard let source = item.url else {
+        guard item.state == .available, let source = item.url else {
             throw ImageDetailSaveError.unavailable(isVideo: item.isVideo)
         }
         if source.isFileURL {

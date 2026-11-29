@@ -74,7 +74,8 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
                     NavigationStack {
                         MessageFileAttachmentView(
                             url: URL(string: file.url), fileName: file.fileName,
-                            contentType: file.kind, byteCount: file.size
+                            contentType: file.kind, byteCount: file.size,
+                            state: file.state
                         )
                         .padding()
                         .frame(minWidth: 300, minHeight: 180)

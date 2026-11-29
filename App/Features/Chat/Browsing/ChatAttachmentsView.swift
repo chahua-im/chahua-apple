@@ -26,6 +26,8 @@ struct ChatAttachmentsView: View {
     @State private var failed = false
     @State private var locating: String?
     @State private var sourceError = false
+    @State private var pageGeneration: UInt64 = 0
+    @State private var reloadRequested = false
 
     private var title: String {
         switch kind {
@@ -84,6 +86,7 @@ struct ChatAttachmentsView: View {
             // A section change must not cancel and restart an in-flight page.
             if active && !loaded { Task { await load() } }
         }
+        .onReceive(store.conversationMessages.changes, perform: receiveChange)
         .alert("Couldn’t open source message", isPresented: $sourceError) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -109,7 +112,7 @@ struct ChatAttachmentsView: View {
                     ChatAttachmentMediaTile(
                         item: item, isVideo: kind == .video, isActive: isActive,
                         isLocating: locating != nil,
-                        onOpen: { openMedia(item) },
+                        onOpen: { Task { await openMedia(item) } },
                         onLocate: { Task { await locate(item) } }
                     )
                 }
@@ -172,33 +175,118 @@ struct ChatAttachmentsView: View {
 
     private func load() async {
         guard isActive, !loading, !loaded || cursor != nil else { return }
+        let requestGeneration = pageGeneration
+        let snapshot = store.conversationMessages.beginSnapshot(chatID: chatID)
+        reloadRequested = false
         loading = true
         failed = false
-        defer { loading = false }
+        defer {
+            store.conversationMessages.endSnapshot(snapshot)
+            loading = false
+            // Invalidation while a page was in flight needs one fresh first page,
+            // not a concurrent request for every invalidation notification.
+            if reloadRequested, isActive, !loaded, !Task.isCancelled {
+                Task { await load() }
+            }
+        }
         do {
             let page = try await store.chatAttachments(chatID: chatID, kind: kind, before: cursor)
             try Task.checkCancellation()
+            guard requestGeneration == pageGeneration else { return }
             let known = Set(items.map(\.id))
             items.append(contentsOf: page.attachments.filter { !known.contains($0.id) })
             cursor = page.olderCursor
             loaded = true
+            for event in store.conversationMessages.eventsDuringSnapshot(snapshot) {
+                receiveAttachmentEvent(event)
+            }
         } catch is CancellationError {
-        } catch { failed = true }
+        } catch {
+            if requestGeneration == pageGeneration { failed = true }
+        }
     }
 
-    private func openMedia(_ item: ChatAttachmentResponse) {
-        // The attachment projection contains everything the existing native viewer needs.
-        // Opening it does not require continued access to the source message.
-        let media = MessageImageItem(
-            id: item.id, url: URL(string: item.url), contentType: item.kind,
-            fileName: item.fileName, width: item.width.map(Int.init),
-            height: item.height.map(Int.init))
-        guard
-            let gallery = MessageImageGallery(
-                messageID: item.messageId.description, items: [media], selectedID: item.id,
-                sentAt: item.messageCreatedAt)
-        else { return }
-        imagePresenter?.present(gallery)
+    private func receiveChange(_ change: ConversationChange) {
+        switch change {
+        case .realtime(let event):
+            receiveAttachmentEvent(event)
+        case .syncHistoryInvalidated(let changedChatID, _):
+            guard changedChatID == chatID else { return }
+            pageGeneration &+= 1
+            reloadRequested = true
+            items = []
+            cursor = nil
+            loaded = false
+            failed = false
+            if isActive, !loading { Task { await load() } }
+        case .reset:
+            pageGeneration &+= 1
+            reloadRequested = false
+            items = []
+            cursor = nil
+            loaded = false
+            failed = false
+        default:
+            break
+        }
+    }
+
+    private func receiveAttachmentEvent(_ event: RealtimeServerEvent) {
+        switch event {
+        case .message(let message), .messageUpdated(let message):
+            guard message.chatId == chatID else { return }
+            let availableIDs = Set(
+                message.attachments.lazy.filter { $0.state == .available }.map(\.id))
+            items.removeAll {
+                $0.messageId == message.id && (message.isDeleted || !availableIDs.contains($0.id))
+            }
+        case .messageDeleted(let message):
+            guard message.chatId == chatID else { return }
+            items.removeAll { $0.messageId == message.id }
+        case .messagesBulkDeleted(let payload):
+            guard payload.chatId == chatID else { return }
+            let deletedIDs = Set(payload.messageIds)
+            items.removeAll { deletedIDs.contains($0.messageId) }
+        default:
+            break
+        }
+    }
+
+    private func openMedia(_ item: ChatAttachmentResponse) async {
+        guard locating == nil else { return }
+        let selectionGeneration = pageGeneration
+        locating = item.id
+        defer { locating = nil }
+        do {
+            // The listing is an available-only projection, but a retained tile can
+            // outlive deletion of its media. Revalidate only this live selection.
+            let message = try await store.forwardSourceMessage(
+                chatID: chatID, messageID: item.messageId)
+            try Task.checkCancellation()
+            guard selectionGeneration == pageGeneration,
+                items.contains(where: { $0.id == item.id })
+            else { return }
+            guard !message.isDeleted,
+                let attachment = message.attachments.first(where: { $0.id == item.id }),
+                attachment.state == .available
+            else {
+                items.removeAll { $0.id == item.id }
+                return
+            }
+            let media = MessageImageItem(
+                id: attachment.id, url: URL(string: attachment.url),
+                contentType: attachment.kind, fileName: attachment.fileName,
+                width: attachment.width.map(Int.init), height: attachment.height.map(Int.init),
+                state: attachment.state)
+            guard
+                var gallery = MessageImageGallery(
+                    messageID: message.id.description, items: [media], selectedID: attachment.id,
+                    sentAt: message.createdAt)
+            else { return }
+            gallery.liveChatID = chatID
+            imagePresenter?.present(gallery)
+        } catch is CancellationError {
+        } catch { sourceError = true }
     }
 
     private func locate(_ item: ChatAttachmentResponse) async {

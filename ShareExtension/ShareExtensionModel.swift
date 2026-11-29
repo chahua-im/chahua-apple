@@ -471,7 +471,7 @@ final class ShareExtensionModel: ObservableObject {
             }
             let allocation = try await api.requestAttachmentUpload(
                 fileName: item.fileName, contentType: item.contentType, purpose: .media,
-                size: item.byteCount, width: item.width, height: item.height, order: index)
+                size: item.byteCount, width: item.width, height: item.height)
             try Task.checkCancellation()
             guard generation == currentGeneration else { throw CancellationError() }
             try await ShareAttachmentUploader.upload(file: item.url, allocation: allocation)

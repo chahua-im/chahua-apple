@@ -108,6 +108,134 @@ final class LocalPersistenceTests: XCTestCase {
         XCTAssertEqual(manifest, [MessageSyncCheckpoint(chatID: key.chatID, cursor: "baseline")])
     }
 
+    func testAttachmentStateMigrationPreservesOfflineRecordsAndUploadOwnership() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = ConversationKey(chatID: "42")
+        let attachments = ["unavailable", "available", "missing"].map { id in
+            AttachmentResponse(
+                id: id, url: "https://media.example/\(id)", kind: "image/png", size: 123,
+                fileName: "\(id).png", width: 320, height: 240,
+                state: id == "unavailable" ? .unavailable : .available)
+        }
+        let message = historyMessage(UInt64.max, key: key).replacingAttachments(attachments)
+        var owned = try image(directory, id: "owned")
+        owned.attachmentID = "uploaded-owned"
+        let chat = ChatListItem(
+            id: key.chatID, lastMessageAt: message.createdAt, unreadCount: 3,
+            lastMessage: message.replyPreview, archived: false, kind: .dm)
+        do {
+            let store = try ChahuaLocalStore(directory: directory, userID: 17)
+            let epoch = try await store.cacheEpoch()
+            try await store.cacheHistory(
+                key, query: .init(), response: .init(messages: [message]), epoch: epoch)
+            try await store.cacheList(
+                .activeChats, items: [.chat(chat)], seen: [key], epoch: epoch)
+            _ = try await store.setDraftAttachments(
+                key: key, attachments: [owned], compressionEnabled: false)
+            _ = try await store.enqueueText(
+                chatID: key.chatID, clientGeneratedID: "upload", text: "offline caption",
+                enqueuedAt: message.createdAt, clearedDraftRevision: 1,
+                replyToMessage: message.replyPreview)
+            _ = try await store.setDraftAttachments(
+                key: key, attachments: [owned], compressionEnabled: false)
+            _ = try await store.saveDraft(
+                chatID: key.chatID, text: "offline draft", editRevision: 2,
+                updatedAt: message.createdAt, replyToMessage: message.replyPreview)
+            _ = try await store.enqueueForward(
+                chatID: "destination",
+                request: .init(
+                    sourceChatID: key.chatID, sources: [message], allowPlaceholders: true))
+            _ = try await applyListPage(
+                store, listDifference("start", complete: false, reset: "noBaseline"),
+                request: .forcedStart)
+            _ = try await applyListPage(
+                store,
+                listDifference("stage", complete: false, chats: [chat], latestMessages: [message]),
+                request: .staged)
+            try store.close()
+        }
+        try editMigrationDatabase(directory) { db in
+            // Reuse real persisted records rather than introducing a parallel fixture schema.
+            func legacyJSON(_ value: Any) -> Any {
+                if let values = value as? [Any] { return values.map(legacyJSON) }
+                guard var object = value as? [String: Any] else { return value }
+                for (name, child) in object { object[name] = legacyJSON(child) }
+                if object["kind"] is String {
+                    if let state = object.removeValue(forKey: "state") as? String {
+                        if object["id"] as? String != "missing" {
+                            object["unavailable"] = state == "unavailable"
+                        }
+                    } else if object.count == 1 {
+                        object["unavailable"] = true
+                    }
+                }
+                return object
+            }
+            for (table, column) in [
+                ("draft", "content"), ("outgoing_message", "content"),
+                ("cached_message", "payload"), ("cached_conversation", "payload"),
+                ("list_sync_stage", "payload"), ("list_sync_stage", "latest_message"),
+            ] {
+                for data in try Data.fetchAll(
+                    db, sql: "SELECT \(column) FROM \(table) WHERE \(column) IS NOT NULL")
+                {
+                    let legacy = try JSONSerialization.data(
+                        withJSONObject: legacyJSON(JSONSerialization.jsonObject(with: data)))
+                    try db.execute(
+                        sql: "UPDATE \(table) SET \(column) = ? WHERE \(column) = ?",
+                        arguments: [legacy, data])
+                }
+            }
+            try db.execute(
+                sql: "DELETE FROM grdb_migrations WHERE identifier = 'v15_attachment_state'")
+        }
+        let upgraded = try ChahuaLocalStore(directory: directory, userID: 17)
+        let history = try await upgraded.cachedHistory(key)
+        XCTAssertEqual(history.messages, [message])
+        let snapshots = try await upgraded.restore()
+        let local = try XCTUnwrap(snapshots.first { $0.conversationKey == key })
+        XCTAssertEqual(local.draft.text, "offline draft")
+        XCTAssertEqual(local.draft.replyToMessage, message.replyPreview)
+        XCTAssertEqual(local.draft.attachments, [owned])
+        let outgoing = try XCTUnwrap(local.outgoing.first)
+        XCTAssertEqual(outgoing.clientGeneratedID, "upload")
+        XCTAssertEqual(outgoing.text, "offline caption")
+        XCTAssertEqual(outgoing.attachments, [owned])
+        XCTAssertEqual(outgoing.replyToMessage, message.replyPreview)
+        XCTAssertEqual(
+            snapshots.flatMap(\.outgoing).compactMap(\.forwardRequest).first?.sources, [message])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: owned.sourcePath))
+        let visible = try await upgraded.cachedList(.activeChats)
+        if case .chat(let item) = visible?.items.first {
+            XCTAssertEqual(item.lastMessage, message.replyPreview)
+        } else {
+            XCTFail("Expected the installed conversation to survive")
+        }
+        let epoch = try await upgraded.cacheEpoch()
+        let staging = try await upgraded.listSyncState(epoch: epoch)
+        XCTAssertEqual(staging.stagingToken, "stage")
+        _ = try await applyListPage(
+            upgraded, listDifference("done", complete: true), request: .staged)
+        let promoted = try await upgraded.cachedHistory(key)
+        XCTAssertEqual(promoted.messages, [message])
+        try upgraded.close()
+        try editMigrationDatabase(directory) { db in
+            for (table, column) in [
+                ("draft", "content"), ("outgoing_message", "content"),
+                ("cached_message", "payload"), ("cached_conversation", "payload"),
+            ] {
+                for data in try Data.fetchAll(db, sql: "SELECT \(column) FROM \(table)") {
+                    XCTAssertFalse(
+                        String(decoding: data, as: UTF8.self).contains("\"unavailable\":"))
+                }
+            }
+        }
+        let reopened = try ChahuaLocalStore(directory: directory, userID: 17)
+        let reopenedHistory = try await reopened.cachedHistory(key)
+        XCTAssertEqual(reopenedHistory.messages, [message])
+    }
+
     func testMigrationFailureAndMalformedLedgerDoNotEraseWork() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -936,7 +1064,10 @@ final class LocalPersistenceTests: XCTestCase {
         try editMigrationDatabase(directory) { db in
             try db.drop(table: "list_sync_stage")
             try db.drop(table: "list_sync_state")
-            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v14_list_sync'")
+            try db.execute(
+                sql:
+                    "DELETE FROM grdb_migrations WHERE identifier IN ('v14_list_sync', 'v15_attachment_state')"
+            )
         }
         let latest = historyMessage(20, key: ConversationKey(chatID: "2"))
         let replacement = ChatListItem(
@@ -1542,6 +1673,7 @@ final class LocalPersistenceTests: XCTestCase {
     }
 
     private func rewindMessageSyncMigration(_ db: Database) throws {
+        try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v15_attachment_state'")
         try db.drop(table: "list_sync_stage")
         try db.drop(table: "list_sync_state")
         try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v14_list_sync'")

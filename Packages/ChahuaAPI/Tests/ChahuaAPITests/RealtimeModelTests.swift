@@ -9,6 +9,120 @@ final class RealtimeModelTests: XCTestCase {
     private let largeMessageID = MessageID(9_007_199_254_740_993)
     private let timestamp = "2026-09-01T12:34:56.123Z"
 
+    func testAttachmentStateDefaultsAndAlwaysEncodesWithoutBoolAlias() throws {
+        let value = AttachmentResponse(
+            id: "media", url: "https://media.example/original", kind: "image", size: 123,
+            fileName: "original.png", width: 320, height: 240)
+        var wire = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        XCTAssertEqual(value.state, .available)
+        XCTAssertEqual(wire["state"] as? String, "available")
+        XCTAssertNil(wire["unavailable"])
+        wire.removeValue(forKey: "state")
+        XCTAssertEqual(
+            try JSONDecoder().decode(
+                AttachmentResponse.self, from: JSONSerialization.data(withJSONObject: wire)),
+            value)
+        // The old boolean is not a wire alias; only the local database migrates it.
+        for flag in [false, true] {
+            wire["unavailable"] = flag
+            let decoded = try JSONDecoder().decode(
+                AttachmentResponse.self, from: JSONSerialization.data(withJSONObject: wire))
+            XCTAssertEqual(decoded.state, .available)
+        }
+        for state in [AttachmentState.available, .unavailable] {
+            wire["state"] = state.rawValue
+            let decoded = try JSONDecoder().decode(
+                AttachmentResponse.self, from: JSONSerialization.data(withJSONObject: wire))
+            XCTAssertEqual(decoded.state, state)
+            let encoded = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any])
+            XCTAssertEqual(encoded["state"] as? String, state.rawValue)
+            XCTAssertNil(encoded["unavailable"])
+            XCTAssertEqual(
+                try JSONDecoder().decode(
+                    AttachmentResponse.self, from: JSONEncoder().encode(decoded)), decoded)
+        }
+        for invalid in ["expired", "", false, true, 0, NSNull()] as [Any] {
+            wire["state"] = invalid
+            XCTAssertThrowsError(
+                try JSONDecoder().decode(
+                    AttachmentResponse.self, from: JSONSerialization.data(withJSONObject: wire)))
+        }
+    }
+
+    func testCompactAttachmentsCarryOnlyKind() throws {
+        let compact = MessagePreviewAttachment(kind: "image")
+        let wire = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(compact)) as? [String: String])
+        XCTAssertEqual(wire, ["kind": "image"])
+        for extra in [#""unavailable":true"#, #""state":"unavailable""#, #""state":false"#] {
+            XCTAssertEqual(
+                try JSONDecoder().decode(
+                    MessagePreviewAttachment.self,
+                    from: Data("{\"kind\":\"image\",\(extra)}".utf8)),
+                compact)
+        }
+    }
+
+    func testUnavailableAttachmentsSurviveSavedAndForwardedSnapshotConversions() throws {
+        let sender = User(uid: 2, gender: 0, name: "Captured", avatarUrl: nil, userGroup: nil)
+        let date = Date(timeIntervalSince1970: 1)
+        let unavailable = AttachmentResponse(
+            id: "unavailable", url: "https://media.example/original", kind: "image", size: 123,
+            fileName: "original.png", width: 320, height: 240, state: .unavailable)
+        let available = AttachmentResponse(
+            id: "available", url: "https://media.example/other", kind: "file", size: 456,
+            fileName: "other.pdf")
+        let saved = SavedMessageResponse(
+            id: "saved", originalMessageId: MessageID(7), originalChatId: "source",
+            originalSenderUid: sender.uid, originalCreatedAt: date, savedAt: date,
+            messageType: .text, attachments: [available, unavailable], sender: sender,
+            chat: SavedChatSnapshot(id: "source", name: "Captured chat", avatarUrl: nil),
+            canLocateContext: false)
+        let decoded = try JSONDecoder().decode(
+            SavedMessageResponse.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(decoded, saved)
+        let savedWire = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
+        let attachmentWire = try XCTUnwrap(savedWire["attachments"] as? [[String: Any]])
+        XCTAssertEqual(attachmentWire.map { $0["state"] as? String }, ["available", "unavailable"])
+        for attachment in attachmentWire {
+            XCTAssertNil(attachment["externalReference"])
+            XCTAssertNil(attachment["order"])
+            XCTAssertNil(attachment["unavailable"])
+        }
+        let captured = decoded.capturedRecord
+        XCTAssertEqual(decoded.attachments, [available, unavailable])
+        XCTAssertEqual(captured.attachments, [available, unavailable])
+        XCTAssertEqual(captured.attachments.map(\.state), [.available, .unavailable])
+        let forwarded = try JSONDecoder().decode(
+            ForwardedMessageResponse.self, from: JSONEncoder().encode(captured))
+        XCTAssertEqual(forwarded, captured)
+        XCTAssertEqual(forwarded.timelineMessage.attachments, captured.attachments)
+        XCTAssertEqual(
+            forwarded.timelineMessage.replyPreview.attachments,
+            [
+                MessagePreviewAttachment(kind: "file"),
+                MessagePreviewAttachment(kind: "image"),
+            ])
+        let preview = ForwardedMessagePreviewResponse(
+            originalMessageId: MessageID(7), originalChatId: "source", message: nil,
+            messageType: .text, sender: sender, originalCreatedAt: date,
+            attachments: forwarded.timelineMessage.replyPreview.attachments)
+        let decodedPreview = try JSONDecoder().decode(
+            ForwardedMessagePreviewResponse.self, from: JSONEncoder().encode(preview))
+        XCTAssertEqual(decodedPreview.replyPreview.attachments, preview.attachments)
+        let withReply = ForwardedMessageResponse(
+            originalMessageId: MessageID(8), originalChatId: "source", message: "reply",
+            messageType: .text, sender: sender, originalCreatedAt: date,
+            reply: .internal(originalMessageId: MessageID(7), preview: decodedPreview))
+        XCTAssertEqual(
+            withReply.timelineMessage.replyToMessage?.attachments, preview.attachments)
+        XCTAssertTrue(forwarded.timelineMessage.redactedForDeletion().attachments.isEmpty)
+        XCTAssertEqual(saved.attachments, [available, unavailable])
+    }
+
     func testForwardMetadataCacheRoundTripAndCapturedReplyProjection() throws {
         let ordinary = try JSONCoding.decoder.decode(
             MessageResponse.self, from: Data(messageJSON.utf8))

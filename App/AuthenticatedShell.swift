@@ -456,7 +456,7 @@ struct AuthenticatedShell: View {
                 MacVoicePlaybackShortcut().frame(width: 0, height: 0)
             }
         #endif
-        .modifier(ImageDetailPresentation())
+        .modifier(ImageDetailPresentation(messages: chatStore.conversationMessages))
         .environment(\.voicePlaybackHeaderRoute, voiceHeaderRoute)
     }
 

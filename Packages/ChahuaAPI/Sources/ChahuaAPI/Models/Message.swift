@@ -105,7 +105,10 @@ public struct MessageResponse: Codable, Hashable, Sendable {
             id: id, clientGeneratedId: clientGeneratedId, createdAt: createdAt,
             sender: sender, messageType: messageType,
             attachments: isDeleted
-                ? [] : attachments.map { MessagePreviewAttachment(kind: $0.kind) },
+                ? []
+                : attachments.map {
+                    MessagePreviewAttachment(kind: $0.kind)
+                },
             mentions: isDeleted ? [] : mentions, isDeleted: isDeleted,
             message: isDeleted ? nil : message,
             sticker: isDeleted ? nil : sticker.map { MessagePreviewSticker(emoji: $0.emoji) },
@@ -297,6 +300,11 @@ public struct MessagePreviewSticker: Codable, Hashable, Sendable {
     }
 }
 
+public enum AttachmentState: String, Codable, Hashable, Sendable {
+    case available
+    case unavailable
+}
+
 public struct AttachmentResponse: Codable, Hashable, Sendable {
     public let id: String
     public let url: String
@@ -305,10 +313,12 @@ public struct AttachmentResponse: Codable, Hashable, Sendable {
     public let fileName: String
     public let width: Int32?
     public let height: Int32?
+    /// Current server media availability; retained metadata remains useful for placeholders.
+    public let state: AttachmentState
 
     public init(
         id: String, url: String, kind: String, size: Int64, fileName: String,
-        width: Int32? = nil, height: Int32? = nil
+        width: Int32? = nil, height: Int32? = nil, state: AttachmentState = .available
     ) {
         self.id = id
         self.url = url
@@ -317,6 +327,21 @@ public struct AttachmentResponse: Codable, Hashable, Sendable {
         self.fileName = fileName
         self.width = width
         self.height = height
+        self.state = state
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        url = try container.decode(String.self, forKey: .url)
+        kind = try container.decode(String.self, forKey: .kind)
+        size = try container.decode(Int64.self, forKey: .size)
+        fileName = try container.decode(String.self, forKey: .fileName)
+        width = try container.decodeIfPresent(Int32.self, forKey: .width)
+        height = try container.decodeIfPresent(Int32.self, forKey: .height)
+        state =
+            container.contains(.state)
+            ? try container.decode(AttachmentState.self, forKey: .state) : .available
     }
 }
 

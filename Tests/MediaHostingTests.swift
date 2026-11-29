@@ -194,6 +194,45 @@ final class MediaHostingTests: XCTestCase {
         XCTAssertEqual(fixture.requestCount, 1)
     }
 
+    func testUnavailableImageOverridesCachedBytesWithoutNetworkOrRetry() async throws {
+        let data = try makeMediaPNG(red: 255, green: 0, blue: 0)
+        let fixture = MediaImageFixture(data: data)
+        MediaImageURLProtocol.install(fixture)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString)
+        defer {
+            MediaImageURLProtocol.remove(fixture)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let downloader = ImageDownloader(name: UUID().uuidString)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MediaImageURLProtocol.self]
+        downloader.sessionConfiguration = configuration
+        let cache = try ImageCache(name: UUID().uuidString, cacheDirectoryURL: directory)
+        try await cache.storeToDisk(data, forKey: fixture.url.absoluteString)
+        let context = AppMediaContext(
+            cache: cache, downloader: downloader,
+            connectivity: ConnectivityMonitor(monitorNetwork: false))
+        let item = MessageImageItem(
+            id: "attachment", url: fixture.url, contentType: "image/png",
+            fileName: "attachment.png", width: 16, height: 16)
+        let loader = ImageDetailImageLoader()
+        let opened = expectation(description: "Existing cached image opens")
+        let loaded = loader.$image.sink { if $0 != nil { opened.fulfill() } }
+        loader.load(item, mediaContext: context)
+        await fulfillment(of: [opened], timeout: 2)
+        loaded.cancel()
+        let unavailable = MessageImageItem(
+            id: item.id, url: item.url, contentType: item.contentType, fileName: item.fileName,
+            width: 16, height: 16, state: .unavailable)
+        loader.load(unavailable, mediaContext: context, userInitiated: true)
+        XCTAssertNil(loader.image)
+        XCTAssertFalse(loader.isLoading)
+        XCTAssertNil(loader.failure)
+        XCTAssertEqual(fixture.requestCount, 0)
+        loader.cancel()
+    }
+
     func testVideoCacheOnlyMissDoesNotContactTheServer() async throws {
         let fixture = MediaImageFixture(data: Data())
         MediaImageURLProtocol.install(fixture)
@@ -420,5 +459,108 @@ final class MediaHostingTests: XCTestCase {
         attachment.name = "Native sticker loaded without opening the picker"
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    func testUnavailableTimelineTileShowsStatusWithoutMediaActions() throws {
+        let message = try TimelineTestFixtures.message(
+            id: 1, senderID: 2, at: 0,
+            fields: [
+                "hasAttachments": true,
+                "attachments": [
+                    [
+                        "id": "unavailable-image", "url": "https://example.test/unavailable.png",
+                        "kind": "image/png", "fileName": "image.png", "size": 100,
+                        "width": 320, "height": 200, "state": "unavailable",
+                    ]
+                ],
+            ])
+        let environment = TimelineLayoutEnvironment.current(timelineWidth: 320)
+        let row = TimelineRow.message(
+            .init(
+                entry: .remote(message), isOutgoing: false, groupPosition: .single,
+                showsSenderName: false))
+        let presentation = TimelineRowPresentation.make(
+            row: row, currentUserID: 1, isThreadTimeline: false, environment: environment)
+        let layout = TimelineLayoutEngine().layout(presentation, environment: environment)
+        let frame = try XCTUnwrap(layout.frames[.media])
+        let media = TimelineMediaView(frame: CGRect(origin: .zero, size: frame.size))
+        media.bind(
+            .init(
+                presentation: presentation, layout: layout, context: .init(currentUserID: 1),
+                actions: .init(), mediaContext: nil))
+        defer { media.clear() }
+        func visibleDescendants(_ view: StickerNativeView) -> [StickerNativeView] {
+            guard !view.isHidden else { return [] }
+            return [view] + view.subviews.flatMap(visibleDescendants)
+        }
+        #if os(macOS)
+            media.layoutSubtreeIfNeeded()
+            let views = visibleDescendants(media)
+            let labels = views.compactMap { ($0 as? NSTextField)?.stringValue }
+            XCTAssertFalse(views.contains { ($0 as? NSButton)?.isEnabled == true })
+            let bitmap = try XCTUnwrap(media.bitmapImageRepForCachingDisplay(in: media.bounds))
+            media.cacheDisplay(in: media.bounds, to: bitmap)
+            let screenshot = XCTAttachment(
+                data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                uniformTypeIdentifier: "public.png")
+        #else
+            media.layoutIfNeeded()
+            let views = visibleDescendants(media)
+            let labels = views.compactMap { ($0 as? UILabel)?.text }
+            XCTAssertFalse(views.contains { ($0 as? UIControl)?.isEnabled == true })
+            let screenshot = XCTAttachment(
+                image: UIGraphicsImageRenderer(bounds: media.bounds).image {
+                    media.layer.render(in: $0.cgContext)
+                })
+        #endif
+        XCTAssertTrue(labels.contains(AppLanguage.localized("Attachment unavailable")))
+        XCTAssertFalse(views.contains { $0 is TimelineImageView })
+        screenshot.name = "Unavailable attachment in the native timeline"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    func testSharedFileActionsKeepTheOwningMessageWhenReusingATile() throws {
+        let attachment = AttachmentResponse(
+            id: "shared", url: "https://example.test/shared.pdf", kind: "application/pdf",
+            size: 100, fileName: "shared.pdf")
+        let first = try TimelineTestFixtures.message(id: 1, at: 0, type: .file)
+            .replacingAttachments([attachment])
+        let second = try TimelineTestFixtures.message(id: 2, at: 0, type: .file)
+            .replacingAttachments([attachment])
+        let environment = TimelineLayoutEnvironment.current(timelineWidth: 320)
+        let media = TimelineMediaView(frame: .zero)
+        defer { media.clear() }
+        var owners: [MessageID] = []
+        var actions = TimelineBubbleActions()
+        actions.openAttachment = { file, messageID in
+            XCTAssertEqual(file.id, attachment.id)
+            if let messageID { owners.append(messageID) }
+        }
+        for message in [first, second] {
+            let row = TimelineRow.message(
+                .init(
+                    entry: .remote(message), isOutgoing: false, groupPosition: .single,
+                    showsSenderName: false))
+            let presentation = TimelineRowPresentation.make(
+                row: row, currentUserID: 1, isThreadTimeline: false, environment: environment)
+            let layout = TimelineLayoutEngine().layout(presentation, environment: environment)
+            media.frame = CGRect(
+                origin: .zero, size: try XCTUnwrap(layout.frames[.media]).size)
+            media.bind(
+                .init(
+                    presentation: presentation, layout: layout, context: .init(currentUserID: 1),
+                    actions: actions, mediaContext: nil))
+            #if os(macOS)
+                media.layoutSubtreeIfNeeded()
+                let tile = try XCTUnwrap(media.subviews.compactMap { $0 as? NSButton }.first)
+                tile.performClick(nil)
+            #else
+                media.layoutIfNeeded()
+                let tile = try XCTUnwrap(media.subviews.compactMap { $0 as? UIControl }.first)
+                tile.sendActions(for: .touchUpInside)
+            #endif
+        }
+        XCTAssertEqual(owners, [first.id, second.id])
     }
 }

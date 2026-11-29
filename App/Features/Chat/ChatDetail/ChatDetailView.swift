@@ -59,6 +59,7 @@ struct ChatDetailView: View {
         nonmutating set { pendingEditor.session = newValue }
     }
     @State private var editText = ""
+    @State private var editAttachments: [AttachmentResponse] = []
     @State private var editLinkPreviews: [LinkPreviewInput] = []
     @State private var initialEditLinkPreviews: [LinkPreviewInput] = []
     @State private var isUpdatingMessage = false
@@ -74,6 +75,7 @@ struct ChatDetailView: View {
     @State private var infoProfileUID: Int32?
     @State private var infoChatTarget: ChatListItem?
     @State private var presentedFile: AttachmentResponse?
+    @State private var presentedFileMessageID: MessageID?
     @State private var pinToUnpin: PinResponse?
     @State private var messageToPin: MessageResponse?
     @State private var messageToDelete: MessageResponse?
@@ -439,6 +441,7 @@ struct ChatDetailView: View {
                 if outboxActionTarget == nil { outboxAction = nil }
             }
             .onReceive(store.conversationMessages.changes, perform: receiveThreadMetadata)
+            .onReceive(store.conversationMessages.changes, perform: receiveMediaChange)
             .onDisappear {
                 cancelEditEntry()
                 if pendingEditSession != nil || editExitCoordinator == nil { cancelEditing() }
@@ -456,6 +459,40 @@ struct ChatDetailView: View {
                     Task { await drafts.flushDraft(chatID: chat.id, threadID: threadID) }
                 }
             }
+    }
+
+    private func receiveMediaChange(_ change: ConversationChange) {
+        guard let file = presentedFile else { return }
+        switch change {
+        case .realtime(let event):
+            switch event {
+            case .message(let message), .messageUpdated(let message), .messageDeleted(let message):
+                guard message.chatId == chat.id, message.id == presentedFileMessageID else {
+                    return
+                }
+                if case .messageDeleted = event {
+                    presentedFile = nil
+                    return
+                }
+                if message.isDeleted {
+                    presentedFile = nil
+                } else {
+                    presentedFile = message.attachments.first(where: { $0.id == file.id })
+                }
+            case .messagesBulkDeleted(let payload):
+                if payload.chatId == chat.id, let id = presentedFileMessageID,
+                    payload.messageIds.contains(id)
+                {
+                    presentedFile = nil
+                }
+            default: break
+            }
+        case .syncHistoryInvalidated(let chatID, _):
+            if chatID == chat.id { presentedFile = nil }
+        case .reset:
+            presentedFile = nil
+        default: break
+        }
     }
 
     private func receiveThreadMetadata(_ change: ConversationChange) {
@@ -922,6 +959,14 @@ struct ChatDetailView: View {
         composer.onRequestEditLastMessage = requestEditLastOwnMessage
 
         composer.attachments = composerMedia
+        composer.serverAttachments = editingMessage == nil ? [] : editAttachments
+        composer.onRemoveServerAttachment = { id in
+            guard isCurrentSession, composerEditOwner == owner, editingMessage != nil,
+                canUseComposer, !isUpdatingMessage
+            else { return }
+            editAttachments.removeAll { $0.id == id }
+            refreshEditExitGuard()
+        }
         composer.attachmentProgress = session == nil ? outgoingQueue.attachmentProgress : [:]
         composer.compressionEnabled =
             session?.compressionEnabled
@@ -1200,8 +1245,20 @@ struct ChatDetailView: View {
                 }
             }
         }
-        actions.openAttachment = { attachment in
-            presentedFile = attachment
+        actions.openAttachment = { attachment, messageID in
+            guard attachment.state == .available, let messageID else { return }
+            for case .message(let row) in model.rows {
+                guard let message = row.entry.presentationMessage, message.id == messageID else {
+                    continue
+                }
+                guard !message.isDeleted,
+                    let current = message.attachments.first(where: { $0.id == attachment.id }),
+                    current.state == .available
+                else { return }
+                presentedFileMessageID = message.id
+                presentedFile = current
+                return
+            }
         }
         actions.isSelectionBusy = isDeletingSelection
         actions.forwardMessage = { message in
@@ -1568,6 +1625,7 @@ struct ChatDetailView: View {
             != (editingMessage?.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             || DraftLinkURLs.disabledURLs(DraftLinkURLs.choices(editLinkPreviews, in: text))
                 != DraftLinkURLs.disabledURLs(initialEditLinkPreviews)
+            || editAttachments.map(\.id) != (editingMessage?.attachments.map(\.id) ?? [])
     }
 
     private var composerLinkPreviews: Binding<[LinkPreviewInput]> {
@@ -1716,7 +1774,8 @@ struct ChatDetailView: View {
         }
         if editingMessage != nil {
             return !isUpdatingMessage
-                && (isComposerComposing || (!text.isEmpty && hasEditChanges(text)))
+                && (isComposerComposing
+                    || ((!text.isEmpty || !editAttachments.isEmpty) && hasEditChanges(text)))
         }
         return canQueueNewMessage
     }
@@ -1788,7 +1847,10 @@ struct ChatDetailView: View {
             if !sent, let error = drafts.submissionError { outboxError = error }
             return sent
         }
-        guard isEditable(message), !isUpdatingMessage else { return false }
+        guard isEditable(message), !isUpdatingMessage, hasEditChanges(text),
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !editAttachments.isEmpty
+        else { return false }
         isUpdatingMessage = true
         let submittedEditIdentity = serverEditIdentity
         defer {
@@ -1796,7 +1858,8 @@ struct ChatDetailView: View {
         }
         let submittedMetadata = composerMetadata(for: text)
         let didUpdate = await store.updateMessage(
-            message, text: text, metadata: submittedMetadata)
+            message, text: text, attachmentIDs: editAttachments.map(\.id),
+            metadata: submittedMetadata)
         guard isCurrentSession else { return false }
         guard editingMessage?.id == message.id, pendingEditSession == nil,
             submittedEditIdentity == serverEditIdentity
@@ -1842,6 +1905,7 @@ struct ChatDetailView: View {
                 cancelEditing()
                 editingMessage = message
                 editText = message.message ?? ""
+                editAttachments = message.attachments
                 editLinkPreviews = (message.metadata?.linkPreviews ?? [])
                     .filter { $0.status == .disabled }
                     .map { LinkPreviewInput(url: $0.url, status: .disabled) }
@@ -1863,6 +1927,7 @@ struct ChatDetailView: View {
         initialEditLinkPreviews = []
         editingMessage = nil
         editText = ""
+        editAttachments = []
         isComposerComposing = false
         isUpdatingMessage = false
     }

@@ -2855,12 +2855,18 @@ final class ChatStore: ObservableObject {
     }
 
     func updateMessage(
-        _ message: MessageResponse, text: String, metadata: MessageMetadataInput? = nil
+        _ message: MessageResponse, text: String, attachmentIDs: [String]? = nil,
+        metadata: MessageMetadataInput? = nil
     ) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty,
+        let attachments =
+            attachmentIDs.map { ids in
+                let retained = Set(ids)
+                return message.attachments.filter { retained.contains($0.id) }
+            } ?? message.attachments
+        guard !message.isDeleted, !text.isEmpty || !attachments.isEmpty,
             text != message.message?.trimmingCharacters(in: .whitespacesAndNewlines)
-                || metadata != nil
+                || attachments != message.attachments || metadata != nil
         else {
             return false
         }
@@ -2871,13 +2877,14 @@ final class ChatStore: ObservableObject {
             try await requireSpeakingPermission(
                 chatID: message.chatId, threadID: message.replyRootId?.description)
             guard generation == requestGeneration else { return false }
-            let optimistic = message.replacingMessageText(text)
+            var optimistic = message.replacingMessageText(text)
+            if attachmentIDs != nil { optimistic = optimistic.replacingAttachments(attachments) }
             conversationMessages.apply(.messageUpdated(optimistic), persistent: false)
             pins.applyRealtimeEvent(.messageUpdated(optimistic))
             appliedOptimistically = true
             let updated = try await apiClient.updateMessage(
                 chatID: message.chatId, messageID: message.id,
-                body: .init(message: text, metadata: metadata))
+                body: .init(message: text, attachmentIds: attachmentIDs, metadata: metadata))
             guard generation == requestGeneration else { return false }
             historyCache?.accept(.messageUpdated(updated), fromSocket: false)
             conversationMessages.apply(.messageUpdated(updated))

@@ -1165,7 +1165,7 @@
                 removeSelectedMessage: actions.removeSelectedMessage == nil
                     ? nil : { [weak self] in self?.actions.removeSelectedMessage?($0) },
                 openAttachment: actions.openAttachment == nil
-                    ? nil : { [weak self] in self?.actions.openAttachment?($0) }
+                    ? nil : { [weak self] in self?.actions.openAttachment?($0, $1) }
             )
         }
 

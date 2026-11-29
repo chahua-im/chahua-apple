@@ -1,6 +1,6 @@
 import Foundation
 
-/// Immutable server-captured content. Never hydrate these fields from the original message.
+/// Server-captured text and context with attachment availability resolved on each server read.
 public struct SavedMessageResponse: Codable, Hashable, Sendable, Identifiable {
     public let id: String
     public let originalMessageId: MessageID
@@ -13,7 +13,7 @@ public struct SavedMessageResponse: Codable, Hashable, Sendable, Identifiable {
     public let messageType: MessageType
     public let message: String?
     public let mentions: [MentionInfo]
-    public let attachments: [SavedAttachmentSnapshot]
+    public let attachments: [AttachmentResponse]
     public let sender: User
     public let chat: SavedChatSnapshot
     public let sticker: SavedStickerSnapshot?
@@ -26,7 +26,7 @@ public struct SavedMessageResponse: Codable, Hashable, Sendable, Identifiable {
         originalThreadRootId: MessageID? = nil, originalReplyToMessageId: MessageID? = nil,
         originalSenderUid: Int32, originalCreatedAt: Date, savedAt: Date,
         messageType: MessageType, message: String? = nil, mentions: [MentionInfo] = [],
-        attachments: [SavedAttachmentSnapshot] = [], sender: User, chat: SavedChatSnapshot,
+        attachments: [AttachmentResponse] = [], sender: User, chat: SavedChatSnapshot,
         sticker: SavedStickerSnapshot? = nil, forwardedBundleId: String? = nil,
         canLocateContext: Bool, metadata: MessageMetadataResponse? = nil
     ) {
@@ -63,11 +63,8 @@ public struct SavedMessageResponse: Codable, Hashable, Sendable, Identifiable {
                         id: $0.id, url: $0.mediaUrl, contentType: $0.mediaContentType, size: 0),
                     name: $0.name)
             },
-            attachments: attachments.sorted { $0.order < $1.order }.map {
-                AttachmentResponse(
-                    id: $0.id, url: $0.url, kind: $0.kind, size: $0.size,
-                    fileName: $0.fileName, width: $0.width, height: $0.height)
-            }, mentions: mentions, forwardedBundleId: forwardedBundleId, metadata: metadata)
+            attachments: attachments, mentions: mentions, forwardedBundleId: forwardedBundleId,
+            metadata: metadata)
     }
 }
 
@@ -75,18 +72,6 @@ public struct SavedChatSnapshot: Codable, Hashable, Sendable {
     public let id: String
     public let name: String
     public let avatarUrl: String?
-}
-
-public struct SavedAttachmentSnapshot: Codable, Hashable, Sendable {
-    public let id: String
-    public let externalReference: String
-    public let fileName: String
-    public let kind: String
-    public let size: Int64
-    public let url: String
-    public let width: Int32?
-    public let height: Int32?
-    public let order: Int
 }
 
 public struct SavedStickerSnapshot: Codable, Hashable, Sendable {

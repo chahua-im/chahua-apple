@@ -1182,6 +1182,41 @@ final class ChahuaAPITests: XCTestCase {
         XCTAssertEqual(requests.values.map(\.timeoutInterval), [15, 15, 15, 40])
     }
 
+    func testAttachmentUploadOmitsOrderAndMessageKeepsAttachmentIDOrder() async throws {
+        let requests = RequestRecorder()
+        StubURLProtocol.handler = { request in
+            requests.append(request)
+            return (
+                200,
+                #"{"attachmentId":"new","uploadUrl":"https://media.example/upload","uploadHeaders":{}}"#
+            )
+        }
+        let client = ChahuaClient(
+            configuration: .init(baseURL: URL(string: "https://api.example")!),
+            token: nil, session: testSession())
+        let upload = try await client.requestAttachmentUpload(
+            fileName: "image.png", contentType: "image/png", purpose: .media,
+            size: 123, width: 320, height: 240)
+        XCTAssertEqual(upload.attachmentId, "new")
+        let request = try XCTUnwrap(requests.values.first)
+        let wire = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: requestBody(request)) as? [String: Any])
+        XCTAssertEqual(request.url?.path, "/attachments/upload-url")
+        XCTAssertNil(wire["order"])
+        XCTAssertEqual(wire["filename"] as? String, "image.png")
+        XCTAssertEqual(wire["contentType"] as? String, "image/png")
+        XCTAssertEqual(wire["purpose"] as? String, "media")
+        XCTAssertEqual(wire["size"] as? Int, 123)
+        XCTAssertEqual(wire["width"] as? Int, 320)
+        XCTAssertEqual(wire["height"] as? Int, 240)
+        let body = CreateMessageBody(
+            messageType: .text, clientGeneratedId: "ordered",
+            attachmentIds: ["second", "first"])
+        let messageWire = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(body)) as? [String: Any])
+        XCTAssertEqual(messageWire["attachmentIds"] as? [String], ["second", "first"])
+    }
+
     func testOutboxRequestsCaptureRetryAfterWithoutChangingOtherHTTPErrors() async throws {
         let client = ChahuaClient(
             configuration: .init(baseURL: URL(string: "https://api.example")!),
@@ -1224,7 +1259,7 @@ final class ChahuaAPITests: XCTestCase {
                 {
                     _ = try await client.requestAttachmentUpload(
                         fileName: "file.txt", contentType: "text/plain", purpose: .file,
-                        size: 10, width: 0, height: 0, order: 0)
+                        size: 10, width: 0, height: 0)
                 }
             ),
         ]

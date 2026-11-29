@@ -31,6 +31,8 @@ struct MessageComposerView: View {
     var onEscapeEdit: ((String) -> Void)? = nil
     var onRequestEditLastMessage: (() -> Bool)? = nil
     var attachments: [LocalOutgoingAttachment] = []
+    var serverAttachments: [AttachmentResponse] = []
+    var onRemoveServerAttachment: ((String) -> Void)? = nil
     var attachmentProgress: [String: Double] = [:]
     var compressionEnabled = true
     var onImportImages: (([URL]) async throws -> Void)? = nil
@@ -227,6 +229,9 @@ struct MessageComposerView: View {
                     && !voiceRecorder.isActive && !showsAttachmentDialog && !showsStickerPicker,
                 search: onSearchMembers
             )
+            if !serverAttachments.isEmpty {
+                serverAttachmentEditor
+            }
             HStack(alignment: .bottom, spacing: controlSpacing) {
                 if voiceRecorder.previewURL != nil {
                     Button {
@@ -864,6 +869,44 @@ struct MessageComposerView: View {
                 }
             }
         }
+    }
+
+    /// Existing remote attachments remain references, never local import/upload slots.
+    private var serverAttachmentEditor: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                ForEach(serverAttachments, id: \.id) { attachment in
+                    HStack(spacing: 8) {
+                        Image(systemName: attachment.state == .unavailable ? "nosign" : "paperclip")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: attachment.fileName).lineLimit(1)
+                            if attachment.state == .unavailable {
+                                Text("Attachment unavailable").foregroundStyle(.secondary)
+                            }
+                            Text(
+                                verbatim:
+                                    "\(attachment.kind) · \(attachment.size.formatted(.byteCount(style: .file)))"
+                            )
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        }
+                        .font(.caption)
+                        Spacer(minLength: 0)
+                        Button("Remove", role: .destructive) {
+                            input.settleNativeInput()
+                            onRemoveServerAttachment?(attachment.id)
+                        }
+                        .disabled(!isEnabled || isSubmitting)
+                    }
+                    .padding(.horizontal, horizontalInset)
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .frame(maxHeight: min(CGFloat(serverAttachments.count) * 70, 160))
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private func replyMarker(_ reply: MessagePreview) -> some View {

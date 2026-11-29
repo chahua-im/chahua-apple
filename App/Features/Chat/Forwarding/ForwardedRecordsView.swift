@@ -11,6 +11,7 @@ struct ForwardedRecordsView: View {
     @State private var profileUID: Int32?
     @State private var profileChat: ChatListItem?
     @State private var presentedFile: AttachmentResponse?
+    @State private var presentedFileMessageID: MessageID?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.imageDetailPresenter) private var imageDetailPresenter
     @Environment(\.openURL) private var openURL
@@ -60,7 +61,8 @@ struct ForwardedRecordsView: View {
                     NavigationStack {
                         MessageFileAttachmentView(
                             url: URL(string: file.url), fileName: file.fileName,
-                            contentType: file.kind, byteCount: file.size
+                            contentType: file.kind, byteCount: file.size,
+                            state: file.state
                         )
                         .padding()
                         .frame(minWidth: 300, minHeight: 180)
@@ -82,6 +84,11 @@ struct ForwardedRecordsView: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 session.setSceneActive(phase == .active)
+            }
+            .onReceive(session.$records) { records in
+                if case .ready(let snapshot) = records[key] {
+                    refreshPresentedMedia(from: snapshot)
+                }
             }
             .onChange(of: session.revision) { _, _ in
                 if imageDetailPresenter?.gallery?.id == presentedGalleryID {
@@ -150,6 +157,25 @@ struct ForwardedRecordsView: View {
         #endif
     }
 
+    private func refreshPresentedMedia(from snapshot: ForwardedRecordSnapshot) {
+        for case .message(let row) in snapshot.timeline.rows {
+            guard let message = row.entry.presentationMessage else { continue }
+            if imageDetailPresenter?.gallery?.id == presentedGalleryID {
+                imageDetailPresenter?.refresh(
+                    messageID: message.id.description, attachments: message.attachments)
+            }
+            if presentedFileMessageID == message.id, let file = presentedFile {
+                presentedFile = message.attachments.first(where: { $0.id == file.id })
+            }
+            if let controller = VoicePlaybackSession.shared.controller,
+                let identity = controller.identity, identity.captured,
+                identity.chatID == message.chatId, identity.messageID == message.id
+            {
+                controller.receive(message)
+            }
+        }
+    }
+
     private var readOnlyContext: MessageInteractionContext {
         var context = MessageInteractionContext()
         context.isReadOnly = true
@@ -160,9 +186,11 @@ struct ForwardedRecordsView: View {
         var actions = TimelineBubbleActions()
         actions.interactionContext = readOnlyContext
         actions.openMention = { profileUID = $0 }
-        actions.openAttachment = { attachment in
-            guard case .ready(let current) = session.phase(for: key), current === snapshot
+        actions.openAttachment = { attachment, messageID in
+            guard attachment.state == .available,
+                case .ready(let current) = session.phase(for: key), current === snapshot
             else { return }
+            presentedFileMessageID = messageID
             presentedFile = attachment
         }
         if let imageDetailPresenter {
@@ -172,6 +200,7 @@ struct ForwardedRecordsView: View {
                     return
                 }
                 var gallery = gallery
+                gallery.liveChatID = nil
                 gallery.conversationTitle = AppLanguage.localized("Forwarded Messages")
                 imageDetailPresenter.present(gallery)
                 if imageDetailPresenter.gallery?.id == gallery.id {

@@ -1,4 +1,5 @@
 #if os(macOS)
+    import ChahuaAPI
     import AVKit
     import AppKit
     import Combine
@@ -24,6 +25,7 @@
             nsView.onDismiss = onDismiss
             nsView.onHeaderLayout = onHeaderLayout
             nsView.playbackClearance = playbackClearance
+            nsView.updateGallery(gallery)
         }
 
         static func dismantleNSView(_ nsView: MessageImageDetailMacView, coordinator: ()) {
@@ -42,7 +44,7 @@
 
         private enum DragAxis { case undecided, horizontal, vertical, pan }
 
-        private let gallery: MessageImageGallery
+        private(set) var gallery: MessageImageGallery
         private let mediaContext: AppMediaContext?
         private let backdrop = NSView()
         private let viewport = MessageImageDetailMacContainer()
@@ -352,6 +354,21 @@
             chrome.addSubview(button)
         }
 
+        func updateGallery(_ updated: MessageImageGallery) {
+            guard !isInvalidated, updated.id == gallery.id, updated.items != gallery.items else {
+                return
+            }
+            let previous = gallery
+            gallery = updated
+            saveTask?.cancel()
+            saveTask = nil
+            for index in Array(pages.keys) where previous.items[index] != updated.items[index] {
+                pages[index]?.cancel()
+                pages.removeValue(forKey: index)?.removeFromSuperview()
+            }
+            refreshPages()
+        }
+
         private func refreshPages() {
             let first = max(0, selectedIndex - 1)
             let last = min(gallery.items.count - 1, selectedIndex + 1)
@@ -403,7 +420,9 @@
                 "\(selectedIndex + 1) of \(gallery.items.count)")
             countLabel.isHidden = gallery.items.count == 1
             fileNameLabel.stringValue = gallery.items[selectedIndex].fileName
-            moreButton.isEnabled = acceptsInteraction && saveTask == nil
+            moreButton.isEnabled =
+                acceptsInteraction && saveTask == nil
+                && gallery.items[selectedIndex].state == .available
             nextButton.nextKeyView =
                 activePage?.retryButton.isHidden == false ? activePage?.retryButton : closeButton
             activePage?.retryButton.nextKeyView = closeButton
@@ -748,7 +767,11 @@
         @objc private func nextImage() { changePage(by: 1) }
 
         @objc private func showImageMenu() {
-            guard acceptsInteraction, saveTask == nil else { return }
+            guard acceptsInteraction, saveTask == nil,
+                gallery.items[selectedIndex].state == .available
+            else {
+                return
+            }
             let menu = NSMenu()
             menuIsTracking = true
             noteInteraction()
@@ -780,15 +803,16 @@
         @objc private func saveMedia() {
             guard acceptsInteraction, saveTask == nil else { return }
             let item = gallery.items[selectedIndex]
+            guard item.state == .available else { return }
             saveTask = Task { [weak self, mediaContext] in
                 do {
                     let saved = try await ImageDetailSave.save(item, mediaContext: mediaContext)
-                    guard let self, !self.isInvalidated else { return }
+                    guard !Task.isCancelled, let self, !self.isInvalidated else { return }
                     if saved { self.showSaveToast(AppLanguage.localized("Saved \(item.fileName)")) }
                     self.saveTask = nil
                     self.updateControls()
                 } catch {
-                    guard let self, !self.isInvalidated else { return }
+                    guard !Task.isCancelled, let self, !self.isInvalidated else { return }
                     self.saveTask = nil
                     self.updateControls()
                     guard !(error is CancellationError) else { return }
@@ -1108,7 +1132,7 @@
             self.mediaContext = mediaContext
             self.userInitiated = userInitiated
             videoView =
-                item.isVideo
+                item.isVideo && item.state == .available
                 ? ImageDetailMacVideoView(
                     url: item.url, pixelSize: item.pixelSize, mediaContext: mediaContext,
                     userInitiated: userInitiated) : nil
@@ -1185,7 +1209,7 @@
         }
 
         func setActive(_ active: Bool, reduceMotion: Bool) {
-            if videoView == nil, active != isActive {
+            if item.state == .available, videoView == nil, active != isActive {
                 if active {
                     loader.load(item, mediaContext: mediaContext, userInitiated: userInitiated)
                 } else {
@@ -1201,6 +1225,7 @@
         func togglePlayback() { videoView?.togglePlayback() }
 
         @objc private func retry() {
+            guard item.state == .available else { return }
             onRetry?()
             if let videoView {
                 videoView.retry()
@@ -1228,6 +1253,15 @@
         private func render(
             image: NSImage?, isLoading: Bool, failure: ImageDetailImageLoader.Failure?
         ) {
+            guard item.state == .available else {
+                progress.stopAnimation(nil)
+                progress.isHidden = true
+                scrollView.isHidden = true
+                statusLabel.stringValue = AppLanguage.localized("Attachment unavailable")
+                statusLabel.isHidden = false
+                retryButton.isHidden = true
+                return
+            }
             if displayedImage !== image {
                 displayedImage = image
                 imageDocument.setImage(image)

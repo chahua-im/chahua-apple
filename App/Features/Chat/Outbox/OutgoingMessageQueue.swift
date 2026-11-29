@@ -1867,7 +1867,7 @@ final class OutgoingMessageQueue: ObservableObject {
         let allocation = try await apiClient.requestAttachmentUpload(
             fileName: slot.fileName, contentType: slot.mimeType,
             purpose: slot.isFile ? .file : slot.isAudio ? .voice : .media,
-            size: slot.byteCount, width: slot.width, height: slot.height, order: slot.position)
+            size: slot.byteCount, width: slot.width, height: slot.height)
         try checkGeneration(current)
         guard attachmentOwner(work.key, id).found else { throw CancellationError() }
         if isWriteRestricted?(work.key) == true { throw CancellationError() }

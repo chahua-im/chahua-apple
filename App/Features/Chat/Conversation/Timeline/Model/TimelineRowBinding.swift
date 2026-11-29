@@ -69,7 +69,7 @@ struct TimelineBubbleActions {
     var isSelectionBusy = false
     var selectionMessages: [MessageResponse] = []
     var removeSelectedMessage: ((MessageID) -> Void)?
-    var openAttachment: ((AttachmentResponse) -> Void)?
+    var openAttachment: ((AttachmentResponse, MessageID?) -> Void)?
 }
 
 struct TimelineRowBinding {

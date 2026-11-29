@@ -14,6 +14,46 @@ import XCTest
 
 @MainActor
 final class ChatStoreTests: XCTestCase {
+    func testEditingRetainsAndUnlinksUnavailableAttachmentsWithoutUploading() async throws {
+        let api = FakeChatAPI()
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        defer { store.reset() }
+        store.retainChatForNavigation(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .dm))
+        let unavailable = AttachmentResponse(
+            id: "gone", url: "https://example.com/gone", kind: "image/png", size: 42,
+            fileName: "gone.png", state: .unavailable)
+        let available = AttachmentResponse(
+            id: "live", url: "https://example.com/live", kind: "image/png", size: 24,
+            fileName: "live.png")
+        let message = try TimelineTestFixtures.message(id: 1, at: 0, text: "caption")
+            .replacingAttachments([unavailable, available])
+        var observed: [[AttachmentResponse]] = []
+        let observer = store.conversationMessages.changes.sink { change in
+            if case .realtime(.messageUpdated(let updated)) = change {
+                observed.append(updated.attachments)
+            }
+        }
+        defer { observer.cancel() }
+        // The existing fake rejects updates after capturing their bodies, exercising rollback too.
+        let retained = await store.updateMessage(
+            message, text: "", attachmentIDs: ["gone", "live"])
+        XCTAssertFalse(retained)
+        let unlinked = await store.updateMessage(message, text: "caption", attachmentIDs: ["live"])
+        XCTAssertFalse(unlinked)
+        let bodies = await api.messageUpdateBodies
+        XCTAssertEqual(bodies.map(\.attachmentIds), [["gone", "live"], ["live"]])
+        XCTAssertEqual(bodies.map(\.message), ["", "caption"])
+        XCTAssertEqual(
+            observed,
+            [
+                [unavailable, available], [unavailable, available], [available],
+                [unavailable, available],
+            ])
+        XCTAssertTrue(store.outgoingQueue.snapshots.isEmpty)
+    }
+
     func testPrivacyExceptionsRoundTripRetryAndInheritForBothPolicies() async throws {
         let api = FakeChatAPI()
         let store = ChatStore(
@@ -6839,7 +6879,7 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     }
     func requestAttachmentUpload(
         fileName: String, contentType: String, purpose: AttachmentUploadPurpose,
-        size: Int64, width: Int, height: Int, order: Int
+        size: Int64, width: Int, height: Int
     ) async throws -> OutgoingUploadAllocation {
         attachmentUploadRequests += 1
         throw APIError.unavailable

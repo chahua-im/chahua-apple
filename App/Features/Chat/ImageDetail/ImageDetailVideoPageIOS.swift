@@ -1,4 +1,5 @@
 #if os(iOS)
+    import ChahuaAPI
     import AVFoundation
     import AVKit
     import Combine
@@ -270,7 +271,9 @@
         }
 
         private func load() {
-            guard !tornDown, visible, selected, downloadTask == nil else { return }
+            guard item.state == .available, !tornDown, visible, selected, downloadTask == nil else {
+                return
+            }
             guard let url = item.url else {
                 showFailure()
                 return

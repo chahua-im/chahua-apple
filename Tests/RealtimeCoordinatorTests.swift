@@ -2260,7 +2260,7 @@ private actor RealtimeTestHTTP: ChahuaAPIClient, SessionAuthenticating {
     func attachmentConfig() async throws -> AttachmentConfigResponse { throw APIError.unavailable }
     func requestAttachmentUpload(
         fileName: String, contentType: String, purpose: AttachmentUploadPurpose,
-        size: Int64, width: Int, height: Int, order: Int
+        size: Int64, width: Int, height: Int
     ) async throws -> OutgoingUploadAllocation { throw APIError.unavailable }
     func listOwnedStickerPacks() async throws -> [StickerPackSummary] { throw APIError.unavailable }
     func listSubscribedStickerPacks() async throws -> [StickerPackSummary] {

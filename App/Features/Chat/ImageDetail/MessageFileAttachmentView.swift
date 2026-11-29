@@ -1,3 +1,4 @@
+import ChahuaAPI
 import Foundation
 import QuickLook
 import SwiftUI
@@ -9,6 +10,7 @@ struct MessageFileAttachmentView: View {
     let fileName: String
     let contentType: String
     var byteCount: Int64? = nil
+    var state: AttachmentState = .available
 
     @State private var original: URL?
     @State private var preview: URL?
@@ -17,6 +19,7 @@ struct MessageFileAttachmentView: View {
     @State private var operation: Task<Void, Never>?
     @State private var isDownloading = false
     @State private var error: String?
+    @State private var operationID = UUID()
 
     private var safeName: String {
         let name = (fileName as NSString).lastPathComponent
@@ -39,7 +42,10 @@ struct MessageFileAttachmentView: View {
                     }
                 }
             }
-            if isDownloading {
+            if state == .unavailable {
+                Label("Attachment unavailable", systemImage: "nosign")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if isDownloading {
                 HStack {
                     ProgressView().controlSize(.small)
                     Text("Downloading…").font(.caption)
@@ -64,6 +70,16 @@ struct MessageFileAttachmentView: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
         .quickLookPreview($preview)
         .modifier(MessageFileExportPresentation(url: $export, onError: { error = $0 }))
+        .onChange(of: state) { _, value in
+            guard value == .unavailable else { return }
+            cancel()
+            preview = nil
+            export = nil
+            original = nil
+            error = nil
+            if let directory { try? FileManager.default.removeItem(at: directory) }
+            directory = nil
+        }
         .onDisappear {
             cancel()
             if let directory { try? FileManager.default.removeItem(at: directory) }
@@ -74,21 +90,29 @@ struct MessageFileAttachmentView: View {
 
     private func cancel() {
         operation?.cancel()
+        operationID = UUID()
+        operation = nil
+        isDownloading = false
     }
 
     private func prepare(exporting: Bool) {
-        guard operation == nil, let url else { return }
+        guard state == .available, operation == nil, let url else { return }
         error = nil
         if let original {
             if exporting { export = original } else { preview = original }
             return
         }
         isDownloading = true
+        let id = UUID()
+        operationID = id
         operation = Task {
             defer {
-                operation = nil
-                isDownloading = false
+                if operationID == id {
+                    operation = nil
+                    isDownloading = false
+                }
             }
+            guard !Task.isCancelled, operationID == id else { return }
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "chahua-file-\(UUID().uuidString)", isDirectory: true)
             do {
@@ -121,12 +145,16 @@ struct MessageFileAttachmentView: View {
                     try FileManager.default.moveItem(at: downloaded, to: destination)
                 }
                 try Task.checkCancellation()
+                guard operationID == id else {
+                    try? FileManager.default.removeItem(at: folder)
+                    return
+                }
                 directory = folder
                 original = destination
                 if exporting { export = destination } else { preview = destination }
             } catch {
                 try? FileManager.default.removeItem(at: folder)
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                if !Task.isCancelled, operationID == id { self.error = error.localizedDescription }
             }
         }
     }
