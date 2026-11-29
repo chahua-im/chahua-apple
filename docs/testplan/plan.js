@@ -42,7 +42,7 @@ window.TEST_PLAN = {
         { id: 'composer-draft-scope-durability', title: 'Drafts', platforms: ['iOS', 'macOS'], checks: ['Text, reply, attachments and compression survive navigation/relaunch in their own chat or thread.'] },
         { id: 'composer-ime-formatting', title: 'Chinese input and formatting', platforms: ['iOS', 'macOS'], checks: ['Choosing a Chinese input suggestion must not send the message.', 'Bold/italic shortcuts, selection and Undo.'] },
         { id: 'composer-attachment-editor', title: 'Attachment editor', platforms: ['iOS', 'macOS'], checks: ['Add, remove, reorder, caption, reply, cancel and Send.', 'Keyboard and long captions keep controls reachable.'] },
-        { id: 'composer-pending-edit-remove', title: 'Pending messages', platforms: ['iOS', 'macOS'], checks: ['Edit/save/cancel, Retry and Remove from Outbox; ordinary drafts stay intact.'] }
+        { id: 'composer-pending-edit-remove', title: 'Pending messages', platforms: ['iOS', 'macOS'], checks: ['Edit/save/cancel, Retry and Remove from Outbox; ordinary drafts stay intact.', 'Switch from a published-message edit to a pending edit while offline; cancel restores the ordinary draft and attachments.'] }
       ]
     },
     {
@@ -61,7 +61,7 @@ window.TEST_PLAN = {
       title: 'Message actions',
       tests: [
         { id: 'actions-copy-reply-menu', title: 'Menu, Copy and Reply', platforms: ['iOS', 'macOS'], checks: ['All menu pages are reachable; Copy uses mention names instead of user IDs.', 'Open the message quoted in a reply; cancel a reply without losing typed text.'] },
-        { id: 'actions-published-edit', title: 'Edit messages', platforms: ['iOS', 'macOS'], checks: ['Text and image captions; save, discard and failed-update Retry.', 'Original draft and attachments survive.'] },
+        { id: 'actions-published-edit', title: 'Edit messages', platforms: ['iOS', 'macOS'], checks: ['Text and image captions, including images with no caption; save and discard.', 'Save locks input; success restores the ordinary draft and attachments, while failure retains the edit for Retry.', 'New speaking restrictions hide the editor without losing its text; lifting them restores it.'] },
         { id: 'actions-single-recall', title: 'Recall a message', platforms: ['iOS', 'macOS'], checks: ['Confirm/cancel, own/admin permissions and failure.', 'Peer, quotes and previews update.'] },
         { id: 'actions-selection-bulk-recall', title: 'Selection and bulk recall', platforms: ['iOS', 'macOS'], checks: ['Select to here, scroll boundaries, 100-message limit and batch deletion.', 'Cancel and failure preserve selection.'] },
         { id: 'actions-forward-modal', title: 'Forward', platforms: ['iOS', 'macOS'], checks: ['Single/merged messages and whole threads to chats, threads or Saved Messages.', 'Preview, change destination, cancel and Retry; no duplicate sends.'] }

@@ -79,6 +79,9 @@ Third-party code that must live in-repo (patched forks, non-SPM C/C++, binary xc
 - For most new feature verification, especially look and feel and interaction behavior, request manual verification and feedback from the user rather than creating new fixtures or elaborate UI automation.
 - Give the user concise verification steps and the expected behavior. Distinguish checks performed from behavior awaiting manual verification.
 - Treat user-reported verification as authoritative; do not repeat checks they have already completed.
+- Continuous integration (CI) runs on a headless macOS agent without an interactive desktop. Automated tests must work without a logged-in graphical session, an active display, visible or key windows, or real mouse and keyboard input.
+- Prefer deterministic model, state, and offscreen layout tests. Do not add full-window tests that depend on desktop focus, screen coordinates, screenshot capture, or window visibility. Keep those interaction checks in `docs/testplan/plan.js` for manual verification on each applicable platform.
+- Remove unsuitable desktop-dependent tests or replace them with headless-compatible coverage. Do not hide these dependencies with CI-only skips, retries, or longer timeouts.
 
 ### Feature test plan
 
