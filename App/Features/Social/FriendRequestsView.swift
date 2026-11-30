@@ -142,23 +142,14 @@ struct FriendRequestsView: View {
         error = nil
         defer { if revision == requestRevision { loading = false } }
         do {
-            async let incoming = store.listFriendRequests(archived: false)
-            async let history = store.listFriendRequests(archived: true)
-            let (inbox, records) = try await (incoming, history)
+            let records = try await store.listFriendRequests(archived: true)
             try Task.checkCancellation()
             guard revision == requestRevision,
                 store.currentUserProfile?.uid == currentUserID
             else { return }
-            // History includes sent/resolved requests; the inbox supplies pending incoming ones.
-            // Prefer a history record when a decision moves an ID between the two snapshots.
-            var merged: [String: FriendRequest] = [:]
-            merged.reserveCapacity(inbox.requests.count + records.requests.count)
-            for request in inbox.requests { merged[request.id] = request }
-            for request in records.requests { merged[request.id] = request }
-            requests = merged.values.sorted {
-                if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
-                return $0.id < $1.id
-            }
+            // Match the PWA history: sent, resolved, and archived incoming requests.
+            // The pending inbox belongs to the Messages and Friends lists.
+            requests = records.requests
         } catch is CancellationError {} catch {
             guard revision == requestRevision, store.currentUserProfile?.uid == currentUserID else {
                 return
@@ -182,7 +173,6 @@ struct FriendRequestsView: View {
             requests.removeAll { $0.id == request.id }
             busyID = nil
             await load()
-            await store.refreshActiveChats()
         } catch is CancellationError {
             busyID = nil
             await load()

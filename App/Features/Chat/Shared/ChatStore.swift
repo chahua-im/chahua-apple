@@ -183,6 +183,7 @@ final class ChatStore: ObservableObject {
         didSet {
             stickers.setAccount(currentUserProfile?.uid)
             savedMessages.setAccount(currentUserProfile?.uid)
+            friendRequestInbox.setAccount(currentUserProfile?.uid)
             stickers.setPackOrder(currentUserProfile?.stickerPackOrder ?? [])
             guard currentUserProfile != oldValue else { return }
             if currentUserProfile?.uid != oldValue?.uid
@@ -249,9 +250,19 @@ final class ChatStore: ObservableObject {
     let drafts: ChatDraftStore
     let stickers: StickerLibrary
     let savedMessages: SavedMessageController
+    lazy var friendRequestInbox = FriendRequestInbox(
+        listRequests: { [weak self] in
+            guard let self, self.canFetchHistory else { throw APIError.unavailable }
+            return try await self.listFriendRequests(archived: false)
+        },
+        decideRequest: { [weak self] id, decision in
+            guard let self, self.canFetchHistory else { throw APIError.unavailable }
+            try await self.decideFriendRequest(id: id, decision: decision)
+        })
     var onNotificationRead: ((ConversationKey, MessageID) -> Void)?
     private var outgoingObservation: AnyCancellable?
     private var storageObservation: AnyCancellable?
+    private var socialObservation: AnyCancellable?
     private var outgoingRevisions: [ConversationKey: Int64] = [:]
 
     private let apiClient: any ChahuaAPIClient
@@ -498,6 +509,9 @@ final class ChatStore: ObservableObject {
         }
         storageObservation = outgoingQueue.objectWillChange.sink { [weak self] in
             self?.objectWillChange.send()
+        }
+        socialObservation = socialInvalidations.sink { [weak self] _ in
+            self?.friendRequestInbox.invalidate()
         }
         outgoingQueue.isWriteRestricted = { [weak self] key in
             self?.groupChatWriteRestricted(chatID: key.chatID) == true
@@ -5753,6 +5767,9 @@ final class ChatStore: ObservableObject {
         pins.reset()
         stickers.reset()
         savedMessages.reset()
+        friendRequestInbox.reset()
+        // Local database recovery retains the profile and must allow a fresh inbox load.
+        friendRequestInbox.setAccount(currentUserProfile?.uid)
         VoicePlaybackSession.shared.stop()
         VoicePlaybackController.stopAll()
         conversationMessages.reset()

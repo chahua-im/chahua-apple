@@ -6278,6 +6278,18 @@ private final class DraftStorageProbe {
 }
 
 actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionProviding {
+    private var friendRequestsResponse: FriendRequestsResponse?
+    private(set) var friendRequestArchivedQueries: [Bool] = []
+
+    func setFriendRequestsResponse(_ response: FriendRequestsResponse) {
+        friendRequestsResponse = response
+    }
+
+    func listFriendRequests(archived: Bool) async throws -> FriendRequestsResponse {
+        friendRequestArchivedQueries.append(archived)
+        guard let friendRequestsResponse else { throw APIError.unavailable }
+        return friendRequestsResponse
+    }
     private var groupUpdateBodies: [UpdateGroupBody] = []
     private var pendingGroupUpdates: [Int: CheckedContinuation<GroupInfoResponse, Error>] = [:]
     private var groupUpdateObservers: [Int: CheckedContinuation<Void, Never>] = [:]

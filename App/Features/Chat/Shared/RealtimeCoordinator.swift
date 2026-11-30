@@ -155,6 +155,9 @@ final class RealtimeCoordinator: ObservableObject {
         scheduleConversationWatches(includeUnread: true)
         if isActive {
             if store.syncMode == .active { needsRecovery = true }
+            // Healthy legacy sockets need this too: archiving a request on another
+            // device has no event. Recovery already refreshes social resources.
+            if !needsRecovery { store.socialInvalidations.send(()) }
             store.replayPendingReads()
             presentationFailures = 0
             shortLivedReconnects = 0

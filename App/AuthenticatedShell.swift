@@ -785,6 +785,7 @@ struct AuthenticatedShell: View {
             showThreadsInMessages: showThreadsInMessages,
             onOpenArchived: openArchived,
             onOpenFriendRequestHistory: openFriendRequests,
+            onOpenFriendRequest: openFriendRequest,
             badgeColor: unreadBadgeColor,
             presentation: listPresentation,
             showsExternalHeader: externalHeader,

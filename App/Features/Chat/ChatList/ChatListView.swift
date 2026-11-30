@@ -29,6 +29,7 @@ struct ChatListView: View {
     var showThreadsInMessages = ConversationListPreferences.defaultShowThreadsInMessages
     var onOpenArchived: (() -> Void)?
     var onOpenFriendRequestHistory: (() -> Void)?
+    var onOpenFriendRequest: ((FriendRequestProfileContext) -> Void)?
     var badgeColor = ConversationListPreferences.defaultUnreadBadgeColor
     var presentation: ConversationListPresentation? = nil
     var showsExternalHeader = false
@@ -139,6 +140,10 @@ struct ChatListView: View {
         scope.includesThreads(showThreadsInMessages: showThreadsInMessages)
     }
 
+    private var includesFriendRequests: Bool {
+        !archivedMode && (scope == .messages || scope == .dms)
+    }
+
     private var hasArchivedConversations: Bool {
         (scope.includesChats
             && store.state.archivedChats.contains {
@@ -244,6 +249,7 @@ struct ChatListView: View {
                     chats: scope.includesChats,
                     threads: scope.includesThreads(showThreadsInMessages: showThreadsInMessages),
                     archived: archivedMode)
+                await refreshFriendRequestsIfNeeded()
             }
         )
         let viewport = ConversationListViewport {
@@ -298,6 +304,16 @@ struct ChatListView: View {
                     #endif
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
+            }
+            if includesFriendRequests {
+                FriendRequestInboxView(
+                    inbox: store.friendRequestInbox, currentUserID: currentUserID,
+                    canFetchHistory: store.canFetchHistory,
+                    onOpenRequest: onOpenFriendRequest
+                )
+                #if os(iOS)
+                    .background(ConversationListScrollMarker(scope: scrollScope))
+                #endif
             }
             if items.isEmpty && !hasMoreSavedConversations && isLoaded {
                 ChahuaEmptyStateView(
@@ -658,6 +674,7 @@ struct ChatListView: View {
             chats: scope.includesChats,
             threads: scope.includesThreads(showThreadsInMessages: showThreadsInMessages),
             archived: archivedMode)
+        await refreshFriendRequestsIfNeeded()
     }
 
     private var archivedEntry: some View {
@@ -793,7 +810,18 @@ struct ChatListView: View {
     private func loadScope() async {
         async let chats: Void = loadChatsIfNeeded()
         async let threads: Void = loadThreadsIfNeeded()
-        _ = await (chats, threads)
+        async let requests: Void = loadFriendRequestsIfNeeded()
+        _ = await (chats, threads, requests)
+    }
+
+    private func loadFriendRequestsIfNeeded() async {
+        guard includesFriendRequests, store.canFetchHistory else { return }
+        await store.friendRequestInbox.load()
+    }
+
+    private func refreshFriendRequestsIfNeeded() async {
+        guard includesFriendRequests, store.canFetchHistory else { return }
+        await store.friendRequestInbox.refresh()
     }
 
     private func loadChatsIfNeeded() async {

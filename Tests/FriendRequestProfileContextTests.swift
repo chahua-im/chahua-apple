@@ -12,6 +12,50 @@ import XCTest
 
 @MainActor
 final class FriendRequestProfileContextTests: XCTestCase {
+    func testSharedInboxTracksSocketDecisionsAndDoesNotChangeBadges() async throws {
+        let pending = try request()
+        func response(_ requests: [FriendRequest]) throws -> FriendRequestsResponse {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let rows = String(decoding: try encoder.encode(requests), as: UTF8.self)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(
+                FriendRequestsResponse.self, from: Data("{\"requests\":\(rows)}".utf8))
+        }
+        let api = FakeChatAPI()
+        await api.setFriendRequestsResponse(try response([pending]))
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        store.currentUserProfile = try profile(uid: 1)
+        defer { store.reset() }
+        await store.friendRequestInbox.load()
+        XCTAssertEqual(store.friendRequestInbox.requests.map(\.id), [pending.id])
+        let badgeCount = store.state.unreadBadgeCount()
+
+        await api.setFriendRequestsResponse(try response([]))
+        await store.applyRealtimeEvent(
+            .friendRequestResolved(.init(requestId: pending.id, status: .accepted, byUid: 2)),
+            currentUserID: 1)
+        await store.friendRequestInbox.load()
+        XCTAssertTrue(store.friendRequestInbox.requests.isEmpty)
+
+        await api.setFriendRequestsResponse(try response([pending]))
+        await store.applyRealtimeEvent(
+            .friendRequestReceived(.init(fromUid: 2)), currentUserID: 1)
+        await store.friendRequestInbox.load()
+        XCTAssertEqual(store.friendRequestInbox.requests.map(\.id), [pending.id])
+        XCTAssertEqual(store.state.unreadBadgeCount(), badgeCount)
+        let queries = await api.friendRequestArchivedQueries
+        XCTAssertTrue(queries.allSatisfy { !$0 }, "The shared inbox never loads history")
+        store.reset()
+        XCTAssertTrue(store.friendRequestInbox.requests.isEmpty)
+        await store.friendRequestInbox.load()
+        XCTAssertEqual(
+            store.friendRequestInbox.requests.map(\.id), [pending.id],
+            "Local database recovery retains the signed-in profile")
+    }
+
     func testExplicitDirectionWinsAndMissingDirectionUsesRecipient() throws {
         let cases: [(String?, Int32, Int32)] = [
             ("incoming", 2, 2), ("outgoing", 1, 1), (nil, 1, 2), (nil, 2, 1),
