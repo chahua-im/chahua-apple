@@ -235,6 +235,7 @@ struct ChatFloatingHeader<Avatar: View>: View {
     var subtitle: String?
     var onBack: (() -> Void)?
     var onClose: (() -> Void)?
+    var onEndSelection: (() -> Void)?
     var onOpenInfo: (() -> Void)?
     var onSearch: (() -> Void)?
     var isSearchPresented = false
@@ -272,7 +273,9 @@ struct ChatFloatingHeader<Avatar: View>: View {
     }
 
     var body: some View {
-        if isWideChatLayout {
+        if let onEndSelection {
+            selectionHeader(onEndSelection)
+        } else if isWideChatLayout {
             HStack(spacing: usesDesktopChrome ? 10 : 8) {
                 navigationControl
                 identity
@@ -307,6 +310,18 @@ struct ChatFloatingHeader<Avatar: View>: View {
             }
             .background { searchShortcut }
         }
+    }
+
+    private func selectionHeader(_ endSelection: @escaping () -> Void) -> some View {
+        ZStack(alignment: .trailing) {
+            identity
+                .frame(maxWidth: .infinity, alignment: isWideChatLayout ? .leading : .center)
+                .padding(.leading, isWideChatLayout ? 0 : 52)
+                .padding(.trailing, 52)
+            headerControl(
+                action: endSelection, systemImage: "xmark", accessibilityLabel: "Cancel selection")
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var wideControls: some View {

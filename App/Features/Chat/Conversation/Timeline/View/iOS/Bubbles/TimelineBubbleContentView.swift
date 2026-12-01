@@ -24,6 +24,7 @@
         private var mediaView: TimelineMediaView?
         private var linkPreviewViews: [TimelineLinkPreviewView] = []
         private var voiceView: (UIView & UIContentView)?
+        private var screenshotVoiceView: ConversationScreenshotVoiceView?
         private var voiceController: VoicePlaybackController?
         private var hasVoiceLease = false
         private var textView: UIKitMessageTextView?
@@ -71,6 +72,7 @@
                 || self.binding?.presentation.audioURL != binding.presentation.audioURL
                 || self.binding?.context.isInteractionPreview
                     != binding.context.isInteractionPreview
+                || self.binding?.context.isScreenshot != binding.context.isScreenshot
             {
                 clearAudio()
             }
@@ -312,6 +314,7 @@
             forwardedCardView?.frame = localFrames[.forwardedCard] ?? .zero
             mediaView?.frame = localFrames[.media] ?? .zero
             voiceView?.frame = localFrames[.audio] ?? .zero
+            screenshotVoiceView?.frame = localFrames[.audio] ?? .zero
             if let binding, let bubble = binding.layout.frames[.bubble] {
                 for (view, frame) in zip(linkPreviewViews, binding.layout.linkPreviewFrames) {
                     view.frame = frame.offsetBy(dx: -bubble.minX, dy: -bubble.minY)
@@ -347,6 +350,7 @@
         /// The row's swipe/hold recognizer must yield to the shared control's gestures.
         func ownsVoiceTouch(_ touch: UITouch, playbackButtonOnly: Bool) -> Bool {
             guard visible, let binding, !binding.context.isInteractionPreview,
+                !binding.context.isScreenshot,
                 let frame = localFrames[.audio]
             else { return false }
             let point = touch.location(in: self)
@@ -499,6 +503,13 @@
                 clearAudio()
                 return
             }
+            if binding.context.isScreenshot {
+                clearAudio()
+                let view = ConversationScreenshotVoiceView(presentation: binding.presentation)
+                sections.addSubview(view)
+                screenshotVoiceView = view
+                return
+            }
             let interactive = !binding.context.isInteractionPreview
             let isActive = visible && interactive
             let controller = VoicePlaybackController.controller(
@@ -536,6 +547,8 @@
         }
 
         private func clearAudio() {
+            screenshotVoiceView?.removeFromSuperview()
+            screenshotVoiceView = nil
             if let controller = voiceController { releaseVoiceLease(from: controller) }
             voiceView?.removeFromSuperview()
             voiceView = nil

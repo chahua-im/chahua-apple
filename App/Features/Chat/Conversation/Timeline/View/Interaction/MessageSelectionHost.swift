@@ -37,7 +37,9 @@ struct MessageSelectionHost<Content: View>: View {
             .onChange(of: model.knownDeletedMessageIDs) { _, _ in reconcile() }
             .onChange(of: actions.isSelectionBusy) { _, _ in synchronizeRange() }
             .onChange(of: ObjectIdentifier(model)) { _, _ in cancel() }
-            .onDisappear(perform: cancel)
+            .onDisappear {
+                if !actions.retainsSelectionOnDisappear { cancel() }
+            }
             .alert("Select up to 100 messages", isPresented: $limitReached) {
                 Button("OK", role: .cancel) {}
             }

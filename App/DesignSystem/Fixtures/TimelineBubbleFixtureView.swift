@@ -26,6 +26,17 @@
         @State private var hasSelection = true
         @State private var showsInspector = false
         @State private var reactionDetailsMessage: MessageResponse?
+        #if os(iOS)
+            @State private var screenshotRequest: ConversationScreenshotRequest?
+            @State private var selectionHeaderAction: MessageSelectionAction?
+            @State private var preparedSelection = false
+            @StateObject private var screenshotMediaContext = AppMediaContext(
+                namespace: "screenshot-fixture")
+        #endif
+
+        private var showsSelectionFixture: Bool {
+            ProcessInfo.processInfo.arguments.contains("-fixture-selection")
+        }
 
         var body: some View {
             if ProcessInfo.processInfo.arguments.contains("-fixture-split") {
@@ -121,7 +132,9 @@
 
         private var timelineContent: some View {
             VStack(spacing: 0) {
-                if !ProcessInfo.processInfo.arguments.contains("-fixture-split") {
+                if !ProcessInfo.processInfo.arguments.contains("-fixture-split")
+                    && !showsSelectionFixture
+                {
                     diagnosticControls
                 }
                 if let model = fixture.timeline {
@@ -156,7 +169,25 @@
                                     actions: interactiveActions
                                 )
                                 .id(ObjectIdentifier(model))
-                                .modifier(fixtureComposer(model: model))
+                                .modifier(
+                                    fixtureComposer(model: model, selection: interactiveActions)
+                                )
+                                .onChange(of: model.rows, initial: true) { _, rows in
+                                    guard showsSelectionFixture, !preparedSelection else { return }
+                                    let messages = rows.compactMap { row -> MessageResponse? in
+                                        guard case .message(let row) = row,
+                                            let message = row.entry.remoteMessage,
+                                            model.canSelectMessage(message)
+                                        else { return nil }
+                                        return message
+                                    }
+                                    guard messages.count >= 5 else { return }
+                                    preparedSelection = true
+                                    for message in messages.dropFirst().prefix(4) {
+                                        interactiveActions.toggleMessageSelection?(message)
+                                    }
+                                    Task { await model.jumpToMessage(messages[4].id) }
+                                }
                             }
                         }
                     #endif
@@ -171,7 +202,31 @@
             .preferredColorScheme(dark ? .dark : .light)
             .navigationTitle(Text(verbatim: "Native bubble timeline"))
             .frame(minWidth: 300, minHeight: 400)
-            .task { fixture.prepare() }
+            .task {
+                fixture.prepare()
+                #if os(iOS)
+                    if ProcessInfo.processInfo.arguments.contains("-fixture-screenshot") {
+                        generateScreenshot()
+                    }
+                #endif
+            }
+            #if os(iOS)
+                .modifier(ConversationScreenshotPresentation(request: $screenshotRequest))
+                .environment(\.mediaContext, screenshotMediaContext)
+                .onPreferenceChange(MessageSelectionActionKey.self) { selectionHeaderAction = $0 }
+                .modifier(
+                    ChatHeaderOverlay(isVisible: showsSelectionFixture) {
+                        ChatFloatingHeader(
+                            title: "Native bubble timeline",
+                            onEndSelection: selectionHeaderAction?.perform
+                        ) {
+                            AvatarView(
+                                url: nil, displayName: "Native bubble timeline", diameter: 38)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                    })
+            #endif
             .sheet(
                 isPresented: Binding(
                     get: { reactionDetailsMessage != nil },
@@ -209,27 +264,58 @@
             }
         }
 
-        private func fixtureComposer(model: ConversationTimelineModel) -> some ViewModifier {
+        private func fixtureComposer(
+            model: ConversationTimelineModel, selection: TimelineBubbleActions? = nil
+        ) -> some ViewModifier {
             ChatComposerOverlay {
-                MessageComposerView(
-                    text: $draft,
-                    attachmentState: composerAttachments,
-                    maxHeight: 160,
-                    isEnabled: true,
-                    canSend: true,
-                    onSubmit: { text in
-                        event = "Submitted: \(text)" + (replyToMessage.map { " → \($0.id)" } ?? "")
-                        draft = ""
-                        replyToMessage = nil
-                        return true
-                    },
-                    replyToMessage: replyToMessage,
-                    replyFocusRequest: replyFocusRequest,
-                    onCancelReply: { replyToMessage = nil },
-                    onOpenReply: { id in Task { await model.jumpToMessage(id) } },
-                    onSearchMembers: { query in fixture.members(matching: query) }
-                )
+                #if os(iOS)
+                    if let selection, selection.isSelectingMessages {
+                        MessageSelectionToolbarIOS(
+                            count: selection.selectedMessageIDs.count,
+                            canDelete: !selection.selectedMessageIDs.isEmpty,
+                            canForward: !selection.selectedMessageIDs.isEmpty
+                                && !selection.isSelectionBusy,
+                            isDeleting: false,
+                            onDelete: { event = "Delete: \(selection.selectedMessageIDs.count)" },
+                            onLongScreenshot: {
+                                generateScreenshot(messages: selection.selectionMessages)
+                            },
+                            onForward: { event = "Forward: \(selection.selectedMessageIDs.count)" }
+                        )
+                        .preference(
+                            key: MessageSelectionActionKey.self,
+                            value: MessageSelectionAction(
+                                conversation: .init(chatID: model.chatID, threadID: model.threadID),
+                                count: selection.selectedMessageIDs.count,
+                                perform: { selection.endMessageSelection?() }))
+                    } else {
+                        fixtureComposerInput(model: model)
+                    }
+                #else
+                    fixtureComposerInput(model: model)
+                #endif
             }
+        }
+
+        private func fixtureComposerInput(model: ConversationTimelineModel) -> some View {
+            MessageComposerView(
+                text: $draft,
+                attachmentState: composerAttachments,
+                maxHeight: 160,
+                isEnabled: true,
+                canSend: true,
+                onSubmit: { text in
+                    event = "Submitted: \(text)" + (replyToMessage.map { " → \($0.id)" } ?? "")
+                    draft = ""
+                    replyToMessage = nil
+                    return true
+                },
+                replyToMessage: replyToMessage,
+                replyFocusRequest: replyFocusRequest,
+                onCancelReply: { replyToMessage = nil },
+                onOpenReply: { id in Task { await model.jumpToMessage(id) } },
+                onSearchMembers: { query in fixture.members(matching: query) }
+            )
         }
 
         private var diagnosticControls: some View {
@@ -274,6 +360,10 @@
                 } label: {
                     Text(verbatim: "Fail next reaction")
                 }
+                #if os(iOS)
+                    Button("Long Screenshot") { generateScreenshot() }
+                        .disabled(fixture.timeline == nil)
+                #endif
                 #if os(macOS)
                     Button {
                         if let current = scrollExperiment {
@@ -294,6 +384,27 @@
             }
             .padding(8)
         }
+
+        #if os(iOS)
+            private func generateScreenshot(messages: [MessageResponse]? = nil) {
+                guard let model = fixture.timeline else { return }
+                let selected = messages ?? fixture.screenshotMessages()
+                var request = ConversationScreenshotRequest(
+                    messages: selected,
+                    chat: ChatListItem(
+                        id: model.chatID, name: "Native bubble timeline",
+                        unreadCount: 0, archived: false, kind: .group),
+                    threadID: threadScope ? "1" : nil, threadRoot: nil,
+                    title: "Native bubble timeline", currentUserID: 1, isDark: dark,
+                    showAllAvatars: false, showsMessageDetails: true,
+                    language: AppLanguage.selected.rawValue,
+                    locale: AppLanguage.selected.locale,
+                    timeZone: TimeZone(secondsFromGMT: 0)!)
+                request.gapsBeforeMessages = ConversationScreenshotGap.between(
+                    selected: selected, loaded: fixture.screenshotLoadedMessages)
+                screenshotRequest = request
+            }
+        #endif
 
         #if os(macOS)
             // Exercise the production scrollWheel path without accessibility permissions
@@ -351,6 +462,10 @@
         private var actions: TimelineBubbleActions {
             guard handlersEnabled else { return .init() }
             var result = TimelineBubbleActions()
+            #if os(iOS)
+                result.isSelectionBusy = screenshotRequest != nil
+                result.retainsSelectionOnDisappear = screenshotRequest != nil
+            #endif
             result.pendingReactionMessageIDs = fixture.reactions.pendingMessageIDs
             result.openReactionDetails = { reactionDetailsMessage = $0 }
             result.toggleReaction = { row, emoji in
@@ -399,6 +514,33 @@
             reactionObservation = reactions.objectWillChange.sink { [weak self] in
                 self?.objectWillChange.send()
             }
+        }
+
+        var screenshotLoadedMessages: [MessageResponse] {
+            messages.filter { !$0.isDeleted && $0.messageType != .system }
+        }
+
+        func screenshotMessages() -> [MessageResponse] {
+            var selected = Array(messages.prefix(7))
+            if let animation = messages.first(where: {
+                $0.attachments.contains { $0.kind == "image/gif" }
+            }) {
+                selected.append(animation)
+            }
+            if let sticker = messages.first(where: { $0.messageType == .sticker }) {
+                selected.append(sticker)
+            }
+            if let reactions = messages.first(where: { !$0.reactions.isEmpty }) {
+                selected.append(reactions)
+            }
+            if ProcessInfo.processInfo.environment["CHAHUA_FIXTURE_VIDEO"] != nil,
+                let video = messages.first(where: {
+                    $0.attachments.contains { $0.kind.hasPrefix("video/") }
+                })
+            {
+                selected.append(video)
+            }
+            return selected
         }
 
         func prepare() {
@@ -530,8 +672,15 @@
                     sticker["sticker"] = [
                         "id": "fixture-sticker", "emoji": "🎉", "createdAt": "2026-09-01T12:00:00Z",
                         "media": [
-                            "id": "sticker-media", "url": gif.absoluteString,
-                            "contentType": "image/gif", "size": 1, "width": 240, "height": 180,
+                            "id": "sticker-media",
+                            "url": ProcessInfo.processInfo.environment[
+                                "CHAHUA_FIXTURE_STICKER_VIDEO"]
+                                ?? gif.absoluteString,
+                            "contentType":
+                                ProcessInfo.processInfo.environment["CHAHUA_FIXTURE_STICKER_VIDEO"]
+                                == nil
+                                ? "image/gif" : "video/webm",
+                            "size": 1, "width": 240, "height": 180,
                         ],
                     ]
                     sticker["reactions"] = reactions
@@ -550,7 +699,9 @@
                     objects.append(unsupported)
                 }
                 let video = attachment(
-                    url: directory.appendingPathComponent("placeholder.mp4"),
+                    url: ProcessInfo.processInfo.environment["CHAHUA_FIXTURE_VIDEO"]
+                        .flatMap(URL.init(string:))
+                        ?? directory.appendingPathComponent("placeholder.mp4"),
                     id: "video-placeholder", width: 320, height: 180, kind: "video/mp4")
                 objects.append(
                     object(

@@ -279,6 +279,18 @@ final class ConversationTimelineModel: ObservableObject {
 
     private var receiptMask: Int { threadID == nil ? 1 : 3 }
 
+    /// Capture authorized receipt state even for selections retained outside the loaded window.
+    func screenshotReadMessageIDs(in messages: [MessageResponse]) -> Set<MessageID> {
+        Set(
+            messages.compactMap { message in
+                guard message.sender.uid == currentUserID else { return nil }
+                let receipt =
+                    threadID != nil && message.replyRootId == nil
+                    ? rootReadReceiptID : readReceiptID
+                return receipt.map { message.id <= $0 } == true ? message.id : nil
+            })
+    }
+
     func readReceiptChanged(_ payload: ReadReceiptChangedPayload) {
         guard payload.chatId == chatID else { return }
         if payload.privacyChanged == true || payload.readerUid == nil {

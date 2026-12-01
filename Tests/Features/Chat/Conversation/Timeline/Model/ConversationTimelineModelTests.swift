@@ -1092,6 +1092,7 @@ final class ConversationTimelineModelTests: XCTestCase {
                 if case .message(let row) = $0 { return row.isRead }
                 return false
             })
+        XCTAssertTrue(model.screenshotReadMessageIDs(in: remoteMessages(model)).isEmpty)
         model.close()
     }
 
@@ -1134,6 +1135,7 @@ final class ConversationTimelineModelTests: XCTestCase {
             return message.entry.serverID
         }
         XCTAssertEqual(readIDs, [MessageID(11), MessageID(12)])
+        XCTAssertEqual(model.screenshotReadMessageIDs(in: messages), Set(readIDs))
 
         hidden = true
         let ordinaryFailure = expectation(description: "Both refresh requests fail")
@@ -1146,10 +1148,12 @@ final class ConversationTimelineModelTests: XCTestCase {
                 if case .message(let row) = $0 { return row.isRead }
                 return false
             })
+        XCTAssertEqual(model.screenshotReadMessageIDs(in: messages), Set(readIDs))
         let privacyFailure = expectation(description: "Both privacy refresh requests fail")
         privacyFailure.expectedFulfillmentCount = 2
         failedRequests = privacyFailure
         model.refreshReadReceipt(clear: true)
+        XCTAssertTrue(model.screenshotReadMessageIDs(in: messages).isEmpty)
         XCTAssertFalse(
             model.rows.contains {
                 if case .message(let row) = $0 { return row.isRead }
@@ -1161,6 +1165,7 @@ final class ConversationTimelineModelTests: XCTestCase {
                 if case .message(let row) = $0 { return row.isRead }
                 return false
             })
+        XCTAssertTrue(model.screenshotReadMessageIDs(in: messages).isEmpty)
         model.close()
     }
 

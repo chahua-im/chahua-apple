@@ -35,6 +35,7 @@ struct AuthenticatedShell: View {
     @State private var isUpdatingHeaderMute = false
     @State private var forwardThreadAction: ForwardThreadAction?
     @State private var threadInfoAction: ThreadInfoAction?
+    @State private var messageSelectionAction: MessageSelectionAction?
     @State private var feature: FeatureDestination?
     @State private var profilePath: [Int32] = []
     @State private var nestedProfileUID: Int32?
@@ -264,6 +265,7 @@ struct AuthenticatedShell: View {
         .voicePlaybackCovered(isShellVoiceCovered)
         .onPreferenceChange(ForwardThreadActionKey.self) { forwardThreadAction = $0 }
         .onPreferenceChange(ThreadInfoActionKey.self) { threadInfoAction = $0 }
+        .onPreferenceChange(MessageSelectionActionKey.self) { messageSelectionAction = $0 }
         .environment(\.openUserProfile, navigationActions.openProfile)
         .environment(\.openGroupInvite, navigationActions.openInvite)
         .environment(\.messageEditExitCoordinator, messageEditExitCoordinator)
@@ -577,6 +579,17 @@ struct AuthenticatedShell: View {
             })
     }
 
+    private func selectionEndAction(for conversation: ConversationKey?) -> (() -> Void)? {
+        #if os(iOS)
+            guard let conversation, messageSelectionAction?.conversation == conversation else {
+                return nil
+            }
+            return messageSelectionAction?.perform
+        #else
+            return nil
+        #endif
+    }
+
     private func splitConversationSurface(thread: ConversationKey?, isSplit: Bool) -> some View {
         Group {
             if let thread {
@@ -595,6 +608,8 @@ struct AuthenticatedShell: View {
                     onBack: thread != nil
                         ? popThread : isSplit ? nil : { selectConversation(nil) },
                     onClose: nil,
+                    onEndSelection: selectionEndAction(
+                        for: thread ?? messageNavigation?.conversation ?? selectedConversationID),
                     onOpenInfo: isSplit && selectedInfoChat != nil
                         ? {
                             setInspectorPresented(!showsInspector)
@@ -674,6 +689,7 @@ struct AuthenticatedShell: View {
                                             : selectedTitle,
                                         subtitle: key.threadID == nil ? headerSubtitle : nil,
                                         onBack: { popPhoneConversation(key) },
+                                        onEndSelection: selectionEndAction(for: key),
                                         onOpenInfo: infoAction,
                                         onSearch: searchAction,
                                         onForward: forwardThreadAction?.conversation == key

@@ -11,6 +11,88 @@ import XCTest
 
 @MainActor
 final class MediaHostingTests: XCTestCase {
+    #if os(iOS)
+        func testDetachedScreenshotWaitsForFileImageAndBackdropPixels() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+                UUID().uuidString)
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let url = directory.appendingPathComponent("image.png")
+            try makeMediaPNG(
+                red: 200, green: 50, blue: 30, width: 120, height: 60
+            ).write(to: url)
+            let cache = try ImageCache(name: UUID().uuidString, cacheDirectoryURL: directory)
+            let context = AppMediaContext(
+                cache: cache, downloader: ImageDownloader(name: UUID().uuidString))
+            let image = TimelineImageView(frame: CGRect(x: 0, y: 0, width: 80, height: 100))
+            defer { image.clear() }
+            image.configure(
+                url: url, contentMode: .fit, animates: false, showsBlurredBackdrop: true,
+                thumbnailPixelSize: CGSize(width: 160, height: 200), mediaContext: context)
+
+            try await image.prepareForScreenshot()
+
+            XCTAssertNil(image.window)
+            let center = try screenshotPixel(image, at: CGPoint(x: 40, y: 50))
+            let margin = try screenshotPixel(image, at: CGPoint(x: 40, y: 5))
+            XCTAssertGreaterThan(center[0], 180)
+            XCTAssertLessThan(center[1], 80)
+            XCTAssertGreaterThan(margin[0], 90)
+            XCTAssertLessThan(margin[0], center[0])
+            XCTAssertGreaterThan(margin[3], 240)
+        }
+
+        func testDetachedAnimatedScreenshotUsesFirstFrameWithoutPlayback() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+                UUID().uuidString)
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let url = directory.appendingPathComponent("sticker.gif")
+            try makeMediaGIF().write(to: url)
+            let cache = try ImageCache(name: UUID().uuidString, cacheDirectoryURL: directory)
+            let context = AppMediaContext(
+                cache: cache, downloader: ImageDownloader(name: UUID().uuidString))
+            let image = StickerMediaSurfaceView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+            defer { image.clear() }
+            image.configure(
+                media: .init(
+                    id: "animated", url: url.absoluteString, contentType: "image/gif",
+                    size: 0, width: 16, height: 16),
+                emoji: "", displayScale: 2, mediaContext: context, insetsArtwork: false)
+
+            try await image.prepareForScreenshot()
+
+            XCTAssertNil(image.window)
+            let pixel = try screenshotPixel(image, at: CGPoint(x: 20, y: 20))
+            XCTAssertGreaterThan(pixel[0], 240)
+            XCTAssertLessThan(pixel[1], 15)
+            XCTAssertLessThan(pixel[2], 15)
+        }
+
+        private func screenshotPixel(_ view: UIView, at point: CGPoint) throws -> [UInt8] {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            let snapshot = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image {
+                view.layer.render(in: $0.cgContext)
+            }
+            let pixels = try XCTUnwrap(
+                snapshot.cgImage?.cropping(
+                    to: CGRect(x: point.x * 2, y: point.y * 2, width: 1, height: 1)))
+            var rgba = [UInt8](repeating: 0, count: 4)
+            try rgba.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(
+                    CGContext(
+                        data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                        bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(pixels, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            }
+            return rgba
+        }
+    #endif
+
     func testNetworkLimitsApplyToVideoButNotImages() {
         for snapshot in [
             ConnectivitySnapshot(status: .satisfied, isExpensive: true),

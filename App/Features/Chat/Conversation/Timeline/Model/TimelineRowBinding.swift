@@ -7,6 +7,8 @@ struct TimelineRowContext: Equatable {
     var currentUserID: Int32?
     var isThreadTimeline = false
     var isInteractionPreview = false
+    /// Detached static export; distinct from the selectable interaction preview.
+    var isScreenshot = false
 }
 
 /// Captured from the native row before presentation. Its prepared layout and
@@ -67,6 +69,7 @@ struct TimelineBubbleActions {
     var forwardMessage: ((MessageResponse) -> Void)?
     var openForwardedMessages: ((MessageResponse) -> Void)?
     var isSelectionBusy = false
+    var retainsSelectionOnDisappear = false
     var selectionMessages: [MessageResponse] = []
     var removeSelectedMessage: ((MessageID) -> Void)?
     var openAttachment: ((AttachmentResponse, MessageID?) -> Void)?

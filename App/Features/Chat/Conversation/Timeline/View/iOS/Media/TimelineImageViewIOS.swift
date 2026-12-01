@@ -40,6 +40,15 @@
         private var userInitiated = false
         private var requestedVisible = false
         private var active = false
+        // Export preparation is independent of viewport visibility. Once prepared,
+        // this detached surface stays frozen until its owner clears/reconfigures it.
+        private var screenshotMode = false {
+            didSet {
+                if !screenshotMode { screenshotReadiness?.fail(CancellationError()) }
+            }
+        }
+        private var screenshotPreparing = false
+        private var screenshotReadiness: ScreenshotMediaReadiness?
         private var generation: UInt64 = 0
         private var imageTask: DownloadTask?
         private var posterProvider: VideoPoster?
@@ -123,6 +132,8 @@
             thumbnailPixelSize: CGSize, mediaContext: AppMediaContext?, isVideoPoster: Bool = false,
             isPreview: Bool = false
         ) {
+            screenshotMode = false
+            screenshotPreparing = false
             let pixels =
                 isVideoPoster
                 ? VideoPoster.pixelSize
@@ -168,7 +179,7 @@
                         requestCacheKey = url.absoluteString
                     }
                 }
-                failed = failed || url == nil || mediaContext == nil
+                failed = failed || url == nil || (mediaContext == nil && url?.isFileURL != true)
                 restoreFromMemory()
             } else {
                 self.mediaContext = mediaContext
@@ -183,6 +194,8 @@
         func configureLocal(
             image: CGImage?, contentMode: ScalingMode, showsBlurredBackdrop: Bool, isLoading: Bool
         ) {
+            screenshotMode = false
+            screenshotPreparing = false
             clearPayload()
             isLocal = true
             scalingMode = contentMode
@@ -235,9 +248,99 @@
             return retryButton.hitTest(convert(point, to: retryButton), with: event)
         }
 
+        /// Resolves final, sized static pixels without attaching the view to a window.
+        /// The export owner must clear this view when finished (including cancellation).
+        func prepareForScreenshot() async throws {
+            let readiness = ScreenshotMediaReadiness(timeoutError: screenshotError)
+            defer { readiness.close() }
+            try await prepareForScreenshot(readiness: readiness)
+        }
+
+        func prepareForScreenshot(readiness: ScreenshotMediaReadiness) async throws {
+            try Task.checkCancellation()
+            guard !bounds.isEmpty else { throw screenshotError }
+            screenshotMode = true
+            screenshotPreparing = true
+            var completed = false
+            defer {
+                if screenshotMode {
+                    screenshotPreparing = false
+                    if !completed {
+                        cancelRequests(preservingImages: true)
+                        cancelBackdrop()
+                    }
+                    animatedForeground?.stopAnimating()
+                    animatedForeground?.isHidden = true
+                    foreground.isHidden = false
+                    updateChrome()
+                }
+            }
+            if !isLocal {
+                // A missing avatar URL deliberately retains the caller's initials.
+                guard let key = requestKey, key.url != nil else {
+                    completed = true
+                    return
+                }
+                guard mediaContext != nil || key.url?.isFileURL == true else {
+                    throw screenshotError
+                }
+                cancelRequests(preservingImages: true)
+                requestKey = RequestKey(
+                    url: key.url, pixels: key.pixels, context: key.context, animates: false,
+                    isVideoPoster: key.isVideoPoster, isPreview: key.isPreview)
+                requestFinished = false
+                failed = false
+            }
+            screenshotReadiness = readiness
+            defer {
+                if screenshotReadiness === readiness { screenshotReadiness = nil }
+            }
+            let current = generation
+            try readiness.check()
+            while true {
+                try readiness.check()
+                guard generation == current, screenshotMode else { throw CancellationError() }
+                if !isLocal { startMissingRequests() }
+                if failed { throw screenshotError }
+                if imagePreparation == nil, !loading,
+                    isLocal || requestFinished, decodedCGImage != nil
+                {
+                    animatedForeground?.stopAnimating()
+                    animatedForeground?.isHidden = true
+                    foreground.isHidden = false
+                    layoutIfNeeded()
+                    prepareBackdropIfNeeded()
+                    if !showsBackdrop
+                        || (backdropWorker == nil && backdrop.contents != nil
+                            && backdropSize == bounds.size
+                            && backdropScale == max(1, traitCollection.displayScale))
+                    {
+                        completed = true
+                        return
+                    }
+                    // A completed blur that produced no pixels is a failure,
+                    // never a license to export a transient unblurred surface.
+                    if backdropWorker == nil { throw screenshotError }
+                }
+                try await readiness.wait()
+            }
+        }
+
+        private var screenshotError: NSError {
+            NSError(
+                domain: "app.chahua.screenshot-media", code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey: AppLanguage.localized(
+                        allowsNetwork
+                            ? "Image download or decoding failed." : "Media not downloaded")
+                ])
+        }
+
         func clear() {
             requestedVisible = false
             active = false
+            screenshotMode = false
+            screenshotPreparing = false
             clearPayload()
             setBackdropEnabled(false)
             updateChrome()
@@ -274,6 +377,16 @@
         }
 
         private func refreshVisibility() {
+            if screenshotMode {
+                animatedForeground?.stopAnimating()
+                if screenshotPreparing {
+                    startMissingRequests()
+                    prepareBackdropIfNeeded()
+                }
+                updateChrome()
+                screenshotReadiness?.signal()
+                return
+            }
             let visible = requestedVisible && timelineMediaIsVisible
             if active != visible {
                 active = visible
@@ -348,14 +461,18 @@
         }
 
         private func imageOptions(
-            for key: RequestKey, context: AppMediaContext
+            for key: RequestKey, context: AppMediaContext?
         ) -> KingfisherOptionsInfo {
             var options: KingfisherOptionsInfo = [
-                .scaleFactor(1), .targetCache(context.cache),
-                .downloader(context.downloader), .cacheOriginalImage,
+                .scaleFactor(1), .cacheOriginalImage,
                 .callbackQueue(.mainCurrentOrAsync),
             ]
-            if !allowsNetwork { options.append(.onlyFromCache) }
+            if let context {
+                options += [.targetCache(context.cache), .downloader(context.downloader)]
+            } else {
+                options += [.forceRefresh, .cacheMemoryOnly]
+            }
+            if !allowsNetwork, key.url?.isFileURL != true { options.append(.onlyFromCache) }
             if key.animates {
                 let processor = TimelineAnimatedImageProcessor()
                 options += [.processor(processor), .cacheSerializer(processor)]
@@ -401,7 +518,9 @@
                 requestFinished = true
                 return
             }
-            guard !key.isVideoPoster, decodedCGImage == nil, !attemptedMemoryFallback else {
+            guard !screenshotMode, !key.isVideoPoster, decodedCGImage == nil,
+                !attemptedMemoryFallback
+            else {
                 return
             }
             // Legacy/other-size/original cache entries are not necessarily decoded.
@@ -416,13 +535,15 @@
                 ?? cache.retrieveImageInMemoryCache(forKey: url.absoluteString)
             {
                 attemptedMemoryFallback = true
-                prepareImage(image, for: key, completesRequest: !key.animates)
+                prepareImage(
+                    image, for: key, completesRequest: !key.animates && !screenshotMode)
             }
         }
 
         private func startMissingRequests() {
-            guard active, !isLocal, !loading, !failed, !requestFinished,
-                let key = requestKey, let url = key.url, let mediaContext
+            guard active || screenshotPreparing, !isLocal, !loading, !failed, !requestFinished,
+                let key = requestKey, let url = key.url,
+                mediaContext != nil || url.isFileURL
             else { return }
             restoreFromMemory()
             guard !requestFinished, imagePreparation == nil else { return }
@@ -431,6 +552,8 @@
                 let provider = posterProvider ?? VideoPoster(url: url)
                 posterProvider = provider
                 source = .provider(provider)
+            } else if url.isFileURL {
+                source = .provider(LocalFileImageDataProvider(fileURL: url))
             } else {
                 source = .network(url)
             }
@@ -532,13 +655,14 @@
                     if key != nil { self.loading = false }
                     if let frame {
                         if let key {
-                            guard let cache = self.mediaContext?.cache else { return }
-                            cache.store(
-                                frame, forKey: self.displayFrameKey(for: key, sized: true),
-                                toDisk: false)
-                            cache.store(
-                                frame, forKey: self.displayFrameKey(for: key, sized: false),
-                                toDisk: false)
+                            if let cache = self.mediaContext?.cache {
+                                cache.store(
+                                    frame, forKey: self.displayFrameKey(for: key, sized: true),
+                                    toDisk: false)
+                                cache.store(
+                                    frame, forKey: self.displayFrameKey(for: key, sized: false),
+                                    toDisk: false)
+                            }
                             if completesRequest {
                                 self.requestFinished = true
                                 self.failed = !self.installImage(
@@ -549,7 +673,7 @@
                         } else {
                             self.installStatic(frame)
                         }
-                    } else if completesRequest {
+                    } else if completesRequest || self.isLocal {
                         self.requestFinished = true
                         self.failed = true
                         if self.decodedCGImage == nil && self.allowsNetwork {
@@ -684,6 +808,7 @@
 
         private func cancelRequests(preservingImages: Bool) {
             generation &+= 1
+            screenshotReadiness?.fail(CancellationError())
             preparationGeneration &+= 1
             imagePreparation?.cancel()
             imagePreparation = nil
@@ -732,7 +857,8 @@
         }
 
         private func prepareBackdropIfNeeded() {
-            guard active, showsBackdrop, let image = decodedCGImage, bounds.width > 0,
+            guard active || screenshotPreparing, showsBackdrop, let image = decodedCGImage,
+                bounds.width > 0,
                 bounds.height > 0
             else { return }
             let size = bounds.size
@@ -748,12 +874,14 @@
             backdropWorker = worker
             backdropCompletion = Task { [weak self] in
                 let blurred = await worker.value
-                guard !Task.isCancelled, let self, self.backdropGeneration == current, self.active
+                guard !Task.isCancelled, let self, self.backdropGeneration == current,
+                    self.active || self.screenshotMode
                 else { return }
                 self.backdropWorker = nil
                 self.backdropCompletion = nil
                 self.backdrop.contentsScale = scale
                 self.backdrop.contents = blurred
+                self.screenshotReadiness?.signal()
             }
         }
 
@@ -802,6 +930,76 @@
                 ancestor = view.superview
             }
             return convert(bounds, to: window).intersects(window.bounds)
+        }
+    }
+#endif
+
+#if os(iOS)
+    /// One cancellable deadline and event-driven suspension for detached media.
+    @MainActor
+    final class ScreenshotMediaReadiness {
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var pendingSignal = false
+        private var failure: Error?
+        private var deadline: Task<Void, Never>?
+
+        init(timeoutError: Error) {
+            deadline = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                    self?.fail(timeoutError)
+                } catch {}
+            }
+        }
+
+        func check() throws {
+            try Task.checkCancellation()
+            if let failure { throw failure }
+        }
+
+        func wait() async throws {
+            try check()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation {
+                    (continuation: CheckedContinuation<Void, Error>) in
+                    if let failure {
+                        continuation.resume(throwing: failure)
+                    } else if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else if pendingSignal {
+                        pendingSignal = false
+                        continuation.resume()
+                    } else {
+                        self.continuation = continuation
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.fail(CancellationError()) }
+            }
+        }
+
+        func signal() {
+            guard failure == nil else { return }
+            if let continuation {
+                self.continuation = nil
+                continuation.resume()
+            } else {
+                pendingSignal = true
+            }
+        }
+
+        func fail(_ error: Error) {
+            guard failure == nil else { return }
+            failure = error
+            let continuation = self.continuation
+            self.continuation = nil
+            continuation?.resume(throwing: error)
+        }
+
+        func close() {
+            deadline?.cancel()
+            deadline = nil
+            fail(CancellationError())
         }
     }
 #endif

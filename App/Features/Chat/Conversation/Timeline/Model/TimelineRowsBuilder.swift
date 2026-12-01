@@ -57,6 +57,7 @@ struct TimelineRowsBuilder {
 
     var calendar: Calendar
     var capturedReplyRedactedIDs: Set<MessageID> = []
+    var groupBreakBeforeMessageIDs: Set<MessageID> = []
     func build(_ messages: [MessageResponse], unreadBeforeMessageID: MessageID? = nil)
         -> [TimelineRow]
     {
@@ -96,9 +97,11 @@ struct TimelineRowsBuilder {
             // A visible separator starts a new run even when the sender is unchanged.
             let groupedWithPrevious =
                 index > entries.startIndex && index != unreadIndex
+                && entry.serverID.map(groupBreakBeforeMessageIDs.contains) != true
                 && grouped(entries[index - 1], entry)
             let groupedWithNext =
                 index < entries.index(before: entries.endIndex) && index + 1 != unreadIndex
+                && entries[index + 1].serverID.map(groupBreakBeforeMessageIDs.contains) != true
                 && grouped(entry, entries[index + 1])
             let groupPosition = groupPosition(
                 groupedWithPrevious: groupedWithPrevious,

@@ -1,6 +1,114 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Long Screenshot" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "长截图" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "長截圖" } }
+      }
+    },
+    "Cancel selection" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "取消选择" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "取消選取" } }
+      }
+    },
+    "%lld selected" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已选择 %lld 条" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已選取 %lld 則" } }
+      }
+    },
+    "%@ × %@ px" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ × %@ 像素" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ × %@ 像素" } }
+      }
+    },
+    "Screenshot navigator" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "截图缩略图" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "截圖縮圖" } }
+      }
+    },
+    "Drag to navigate the screenshot." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "拖动以浏览截图。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "拖移以瀏覽截圖。" } }
+      }
+    },
+    "1 message" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "1 条消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "1 則訊息" } }
+      }
+    },
+    "1 message not included" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未包含 1 条消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "未包含 1 則訊息" } }
+      }
+    },
+    "%lld messages not included" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未包含 %lld 条消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "未包含 %lld 則訊息" } }
+      }
+    },
+    "Messages not included" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未包含的消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "未包含的訊息" } }
+      }
+    },
+    "Generating screenshot…" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在生成截图…" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "正在產生截圖…" } }
+      }
+    },
+    "Couldn’t generate screenshot" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法生成截图" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法產生截圖" } }
+      }
+    },
+    "Save to Photos" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "保存到相册" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "儲存到「照片」" } }
+      }
+    },
+    "Couldn’t export image" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法导出图片" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法輸出圖片" } }
+      }
+    },
+    "Select at least one message to export." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请至少选择一条消息进行导出。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請至少選取一則訊息以輸出。" } }
+      }
+    },
+    "This screenshot is too tall. Select fewer messages." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "截图过长。请选择更少的消息。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "截圖過長。請減少選取的訊息。" } }
+      }
+    },
+    "Unable to create the screenshot." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法创建截图。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法建立截圖。" } }
+      }
+    },
+    "Unable to save the screenshot." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法保存截图。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法儲存截圖。" } }
+      }
+    },
     "Attachment unavailable" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "附件不可用" } },

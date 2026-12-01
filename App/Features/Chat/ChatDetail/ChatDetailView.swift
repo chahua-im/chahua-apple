@@ -36,6 +36,11 @@ struct ChatDetailView: View {
         // Only iOS uses dismiss for guarded Back. Observing it on macOS also
         // invalidates the retained chat while a forwarded destination is open.
         @Environment(\.dismiss) private var dismiss
+        @Environment(\.colorScheme) private var screenshotColorScheme
+        @Environment(\.locale) private var screenshotLocale
+        @Environment(\.timeZone) private var screenshotTimeZone
+        @Environment(\.conversationDisplayValues) private var screenshotDisplayValues
+        @State private var screenshotRequest: ConversationScreenshotRequest?
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -240,7 +245,7 @@ struct ChatDetailView: View {
     }
 
     private var initialTimelineSurface: some View {
-        forwardingSurface
+        screenshotSurface
             .navigationTitle(navigationTitle ?? chat.chatDisplayName)
             .onAppear {
                 guard observation.isCurrentSession else { return }
@@ -443,6 +448,15 @@ struct ChatDetailView: View {
             .onReceive(store.conversationMessages.changes, perform: receiveThreadMetadata)
             .onReceive(store.conversationMessages.changes, perform: receiveMediaChange)
             .onDisappear {
+                #if os(iOS)
+                    if screenshotRequest != nil {
+                        // A full-screen screenshot covers, but does not leave, this
+                        // conversation. Retain selection, draft, and its live model.
+                        isTimelineVisible = false
+                        model.setReadTrackingActive(false)
+                        return
+                    }
+                #endif
                 cancelEditEntry()
                 if pendingEditSession != nil || editExitCoordinator == nil { cancelEditing() }
                 selectionDeleteTask?.cancel()
@@ -451,6 +465,9 @@ struct ChatDetailView: View {
                 systemTargetTask = nil
                 selectionDeleteTask = nil
                 forwardRequest = nil
+                #if os(iOS)
+                    screenshotRequest = nil
+                #endif
                 isTimelineVisible = false
                 timelineLifetime.acknowledgingActivity = scenePhase == .active
                 model.setReadTrackingActive(false)
@@ -589,53 +606,140 @@ struct ChatDetailView: View {
             }
     }
 
+    @ViewBuilder
+    private var screenshotSurface: some View {
+        #if os(iOS)
+            forwardingSurface
+                .modifier(ConversationScreenshotPresentation(request: $screenshotRequest))
+                .onReceive(store.conversationMessages.changes, perform: receiveScreenshotChange)
+        #else
+            forwardingSurface
+        #endif
+    }
+
+    #if os(iOS)
+        private func generateScreenshot(actions: TimelineBubbleActions) {
+            let messages = actions.selectionMessages
+            guard isCurrentSession, !actions.isSelectionBusy, !messages.isEmpty,
+                store.historyCache?.accessRevoked(chat.id) != true,
+                messages.allSatisfy(model.canSelectMessage)
+            else { return }
+            let title =
+                navigationTitle
+                ?? (threadID == nil
+                    ? latestChat.chatDisplayName
+                    : latestThread.map { ConversationListItem.thread($0).title }
+                        ?? AppLanguage.localized("Thread"))
+            var request = ConversationScreenshotRequest(
+                messages: messages, chat: latestChat, threadID: threadID,
+                threadRoot: latestThread?.threadRootMessage ?? forwardingThreadRoot?.replyPreview,
+                title: title, currentUserID: model.currentUserID,
+                isDark: screenshotColorScheme == .dark,
+                showAllAvatars: screenshotDisplayValues.showAllAvatars,
+                showsMessageDetails: model.isGroupChat || screenshotDisplayValues.showDmDetails,
+                language: AppLanguage.selected.rawValue, locale: screenshotLocale,
+                timeZone: screenshotTimeZone,
+                readMessageIDs: model.screenshotReadMessageIDs(in: messages))
+            let loaded = model.rows.compactMap { row -> MessageResponse? in
+                guard case .message(let row) = row,
+                    let message = row.entry.remoteMessage, model.canSelectMessage(message)
+                else { return nil }
+                // A separately retained thread root does not prove that the
+                // earliest loaded reply immediately follows it.
+                if threadID != nil, !model.state.olderBoundaryIsKnownStart,
+                    message.replyRootId == nil
+                {
+                    return nil
+                }
+                return message
+            }
+            request.gapsBeforeMessages = ConversationScreenshotGap.between(
+                selected: messages, loaded: loaded)
+            screenshotRequest = request
+        }
+
+        private func receiveScreenshotChange(_ change: ConversationChange) {
+            guard let request = screenshotRequest else { return }
+            switch change {
+            case .realtime(let event):
+                switch event {
+                case .message(let message), .messageUpdated(let message),
+                    .messageDeleted(let message):
+                    guard message.chatId == chat.id,
+                        let original = request.messages.first(where: { $0.id == message.id })
+                    else { return }
+                    // An export is a fixed transcript, but recall or media access loss
+                    // must fence both a pending render and its open preview.
+                    let lostMedia = original.attachments.contains { attachment in
+                        attachment.state == .available
+                            && !message.attachments.contains {
+                                $0.id == attachment.id && $0.state == .available
+                            }
+                    }
+                    if message.isDeleted || lostMedia {
+                        screenshotRequest = nil
+                    } else if case .messageDeleted = event {
+                        screenshotRequest = nil
+                    }
+                case .messagesBulkDeleted(let payload):
+                    if payload.chatId == chat.id,
+                        request.messages.contains(where: { payload.messageIds.contains($0.id) })
+                    {
+                        screenshotRequest = nil
+                    }
+                default: break
+                }
+            case .syncHistoryInvalidated(let chatID, _):
+                if chatID == chat.id { screenshotRequest = nil }
+            case .reset:
+                screenshotRequest = nil
+            default: break
+            }
+        }
+    #endif
+
+    @ViewBuilder
     private func selectionToolbar(actions: TimelineBubbleActions) -> some View {
-        let canForward = !actions.selectedMessageIDs.isEmpty && !isDeletingSelection
+        let canForward = !actions.selectedMessageIDs.isEmpty && !actions.isSelectionBusy
         let canDelete =
             !actions.selectedMessageIDs.isEmpty
-            && canDeleteSelection(actions.selectionMessages) && !isDeletingSelection
-        return HStack(spacing: 16) {
-            Button(role: .destructive) {
-                selectionToDelete = actions
-            } label: {
-                Image(systemName: "trash")
-            }
-            .accessibilityLabel("Delete selected messages")
-            .foregroundStyle(canDelete ? ChahuaTheme.destructive : Color.secondary)
-            .disabled(!canDelete)
-            Spacer(minLength: 0)
-            if isDeletingSelection {
-                ProgressView().controlSize(.small)
-            }
-            Text("\(actions.selectedMessageIDs.count) messages")
-                .font(.headline)
-            Spacer(minLength: 0)
-            Button("Cancel") {
-                selectionDeleteTask?.cancel()
-                actions.endMessageSelection?()
-            }
-            .foregroundStyle(ChahuaTheme.accent)
-            #if os(macOS)
-                .keyboardShortcut(.cancelAction)
-            #endif
-            Button {
-                guard isCurrentSession, store.historyCache?.accessRevoked(chat.id) != true else {
-                    return
-                }
-                forwardRequest = ForwardSelection(
-                    sources: actions.selectionMessages,
-                    onPrepared: { actions.endMessageSelection?() })
-            } label: {
-                Image(systemName: "arrowshape.turn.up.right")
-            }
-            .accessibilityLabel("Forward")
-            .foregroundStyle(canForward ? ChahuaTheme.accent : Color.secondary)
-            .disabled(!canForward)
-        }
-        .buttonStyle(.plain)
-        .padding()
-        .modifier(ChatGlassSurface(shape: Capsule(style: .circular), isInteractive: true))
-        .padding(.horizontal, 12).padding(.bottom, 8)
+            && canDeleteSelection(actions.selectionMessages) && !actions.isSelectionBusy
+        #if os(iOS)
+            MessageSelectionToolbarIOS(
+                count: actions.selectedMessageIDs.count, canDelete: canDelete,
+                canForward: canForward, isDeleting: isDeletingSelection,
+                onDelete: { selectionToDelete = actions },
+                onLongScreenshot: { generateScreenshot(actions: actions) },
+                onForward: { forwardSelectedMessages(actions) }
+            )
+            .preference(
+                key: MessageSelectionActionKey.self,
+                value: MessageSelectionAction(
+                    conversation: conversationKey, count: actions.selectedMessageIDs.count,
+                    perform: { cancelMessageSelection(actions) }))
+        #else
+            MessageSelectionToolbarMac(
+                count: actions.selectedMessageIDs.count, canDelete: canDelete,
+                canForward: canForward, isDeleting: isDeletingSelection,
+                onDelete: { selectionToDelete = actions },
+                onCancel: { cancelMessageSelection(actions) },
+                onForward: { forwardSelectedMessages(actions) })
+        #endif
+    }
+
+    private func cancelMessageSelection(_ actions: TimelineBubbleActions) {
+        selectionDeleteTask?.cancel()
+        actions.endMessageSelection?()
+        #if os(iOS)
+            screenshotRequest = nil
+        #endif
+    }
+
+    private func forwardSelectedMessages(_ actions: TimelineBubbleActions) {
+        guard isCurrentSession, store.historyCache?.accessRevoked(chat.id) != true else { return }
+        forwardRequest = ForwardSelection(
+            sources: actions.selectionMessages,
+            onPrepared: { actions.endMessageSelection?() })
     }
 
     private func canDeleteSelection(_ messages: [MessageResponse]) -> Bool {
@@ -1131,6 +1235,9 @@ struct ChatDetailView: View {
         interactionContext.canWrite = false
         hasLoadedInteractionPermissions = false
         selectionDeleteTask?.cancel()
+        #if os(iOS)
+            screenshotRequest = nil
+        #endif
         if store.canFetchHistory { Task { await loadInteractionPermissions() } }
     }
 
@@ -1190,6 +1297,9 @@ struct ChatDetailView: View {
         hasLoadedInteractionPermissions = false
         selectionDeleteTask?.cancel()
         systemTargetTask?.cancel()
+        #if os(iOS)
+            screenshotRequest = nil
+        #endif
         forwardingThreadRoot = nil
         hasVerifiedThreadRoot = false
         forwardingThreadReplyCount = nil
@@ -1261,6 +1371,10 @@ struct ChatDetailView: View {
             }
         }
         actions.isSelectionBusy = isDeletingSelection
+        #if os(iOS)
+            actions.isSelectionBusy = actions.isSelectionBusy || screenshotRequest != nil
+            actions.retainsSelectionOnDisappear = screenshotRequest != nil
+        #endif
         actions.forwardMessage = { message in
             guard isCurrentSession, !message.isDeleted,
                 store.historyCache?.accessRevoked(chat.id) != true,

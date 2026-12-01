@@ -1,6 +1,6 @@
 window.TEST_PLAN = {
   // Stable IDs retain existing results and backups.
-  version: '2026-11-28',
+  version: '2026-11-30',
   sections: [
     {
       id: 'prepare',
@@ -64,6 +64,7 @@ window.TEST_PLAN = {
         { id: 'actions-published-edit', title: 'Edit messages', platforms: ['iOS', 'macOS'], checks: ['Text and image captions, including images with no caption; save and discard.', 'Save locks input; success restores the ordinary draft and attachments, while failure retains the edit for Retry.', 'New speaking restrictions hide the editor without losing its text; lifting them restores it.', 'iOS: caption-only edits keep image and file attachments in order after reopening the chat and on another client; removing some or all media removes only that selection.', 'macOS: caption-only edits from the menu or last-message shortcut keep image and file attachments in order after reopening the chat and on another client; removing some or all media removes only that selection.'] },
         { id: 'actions-single-recall', title: 'Recall a message', platforms: ['iOS', 'macOS'], checks: ['Confirm/cancel, own/admin permissions and failure.', 'Peer, quotes and previews update.'] },
         { id: 'actions-selection-bulk-recall', title: 'Selection and bulk recall', platforms: ['iOS', 'macOS'], checks: ['Select to here, scroll boundaries, 100-message limit and batch deletion.', 'Cancel and failure preserve selection.'] },
+        { id: 'actions-long-screenshot-ios', title: 'Long Screenshot', platforms: ['iOS'], checks: ['Selection bar shows Delete, selected count, More and Forward; More > Long Screenshot opens the preview, and the header X ends selection.', 'Full-screen preview shows message count, image dimensions, and a scrollable, zoomable image with an interactive thumbnail navigator.', 'Export includes chat/thread identity, date range, count, dates and timestamps; known gaps show omitted counts without including omitted messages.', 'iPhone and iPad keep phone-width output in light/dark mode and both Chinese languages after Language Save.', 'Images, animated stickers and video posters appear as still frames; failed media and oversized selections show an error.', 'Copy, Save to Photos and Share export the complete image; returning from Share or preview preserves selection and draft. Cancel, recall, access loss and account changes stop pending work.'] },
         { id: 'actions-forward-modal', title: 'Forward', platforms: ['iOS', 'macOS'], checks: ['Single/merged messages and whole threads to chats, threads or Saved Messages.', 'Preview, change destination, cancel and Retry; no duplicate sends.'] }
       ]
     },

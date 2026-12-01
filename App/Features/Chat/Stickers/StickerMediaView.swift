@@ -91,6 +91,13 @@ final class StickerMediaSurfaceView: StickerNativeView {
         private let retryButton = UIButton(type: .system)
         private weak var observedScrollView: UIScrollView?
         private var scrollObservation: NSKeyValueObservation?
+        private var screenshotMode = false {
+            didSet {
+                if !screenshotMode { screenshotReadiness?.fail(CancellationError()) }
+            }
+        }
+        private var screenshotVideo: StickerVideoScreenshot?
+        private var screenshotReadiness: ScreenshotMediaReadiness?
     #else
         private let statusLabel = NSTextField(wrappingLabelWithString: "")
         private let progress = NSProgressIndicator(frame: .zero)
@@ -108,6 +115,7 @@ final class StickerMediaSurfaceView: StickerNativeView {
     private var userInitiated = false
     private var policyObservation: AnyCancellable?
     private var videoPosterRequested = false
+    private var videoPosterResolved = false
     private var mediaGeneration: UInt64 = 0
     private var emoji = ""
     private var displayScale: CGFloat = 1
@@ -194,6 +202,11 @@ final class StickerMediaSurfaceView: StickerNativeView {
     ) {
         let changed = self.media != media || self.mediaContext !== mediaContext
         if changed {
+            #if os(iOS)
+                screenshotMode = false
+                screenshotVideo?.cancel()
+                screenshotVideo = nil
+            #endif
             imageView.clear()
             video?.onStatus = nil
             video?.onPoster = nil
@@ -202,6 +215,7 @@ final class StickerMediaSurfaceView: StickerNativeView {
             video = nil
             policyObservation = nil
             videoPosterRequested = false
+            videoPosterResolved = false
             mediaGeneration &+= 1
             imagePixels = .zero
             failure = nil
@@ -228,7 +242,9 @@ final class StickerMediaSurfaceView: StickerNativeView {
                 || (!videoLoading && video?.view.isHidden == false))
         if changed {
             guard let url = URL(string: media.url),
-                ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil
+                (!isVideo && url.isFileURL)
+                    || (["https", "http"].contains(url.scheme?.lowercased() ?? "")
+                        && url.host != nil)
             else {
                 showFailure(AppLanguage.localized("Sticker media URL is invalid."))
                 return
@@ -298,6 +314,11 @@ final class StickerMediaSurfaceView: StickerNativeView {
 
     func clear() {
         requestedVisible = false
+        #if os(iOS)
+            screenshotMode = false
+            screenshotVideo?.cancel()
+            screenshotVideo = nil
+        #endif
         imageView.clear()
         video?.onStatus = nil
         video?.onPoster = nil
@@ -306,6 +327,7 @@ final class StickerMediaSurfaceView: StickerNativeView {
         video = nil
         policyObservation = nil
         videoPosterRequested = false
+        videoPosterResolved = false
         mediaGeneration &+= 1
         media = nil
         mediaContext = nil
@@ -354,6 +376,87 @@ final class StickerMediaSurfaceView: StickerNativeView {
     }
 
     #if os(iOS)
+        /// Prepares a frozen native surface, including uncached WebM first frames.
+        /// The caller owns teardown via clear(), not a synthetic visible window.
+        func prepareForScreenshot(presentation: UIView? = nil) async throws {
+            try Task.checkCancellation()
+            screenshotMode = true
+            let readiness = ScreenshotMediaReadiness(
+                timeoutError: screenshotError(
+                    AppLanguage.localized("Sticker video playback failed.")))
+            screenshotReadiness = readiness
+            defer {
+                if screenshotReadiness === readiness { screenshotReadiness = nil }
+                readiness.close()
+            }
+            layoutIfNeeded()
+            layoutMedia()
+            let current = mediaGeneration
+            guard let media, let url = URL(string: media.url), failure == nil else {
+                throw screenshotError(
+                    failure ?? AppLanguage.localized("Sticker media URL is invalid."))
+            }
+            video?.setVisible(false)
+            video?.stop()
+            video?.view.isHidden = true
+            defer {
+                screenshotVideo?.cancel()
+                screenshotVideo = nil
+            }
+            if isVideo {
+                if !hasVideoPoster {
+                    restoreVideoPoster()
+                    while !videoPosterResolved && !hasVideoPoster {
+                        try readiness.check()
+                        guard mediaGeneration == current, screenshotMode else {
+                            throw CancellationError()
+                        }
+                        guard mediaContext != nil else {
+                            throw screenshotError(AppLanguage.localized("Media not downloaded"))
+                        }
+                        try await readiness.wait()
+                    }
+                }
+                if !hasVideoPoster {
+                    guard allowsVideoNetwork, let mediaContext else {
+                        throw screenshotError(AppLanguage.localized("Media not downloaded"))
+                    }
+                    guard let presentation else {
+                        throw screenshotError(
+                            AppLanguage.localized("Sticker video playback failed."))
+                    }
+                    let capture = StickerVideoScreenshot(
+                        url: url, contentType: media.contentType.lowercased(),
+                        presentation: presentation, dataStore: mediaContext.stickerVideoDataStore,
+                        readiness: readiness)
+                    screenshotVideo = capture
+                    let poster = try await capture.image()
+                    try Task.checkCancellation()
+                    guard mediaGeneration == current, screenshotMode else {
+                        throw CancellationError()
+                    }
+                    guard allowsVideoNetwork else {
+                        throw screenshotError(AppLanguage.localized("Media not downloaded"))
+                    }
+                    mediaContext.cache.store(
+                        poster, forKey: Self.posterKey(url), completionHandler: nil)
+                    installVideoPoster(poster)
+                }
+            }
+            imageView.isHidden = false
+            statusLabel.isHidden = true
+            retryButton.isHidden = true
+            progress.stopAnimating()
+            try await imageView.prepareForScreenshot(readiness: readiness)
+            guard mediaGeneration == current, screenshotMode else { throw CancellationError() }
+        }
+
+        private func screenshotError(_ description: String) -> NSError {
+            NSError(
+                domain: "app.chahua.screenshot-media", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: description])
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
             layoutMedia()
@@ -488,6 +591,9 @@ final class StickerMediaSurfaceView: StickerNativeView {
 
     private func refreshVisibility() {
         #if os(iOS)
+            if screenshotMode { return }
+        #endif
+        #if os(iOS)
             let inViewport =
                 observedScrollView.map { convert(bounds, to: $0).intersects($0.bounds) } ?? true
             let visible = requestedVisible && timelineMediaIsVisible && inViewport
@@ -514,6 +620,12 @@ final class StickerMediaSurfaceView: StickerNativeView {
         let previouslyAllowed = allowsVideoNetwork
         loadPolicy = policy
         let allowsNetwork = allowsVideoNetwork
+        #if os(iOS)
+            if screenshotMode {
+                if !allowsNetwork { screenshotVideo?.cancel() }
+                return
+            }
+        #endif
         guard previouslyAllowed != allowsNetwork, let video else { return }
         if !allowsNetwork { video.stop() }
         video.view.isHidden = !allowsNetwork
@@ -534,9 +646,12 @@ final class StickerMediaSurfaceView: StickerNativeView {
         cache.retrieveImage(forKey: Self.posterKey(url), options: .init(nil)) {
             [weak self] result in
             Task { @MainActor [weak self] in
-                guard let self, self.mediaGeneration == generation,
-                    let image = try? result.get().image
-                else { return }
+                guard let self, self.mediaGeneration == generation else { return }
+                self.videoPosterResolved = true
+                #if os(iOS)
+                    defer { self.screenshotReadiness?.signal() }
+                #endif
+                guard let image = try? result.get().image else { return }
                 self.installVideoPoster(image)
                 self.refreshVisibility()
                 self.updateAccessibility()
@@ -865,3 +980,183 @@ private final class StickerVideoMessageRelay: NSObject, WKScriptMessageHandler {
         owner?.userContentController(userContentController, didReceive: message)
     }
 }
+
+#if os(iOS)
+    /// WebKit decodes a paused first frame in the preview's visible loading area:
+    /// detached video documents are suspended by WebKit. A canvas makes the
+    /// decoded pixels part of a native snapshot, without playback or cross-origin
+    /// pixel readback (signed media URLs need not grant canvas CORS access).
+    @MainActor
+    private final class StickerVideoScreenshot: NSObject, WKScriptMessageHandler,
+        WKNavigationDelegate
+    {
+        private let view: WKWebView
+        private let url: URL
+        private let contentType: String
+        private let token = UUID().uuidString
+        private let readiness: ScreenshotMediaReadiness
+        private var result: Result<UIImage, Error>? {
+            didSet { readiness.signal() }
+        }
+        private var stopped = false
+        private var snapshotPending = false
+
+        init(
+            url: URL, contentType: String, presentation: UIView, dataStore: WKWebsiteDataStore,
+            readiness: ScreenshotMediaReadiness
+        ) {
+            self.readiness = readiness
+            self.url = url
+            self.contentType = contentType
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = dataStore
+            configuration.mediaTypesRequiringUserActionForPlayback = []
+            configuration.allowsInlineMediaPlayback = true
+            configuration.allowsPictureInPictureMediaPlayback = false
+            view = WKWebView(frame: presentation.bounds, configuration: configuration)
+            super.init()
+            view.isOpaque = false
+            view.backgroundColor = .clear
+            view.scrollView.backgroundColor = .clear
+            view.scrollView.isScrollEnabled = false
+            view.isUserInteractionEnabled = false
+            view.navigationDelegate = self
+            configuration.userContentController.add(self, name: "stickerScreenshot")
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            presentation.addSubview(view)
+        }
+
+        func image() async throws -> UIImage {
+            defer { stop() }
+            try Task.checkCancellation()
+            guard !view.bounds.isEmpty else { throw failure }
+            if contentType.hasPrefix("video/webm"), #unavailable(iOS 17.4) {
+                throw error(AppLanguage.localized("WebM stickers require iOS 17.4 or later."))
+            }
+            let source = Self.jsonString(url.absoluteString)
+            let type = Self.jsonString(contentType)
+            let width = Int(ceil(view.bounds.width * 2))
+            let height = Int(ceil(view.bounds.height * 2))
+            let document = """
+                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+                <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src https: http:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+                <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+                video,canvas{position:absolute;inset:0;width:100%;height:100%}</style></head>
+                <body><video muted playsinline preload="auto" disablepictureinpicture></video>
+                <canvas width="\(width)" height="\(height)"></canvas><script>
+                const v=document.querySelector('video'), c=document.querySelector('canvas');
+                let copied=false;
+                const report=status=>window.webkit.messageHandlers.stickerScreenshot.postMessage({token:'\(token)',status});
+                v.muted=true;v.defaultMuted=true;v.volume=0;v.autoplay=false;v.loop=false;
+                const copy=()=>{
+                    if(copied || v.readyState<2 || !v.videoWidth || !v.videoHeight) return;
+                    v.pause();
+                    try {
+                        const ctx=c.getContext('2d');
+                        const s=Math.min(c.width/v.videoWidth,c.height/v.videoHeight);
+                        const w=v.videoWidth*s,h=v.videoHeight*s;
+                        ctx.clearRect(0,0,c.width,c.height);
+                        ctx.drawImage(v,(c.width-w)/2,(c.height-h)/2,w,h);
+                        copied=true;report('ready');
+                    } catch(e) { report('error'); }
+                };
+                v.addEventListener('loadeddata',copy);
+                v.addEventListener('loadedmetadata',()=>{v.currentTime=0;copy();});
+                v.addEventListener('seeked',copy);
+                v.addEventListener('error',()=>report('error'));
+                if(!v.canPlayType(\(type))) report('unsupported');
+                else {v.src=\(source);v.load();}
+                </script></body></html>
+                """
+            view.loadHTMLString(document, baseURL: nil)
+            while true {
+                try readiness.check()
+                if let result { return try result.get() }
+                try await readiness.wait()
+            }
+        }
+
+        func cancel() {
+            if result == nil { result = .failure(CancellationError()) }
+            stop()
+        }
+
+        private func stop() {
+            guard !stopped else { return }
+            stopped = true
+            view.configuration.userContentController.removeScriptMessageHandler(
+                forName: "stickerScreenshot")
+            view.navigationDelegate = nil
+            view.evaluateJavaScript(
+                "(() => {const v=document.querySelector('video');if(v){v.pause();v.removeAttribute('src');v.load();}})()"
+            )
+            view.stopLoading()
+            view.loadHTMLString("", baseURL: nil)
+            view.removeFromSuperview()
+        }
+
+        func userContentController(
+            _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
+        ) {
+            guard !stopped, result == nil,
+                let body = message.body as? [String: String], body["token"] == token
+            else { return }
+            guard body["status"] == "ready" else {
+                result = .failure(
+                    body["status"] == "unsupported"
+                        ? error(
+                            AppLanguage.localized(
+                                "This device cannot decode this sticker’s video format."))
+                        : failure)
+                return
+            }
+            guard !snapshotPending else { return }
+            snapshotPending = true
+            let configuration = WKSnapshotConfiguration()
+            configuration.rect = view.bounds
+            configuration.snapshotWidth = NSNumber(value: Double(view.bounds.width * 2))
+            configuration.afterScreenUpdates = true
+            view.takeSnapshot(with: configuration) { [weak self] image, _ in
+                guard let self, !self.stopped, self.result == nil else { return }
+                guard let image, image.cgImage != nil else {
+                    self.result = .failure(self.failure)
+                    return
+                }
+                self.result = .success(image)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error
+        ) {
+            if !stopped, result == nil { result = .failure(failure) }
+        }
+
+        func webView(
+            _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+            withError error: Error
+        ) {
+            self.webView(webView, didFail: navigation, withError: error)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if !stopped, result == nil { result = .failure(failure) }
+        }
+
+        private var failure: NSError {
+            error(AppLanguage.localized("Sticker video playback failed."))
+        }
+
+        private func error(_ description: String) -> NSError {
+            NSError(
+                domain: "app.chahua.screenshot-media", code: 3,
+                userInfo: [NSLocalizedDescriptionKey: description])
+        }
+
+        private static func jsonString(_ value: String) -> String {
+            let data = try! JSONEncoder().encode(value)
+            return String(decoding: data, as: UTF8.self)
+                .replacingOccurrences(of: "<", with: "\\u003c")
+        }
+    }
+#endif
