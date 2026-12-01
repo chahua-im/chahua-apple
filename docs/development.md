@@ -4,6 +4,46 @@
 
 Run the commands below from the repository root.
 
+## Swift language server
+
+Use Xcode's `sourcekit-lsp` for Language Server Protocol (LSP) support. The app is an Xcode project, not a root Swift package. [xcode-build-server](https://github.com/SolaWing/xcode-build-server) supplies its compiler settings and index paths to SourceKit-LSP.
+
+Install the build server, then bind it to the macOS build directory used by this repository:
+
+```bash
+brew install xcode-build-server
+xcode-build-server config \
+  -workspace "$PWD/chahua-apple.xcodeproj/project.xcworkspace" \
+  -scheme chahua-apple \
+  --build_root "$PWD/.ci/DerivedData/macOS"
+```
+
+Open the repository root in the LSP client and use `xcrun sourcekit-lsp` from the same Xcode installation used to build. Restart the language server after binding or changing platforms. The generated `buildServer.json` is ignored because it contains absolute local paths.
+
+The build server reads compiler settings from existing Xcode build logs. If this build directory is empty, or dependencies or source files change, refresh it with:
+
+```bash
+xcodebuild build -project chahua-apple.xcodeproj -scheme chahua-apple \
+  -configuration Debug -sdk macosx -destination 'platform=macOS' \
+  -derivedDataPath .ci/DerivedData/macOS \
+  -clonedSourcePackagesDirPath .ci/SourcePackages/macOS \
+  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= \
+  DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+```
+
+For iOS Simulator code, bind again with `--build_root "$PWD/.ci/DerivedData/iOS"` instead. Refresh that directory with:
+
+```bash
+xcodebuild build -project chahua-apple.xcodeproj -scheme chahua-apple \
+  -configuration Debug -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath .ci/DerivedData/iOS \
+  -clonedSourcePackagesDirPath .ci/SourcePackages/iOS \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+```
+
+Only one platform's conditional code is active in a language-server session. Keep the iOS and macOS build directories separate, as in CI.
+
 ## iOS compatibility
 
 The app and iOS share extension require iOS 17 or later. Use native SwiftUI navigation, sheet configuration, change observation, and text input; iOS 15 compatibility adapters are not retained. First-party packages retain their own supported deployment targets, all compatible with the app's iOS 17 minimum.

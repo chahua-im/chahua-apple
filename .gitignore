@@ -11,6 +11,8 @@ Icon
 build/
 DerivedData/
 /.ci/
+# Local SourceKit-LSP build settings contain absolute machine paths.
+/buildServer.json
 *.pbxuser
 !default.pbxuser
 *.mode1v3
