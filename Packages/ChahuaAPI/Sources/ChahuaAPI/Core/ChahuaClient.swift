@@ -135,22 +135,26 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         }
     }
 
+    public func sendForward(_ params: SendForwardParams) async throws -> SendForwardResponse {
+        try await sessionRPC("messages.sendForward", params: params)
+    }
+
     public func privacyExceptions(kind: PrivacyExceptionKind) async throws
         -> PrivacyExceptionsResponse
     {
-        try await privacyRPC("privacy.listExceptions", params: PrivacyKindParams(kind: kind))
+        try await sessionRPC("privacy.listExceptions", params: PrivacyKindParams(kind: kind))
     }
 
     public func clearPrivacyExceptions(kind: PrivacyExceptionKind) async throws {
-        let _: PrivacyEmptyResult = try await privacyRPC(
+        let _: PrivacyEmptyResult = try await sessionRPC(
             "privacy.clearExceptions", params: PrivacyKindParams(kind: kind))
     }
 
     public func privacyFriends() async throws -> PrivacyFriendsResponse {
-        try await privacyRPC("friends.list", params: PrivacyEmptyParams())
+        try await sessionRPC("friends.list", params: PrivacyEmptyParams())
     }
 
-    private func privacyRPC<Params: Encodable & Sendable, Result: Decodable & Sendable>(
+    private func sessionRPC<Params: Encodable & Sendable, Result: Decodable & Sendable>(
         _ method: String, params: Params
     ) async throws -> Result {
         let generation = sessionGeneration

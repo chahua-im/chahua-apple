@@ -446,14 +446,8 @@ struct ChatFloatingHeader<Avatar: View>: View {
     private var trailingControls: some View {
         HStack(spacing: 8) {
             if let onForward {
-                Button(action: onForward) {
-                    Image(systemName: "arrowshape.turn.up.right")
-                        .font(.system(size: 20))
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Forward Thread")
-                .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
+                CircularHeaderButton(systemImage: "arrowshape.turn.up.right", action: onForward)
+                    .accessibilityLabel("Forward Thread")
             }
             trailingAvatar
         }
@@ -521,12 +515,12 @@ struct ChatFloatingHeader<Avatar: View>: View {
             if backBadgeCount > 0 {
                 badgedBackControl(action: onBack)
             } else {
-                headerControl(
-                    action: onBack, systemImage: "chevron.backward", accessibilityLabel: "Back")
+                CircularHeaderButton(systemImage: "chevron.backward", action: onBack)
+                    .accessibilityLabel("Back")
             }
         } else if let onClose {
-            headerControl(
-                action: onClose, systemImage: "xmark", accessibilityLabel: "Close conversation")
+            CircularHeaderButton(systemImage: "xmark", action: onClose)
+                .accessibilityLabel("Close conversation")
         }
     }
 
@@ -552,40 +546,6 @@ struct ChatFloatingHeader<Avatar: View>: View {
                     backBadgeCount, showUnreadMessageCount: backBadgeShowsMessageCount)))
     }
 
-    @ViewBuilder
-    private func headerControl(
-        action: @escaping () -> Void, systemImage: String, accessibilityLabel: String
-    ) -> some View {
-        let label = Image(systemName: systemImage)
-            .font(.system(size: 20, weight: .semibold))
-            .frame(width: 44, height: 44)
-            // Plain buttons must hit-test the circular control, not just the symbol.
-            .contentShape(Circle())
-        #if os(macOS)
-            if #available(macOS 26, *) {
-                Button(action: action) {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 36, height: 36)
-                }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .buttonSizing(.flexible)
-                .frame(width: 44, height: 44)
-                .accessibilityLabel(accessibilityLabel)
-            } else {
-                Button(action: action) { label }
-                    .buttonStyle(.plain)
-                    .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
-                    .accessibilityLabel(accessibilityLabel)
-            }
-        #else
-            Button(action: action) { label }
-                .buttonStyle(.plain)
-                .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
-                .accessibilityLabel(accessibilityLabel)
-        #endif
-    }
 }
 
 /// Unread count beside a back chevron, like Messages and Telegram: a black pill with

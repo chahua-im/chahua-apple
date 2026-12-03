@@ -75,15 +75,24 @@ enum SessionRPC {
                 continue
             }
             if let error = header.error {
+                // Preserve structured domain data rather than the JSON-RPC envelope.
+                let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                let details = (envelope?["error"] as? [String: Any])?["data"]
+                let body =
+                    try details.map {
+                        try JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed])
+                    } ?? data
                 switch error.code {
                 case 1001: throw APIError.invalidToken
-                case -32602, 1000: throw APIError.http(status: 400, body: data)
-                case -32601, 1004: throw APIError.http(status: 404, body: data)
-                case 1009: throw APIError.http(status: 409, body: data)
-                case 1010: throw APIError.http(status: 410, body: data)
-                case 1013: throw APIError.http(status: 413, body: data)
-                case 1003: throw APIError.http(status: 403, body: data)
-                case 1503, 1429: throw APIError.unavailable
+                case -32602, 1000: throw APIError.http(status: 400, body: body)
+                case -32601, 1004: throw APIError.http(status: 404, body: body)
+                case 1009: throw APIError.http(status: 409, body: body)
+                case 1010: throw APIError.http(status: 410, body: body)
+                case 1013: throw APIError.http(status: 413, body: body)
+                case 1003, 1103: throw APIError.http(status: 403, body: body)
+                case 1429: throw APIError.http(status: 429, body: body)
+                case 1503: throw APIError.unavailable
+                case -32603, 1500: throw APIError.http(status: 500, body: body)
                 default: throw APIError.unexpectedResponse
                 }
             }

@@ -15,16 +15,8 @@ struct MessageSearchView: View {
         VStack(spacing: 0) {
             if isPanel {
                 HStack {
-                    Button {
-                        onClose?()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 24, height: 24)
-                            .background(.quaternary, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close search")
+                    CircularHeaderButton(systemImage: "xmark") { onClose?() }
+                        .accessibilityLabel("Close search")
                     Text("Search").font(.headline)
                     Spacer()
                 }

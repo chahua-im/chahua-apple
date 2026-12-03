@@ -17,6 +17,40 @@ public struct ForwardedFromInfo: Codable, Hashable, Sendable {
     }
 }
 
+/// A confirmed forward is one server operation, including single-message forwards.
+public struct SendForwardParams: Codable, Hashable, Sendable {
+    public let clientGeneratedId: String
+    public let chatId: String
+    public let threadId: String?
+    public let sourceChatId: String
+    public let messageIds: [MessageID]
+    public let confirmedPlaceholders: [String: String]
+
+    public init(
+        clientGeneratedId: String, chatId: String, threadId: String? = nil,
+        sourceChatId: String, messageIds: [MessageID],
+        confirmedPlaceholders: [String: String] = [:]
+    ) {
+        self.clientGeneratedId = clientGeneratedId
+        self.chatId = chatId
+        self.threadId = threadId
+        self.sourceChatId = sourceChatId
+        self.messageIds = messageIds
+        self.confirmedPlaceholders = confirmedPlaceholders
+    }
+}
+
+public struct SendForwardResponse: Codable, Hashable, Sendable {
+    /// Replays can omit the message, including after its deletion.
+    public let message: MessageResponse?
+    public let messageId: MessageID
+
+    public init(message: MessageResponse? = nil, messageId: MessageID) {
+        self.message = message
+        self.messageId = messageId
+    }
+}
+
 public struct ForwardMessageBody: Codable, Hashable, Sendable {
     public let sourceChatId: String
     public let clientGeneratedId: String
@@ -78,12 +112,14 @@ public struct ForwardedMessagePreviewResponse: Codable, Hashable, Sendable {
     public let sticker: MessagePreviewSticker?
     public let mentions: [MentionInfo]
     public let metadata: MessageMetadataResponse?
+    public let forwardedThreadReplyCount: Int64?
 
     public init(
         originalMessageId: MessageID, originalChatId: String, message: String?,
         messageType: MessageType, sender: User, originalCreatedAt: Date,
         attachments: [MessagePreviewAttachment] = [], sticker: MessagePreviewSticker? = nil,
-        mentions: [MentionInfo] = [], metadata: MessageMetadataResponse? = nil
+        mentions: [MentionInfo] = [], metadata: MessageMetadataResponse? = nil,
+        forwardedThreadReplyCount: Int64? = nil
     ) {
         self.originalMessageId = originalMessageId
         self.originalChatId = originalChatId
@@ -95,6 +131,7 @@ public struct ForwardedMessagePreviewResponse: Codable, Hashable, Sendable {
         self.sticker = sticker
         self.mentions = mentions
         self.metadata = metadata
+        self.forwardedThreadReplyCount = forwardedThreadReplyCount
     }
 
     public init(from decoder: any Decoder) throws {
@@ -109,6 +146,8 @@ public struct ForwardedMessagePreviewResponse: Codable, Hashable, Sendable {
         sticker = try c.decodeIfPresent(MessagePreviewSticker.self, forKey: .sticker)
         mentions = try c.decodeIfPresent([MentionInfo].self, forKey: .mentions) ?? []
         metadata = try c.decodeIfPresent(MessageMetadataResponse.self, forKey: .metadata)
+        forwardedThreadReplyCount = try c.decodeIfPresent(
+            Int64.self, forKey: .forwardedThreadReplyCount)
     }
 
     public var replyPreview: MessagePreview {
@@ -123,14 +162,22 @@ public struct ForwardedMessagePreviewResponse: Codable, Hashable, Sendable {
 public enum ForwardedReplyResponse: Codable, Hashable, Sendable {
     case redacted
     case `internal`(originalMessageId: MessageID, preview: ForwardedMessagePreviewResponse)
+    case external(MessagePreview)
 
-    private enum CodingKeys: String, CodingKey { case kind, originalMessageId, preview }
+    private enum CodingKeys: String, CodingKey {
+        case kind, originalMessageId, preview, externalPreview
+    }
     private enum Kind: String, Codable { case redacted, `internal` }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .kind) {
-        case .redacted: self = .redacted
+        case .redacted:
+            if let preview = try c.decodeIfPresent(MessagePreview.self, forKey: .externalPreview) {
+                self = .external(preview)
+            } else {
+                self = .redacted
+            }
         case .internal:
             self = .internal(
                 originalMessageId: try c.decode(MessageID.self, forKey: .originalMessageId),
@@ -142,6 +189,9 @@ public enum ForwardedReplyResponse: Codable, Hashable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
         case .redacted: try c.encode(Kind.redacted, forKey: .kind)
+        case .external(let preview):
+            try c.encode(Kind.redacted, forKey: .kind)
+            try c.encode(preview, forKey: .externalPreview)
         case .internal(let id, let preview):
             try c.encode(Kind.internal, forKey: .kind)
             try c.encode(id, forKey: .originalMessageId)
@@ -174,6 +224,7 @@ public struct ForwardedMessageResponse: Codable, Hashable, Sendable {
     public let forwardedBundleId: String?
     public let forwardedPreview: ForwardedMessagesPreviewResponse?
     public let metadata: MessageMetadataResponse?
+    public let forwardedThreadReplyCount: Int64?
 
     public init(
         originalMessageId: MessageID, originalChatId: String, message: String?,
@@ -181,7 +232,7 @@ public struct ForwardedMessageResponse: Codable, Hashable, Sendable {
         sticker: MessageStickerResponse? = nil, reply: ForwardedReplyResponse? = nil,
         attachments: [AttachmentResponse] = [], mentions: [MentionInfo] = [],
         forwardedBundleId: String? = nil, forwardedPreview: ForwardedMessagesPreviewResponse? = nil,
-        metadata: MessageMetadataResponse? = nil
+        metadata: MessageMetadataResponse? = nil, forwardedThreadReplyCount: Int64? = nil
     ) {
         self.originalMessageId = originalMessageId
         self.originalChatId = originalChatId
@@ -196,6 +247,7 @@ public struct ForwardedMessageResponse: Codable, Hashable, Sendable {
         self.forwardedBundleId = forwardedBundleId
         self.forwardedPreview = forwardedPreview
         self.metadata = metadata
+        self.forwardedThreadReplyCount = forwardedThreadReplyCount
     }
 
     public init(from decoder: any Decoder) throws {
@@ -214,15 +266,17 @@ public struct ForwardedMessageResponse: Codable, Hashable, Sendable {
         forwardedPreview = try c.decodeIfPresent(
             ForwardedMessagesPreviewResponse.self, forKey: .forwardedPreview)
         metadata = try c.decodeIfPresent(MessageMetadataResponse.self, forKey: .metadata)
+        forwardedThreadReplyCount = try c.decodeIfPresent(
+            Int64.self, forKey: .forwardedThreadReplyCount)
     }
 
     /// A captured value only: never resolves or refreshes the original live message.
     public var timelineMessage: MessageResponse {
         let replyPreview: MessagePreview?
-        if let reply, case .internal(_, let preview) = reply {
-            replyPreview = preview.replyPreview
-        } else {
-            replyPreview = nil
+        switch reply {
+        case .internal(_, let preview): replyPreview = preview.replyPreview
+        case .external(let preview): replyPreview = preview
+        case .redacted, nil: replyPreview = nil
         }
         return MessageResponse(
             id: originalMessageId, chatId: originalChatId,
@@ -230,6 +284,7 @@ public struct ForwardedMessageResponse: Codable, Hashable, Sendable {
             sender: sender, createdAt: originalCreatedAt, hasAttachments: !attachments.isEmpty,
             attachments: attachments, mentions: mentions, message: message,
             replyToMessage: replyPreview, sticker: sticker, forwardedBundleId: forwardedBundleId,
-            forwardedPreview: forwardedPreview, metadata: metadata)
+            forwardedPreview: forwardedPreview, metadata: metadata,
+            forwardedThreadReplyCount: forwardedThreadReplyCount)
     }
 }

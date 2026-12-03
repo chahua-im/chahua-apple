@@ -8,58 +8,185 @@ struct ForwardPickerContent: View {
     @Binding var query: String
     let onClose: () -> Void
     let onCompleted: () -> Void
+    var onContentHeightChange: (Bool, CGFloat) -> Void = { _, _ in }
 
     @Environment(\.colorScheme) private var colorScheme
-    #if os(iOS)
-        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
+    @State private var showsRecentMessages = false
+    @StateObject private var commentInput = ComposerInputState()
+    @FocusState private var commentFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pickerHeaderHeight: CGFloat = 0
+    @State private var previewHeaderHeight: CGFloat = 0
+    @State private var pickerRowsHeight: CGFloat = 0
+    @State private var searchHeight: CGFloat = 0
+    @State private var previewHeight: CGFloat = 0
+    @State private var previewWidth: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
 
-    private var usesRegularFooter: Bool {
-        // macOS has no horizontal size class. Its sheet uses regular dialog actions;
-        // iPad uses the same shared footer while compact iPhone sheets use a full-width action.
+    // The Mac artwork uses 32-point avatars and denser rows; touch layouts
+    // retain 40-point avatars and larger vertical spacing in the same views.
+    private var avatarDiameter: CGFloat {
         #if os(macOS)
-            true
+            32
         #else
-            horizontalSizeClass == .regular
+            40
         #endif
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            header
-            status
-            if let target = model.selectedTarget {
-                preview(target)
-                footer(target)
-            } else {
-                picker
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(ChahuaTheme.conversationBackground(for: colorScheme))
-        .tint(ChahuaTheme.accent)
+    private var rowVerticalPadding: CGFloat {
+        #if os(macOS)
+            8
+        #else
+            12
+        #endif
     }
 
-    private var header: some View {
-        HStack(alignment: .top, spacing: 12) {
-            if model.selectedTarget == nil {
+    private var measuredHeight: CGFloat {
+        if model.selectedTarget == nil {
+            guard pickerHeaderHeight > 0, searchHeight > 0, pickerRowsHeight > 0 else { return 0 }
+            return pickerHeaderHeight + searchHeight + 12 + pickerRowsHeight
+        }
+        guard previewHeaderHeight > 0, previewHeight > 0, footerHeight > 0 else { return 0 }
+        return previewHeaderHeight + previewHeight + footerHeight
+    }
+
+    var body: some View {
+        pages
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .onChange(of: measuredHeight) { _, height in
+                guard height > 0 else { return }
+                onContentHeightChange(model.selectedTarget != nil, ceil(height))
+            }
+            .onChange(of: model.selectedTarget != nil) { _, isPreview in
+                if !isPreview {
+                    previewHeight = 0
+                    onContentHeightChange(true, 0)
+                }
+                onContentHeightChange(isPreview, ceil(measuredHeight))
+            }
+            .sheet(isPresented: $showsRecentMessages) {
+                if case .conversation(let destination)? = model.selectedTarget {
+                    ForwardRecentMessagesView(store: store, destination: destination)
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var pages: some View {
+        #if os(macOS)
+            // Both pages slide inside the same clipped sheet while AppKit
+            // resizes the window. The picker exits toward the leading edge.
+            ZStack(alignment: .top) {
+                if let target = model.selectedTarget {
+                    previewPage(target)
+                        .transition(reduceMotion ? .identity : .move(edge: .trailing))
+                } else {
+                    pickerPage
+                        .transition(reduceMotion ? .identity : .move(edge: .leading))
+                }
+            }
+            .clipped()
+            .animation(
+                reduceMotion ? nil : .easeInOut(duration: ForwardSheetLayout.transitionDuration),
+                value: model.selectedTarget != nil)
+        #else
+            NavigationStack {
+                pickerPage
+                    .navigationDestination(
+                        isPresented: Binding(
+                            get: { model.selectedTarget != nil },
+                            set: { if !$0 { model.changeDestination() } })
+                    ) {
+                        previewPage(model.selectedTarget)
+                            .navigationBarBackButtonHidden(true)
+                            .toolbar(.hidden, for: .navigationBar)
+                    }
+                    .toolbar(.hidden, for: .navigationBar)
+            }
+        #endif
+    }
+
+    private var pickerPage: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                header(isPreview: false)
+                status
+            }
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                pickerHeaderHeight = $0
+            }
+            picker
+        }
+        .background(cardBackground)
+    }
+
+    private func previewPage(_ target: ForwardDestination?) -> some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                header(isPreview: true)
+                status
+                if target != nil {
+                    Text("From \(model.sourceTitle)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 9)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                previewHeaderHeight = $0
+            }
+            .layoutPriority(1)
+            if let target {
+                preview
+                VStack(spacing: 12) {
+                    destinationSection(target)
+                    footer(target)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    footerHeight = $0
+                }
+                .layoutPriority(1)
+            }
+        }
+        .background(cardBackground)
+    }
+
+    // Sizes in points. The forwarding mockups are exported at 2×.
+    #if os(macOS)
+        private let sendButtonDiameter: CGFloat = 26
+        private let sendHitDiameter: CGFloat = 26
+        private let composerInset: CGFloat = 3
+    #else
+        private let sendButtonDiameter: CGFloat = 40
+        private let sendHitDiameter: CGFloat = 44
+        private let composerInset: CGFloat = 1
+    #endif
+
+    private func header(isPreview: Bool) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            if !isPreview {
                 closeButton
             } else {
-                Button(action: model.changeDestination) {
-                    Image(systemName: "chevron.left")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 36, height: 36)
-                        .background(ChahuaTheme.secondaryBackground, in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(model.isSubmitting || model.isResolving)
+                CircularHeaderButton(
+                    systemImage: "chevron.backward", action: model.changeDestination
+                )
+                .disabled(model.targetChangeBlocked)
                 .accessibilityLabel("Back to destinations")
                 .accessibilityIdentifier("forward-preview-back")
             }
             VStack(alignment: .leading, spacing: 3) {
-                if model.selectedTarget == nil {
+                if !isPreview {
                     Text("Forward to…")
                         .font(.headline)
                     if model.messageCount == 1 {
@@ -72,7 +199,7 @@ struct ForwardPickerContent: View {
                             .foregroundStyle(.secondary)
                     }
                 } else if model.messageCount == 1 {
-                    Text("Forward 1 message")
+                    Text("Forward message")
                         .font(.headline)
                 } else {
                     Text("Forward \(model.messageCount) messages")
@@ -80,34 +207,34 @@ struct ForwardPickerContent: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .frame(
+                maxWidth: .infinity, minHeight: CircularHeaderIcon.diameter,
+                alignment: isPreview ? .center : .leading
+            )
+            .multilineTextAlignment(isPreview ? .center : .leading)
             .accessibilityAddTraits(.isHeader)
-            if model.selectedTarget != nil {
+            if isPreview {
                 closeButton
             }
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, rowVerticalPadding + 4)
     }
 
     private var closeButton: some View {
-        Button(role: .cancel, action: onClose) {
-            Image(systemName: "xmark")
-                .font(.caption.weight(.semibold))
-                .frame(width: 36, height: 36)
-                .background(ChahuaTheme.secondaryBackground, in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(model.isSubmitting)
-        .keyboardShortcut(.cancelAction)
-        .accessibilityLabel("Close forwarding")
-        .accessibilityIdentifier("forward-close")
+        CircularHeaderButton(systemImage: "xmark", role: .cancel, action: onClose)
+            .disabled(model.isSubmitting)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("Close forwarding")
+            .accessibilityIdentifier("forward-close")
     }
 
     @ViewBuilder
     private var status: some View {
-        if let message = model.failure?.localizedDescription ?? model.destinationIssue {
+        if let message =
+            (model.sendFailureDescription == nil ? model.failure?.localizedDescription : nil)
+            ?? model.destinationIssue
+        {
             Label(message, systemImage: "exclamationmark.circle")
                 .font(.callout)
                 .foregroundStyle(ChahuaTheme.destructive)
@@ -129,8 +256,13 @@ struct ForwardPickerContent: View {
         VStack(spacing: 12) {
             searchField
                 .padding(.horizontal, 16)
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    searchHeight = $0
+                }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 12) {
                     Button {
                         model.choose(.saved)
                     } label: {
@@ -139,10 +271,14 @@ struct ForwardPickerContent: View {
                             Text("Saved Messages")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            destinationChevron
                         }
-                        .padding(12)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, rowVerticalPadding)
                         .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12)
+                                .strokeBorder(ChahuaTheme.separator.opacity(0.5))
+                        }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -158,6 +294,11 @@ struct ForwardPickerContent: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    pickerRowsHeight = $0
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
@@ -207,7 +348,8 @@ struct ForwardPickerContent: View {
                         }
                         destinationChevron
                     }
-                    .padding(12)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, rowVerticalPadding)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -219,6 +361,11 @@ struct ForwardPickerContent: View {
             }
         }
         .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(ChahuaTheme.separator.opacity(0.5))
+        }
 
         if model.isLoading {
             ProgressView("Loading conversations…")
@@ -248,150 +395,218 @@ struct ForwardPickerContent: View {
         }
     }
 
-    private func preview(_ target: ForwardDestination) -> some View {
+    private var preview: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("From \(model.sourceTitle)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                VStack(spacing: 8) {
-                    ForEach(model.previewSources.prefix(3), id: \.id) { source in
-                        summaryBubble(source)
-                    }
-                    if model.messageCount > 3 {
-                        Group {
-                            if model.messageCount == 4 {
-                                Text("+1 more message")
-                            } else {
-                                Text("+\(model.messageCount - 3) more messages")
-                            }
-                        }
-                        .font(.caption)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(cardBackground, in: Capsule())
-                        .frame(maxWidth: .infinity)
+            if previewWidth > 1 {
+                Group {
+                    if let message = model.previewMessage {
+                        ForwardMessagePreview(
+                            store: store, message: message, records: model.previewRecords,
+                            width: previewWidth
+                        )
+                        .allowsHitTesting(!model.isSubmitting)
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, minHeight: 64)
+                            .opacity(model.confirmation == nil ? 0 : 1)
                     }
                 }
-                .padding(12)
+                .padding(.vertical, 12)
+                .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity)
-                .background(ChahuaTheme.secondaryBackground, in: RoundedRectangle(cornerRadius: 12))
-
-                Text("To")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
-                HStack(spacing: 12) {
-                    switch target {
-                    case .saved:
-                        savedAvatar
-                        Text("Saved Messages")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    case .conversation(let conversation):
-                        conversationIdentity(conversation)
-                    }
-                    Button("Change", action: model.changeDestination)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(ChahuaTheme.accent)
-                        .disabled(model.isSubmitting || model.isResolving)
-                        .accessibilityLabel("Change destination")
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    previewHeight = $0
                 }
-                .padding(12)
-                .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .layoutPriority(1)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxWidth: .infinity, maxHeight: previewHeight > 0 ? previewHeight : nil)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            previewWidth = max(0, $0 - 8)
+        }
+        .background(ChahuaTheme.conversationBackground(for: colorScheme))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(ChahuaTheme.separator.opacity(0.5))
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, 16)
     }
 
-    private func summaryBubble(_ source: MessageResponse) -> some View {
-        let outgoing = source.sender.uid == store.currentUserProfile?.uid
-        let foreground =
-            outgoing
-            ? ChahuaTheme.ChatBubble.outgoingForeground
-            : ChahuaTheme.ChatBubble.incomingForeground(for: colorScheme)
-        return HStack {
-            if outgoing { Spacer(minLength: 28) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(source.sender.name ?? AppLanguage.localized("User \(source.sender.uid)"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(outgoing ? foreground.opacity(0.85) : ChahuaTheme.accent)
-                MessageSummaryText(
-                    source.replyPreview, fontSize: 15, color: foreground, lineLimit: 3,
-                    fallback: AppLanguage.localized("Message")
-                )
-                .fixedSize(horizontal: false, vertical: true)
+    private func destinationSection(_ target: ForwardDestination) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Forward to")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fontWeight(.semibold)
+            HStack(spacing: 12) {
+                switch target {
+                case .saved:
+                    savedAvatar
+                    Text("Saved Messages")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case .conversation(let conversation):
+                    HStack(spacing: 12) {
+                        ConversationAvatarView(
+                            item: conversation, store: store, diameter: avatarDiameter)
+                        Text(verbatim: target.title)
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if case .conversation = target {
+                    Button {
+                        showsRecentMessages = true
+                    } label: {
+                        Image(systemName: "ellipsis.message")
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(ChahuaTheme.accent)
+                    .accessibilityLabel("View recent messages")
+                    .disabled(model.isSubmitting)
+                }
             }
-            .padding(10)
-            .background(
-                outgoing
-                    ? ChahuaTheme.ChatBubble.outgoingBackground
-                    : ChahuaTheme.ChatBubble.incomingBackground(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 12))
-            if !outgoing { Spacer(minLength: 28) }
+            .padding(.horizontal, 12)
+            .padding(.vertical, rowVerticalPadding)
+            .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(ChahuaTheme.separator.opacity(0.5))
+            }
         }
-        .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
     }
 
     private func footer(_ target: ForwardDestination) -> some View {
-        VStack(spacing: 12) {
-            Divider()
-            if usesRegularFooter {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        Spacer(minLength: 0)
-                        Button("Cancel", role: .cancel, action: onClose)
-                            .buttonStyle(.bordered)
-                            .disabled(model.isSubmitting)
-                        forwardButton(target, fullWidth: false)
-                    }
-                    VStack(alignment: .trailing, spacing: 12) {
-                        forwardButton(target, fullWidth: true)
-                        Button("Cancel", role: .cancel, action: onClose)
-                            .buttonStyle(.bordered)
-                            .disabled(model.isSubmitting)
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            if case .conversation(let destination) = target,
+                let search = memberSearch(for: destination)
+            {
+                ComposerMentionSuggestions(
+                    input: commentInput, wireText: model.comment,
+                    isEnabled: !model.commentBlocked,
+                    search: { @MainActor @Sendable query in try await search(query) }
+                )
+            }
+            if model.isSubmitting {
+                ProgressView("Forwarding…")
+                    .padding(.bottom, 12)
+            } else if let message = model.sendFailureDescription {
+                HStack {
+                    Text(verbatim: message)
+                        .font(.callout)
+                        .foregroundStyle(ChahuaTheme.destructive)
+                    Spacer()
+                    Button("Retry") { submit() }
+                        .disabled(model.submitBlocked)
                 }
-                .controlSize(.regular)
-                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+            if case .conversation = target {
+                HStack(alignment: .bottom, spacing: 8) {
+                    commentEditor
+                        .padding(.leading, 12)
+                        .padding(.vertical, 4)
+                        .frame(minHeight: sendHitDiameter)
+                    Button(action: submit) {
+                        Image(systemName: "paperplane.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: sendButtonDiameter, height: sendButtonDiameter)
+                            .background(ChahuaTheme.accent, in: Circle())
+                            .frame(width: sendHitDiameter, height: sendHitDiameter)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.submitBlocked)
+                    .accessibilityLabel("Forward")
+                    .accessibilityIdentifier("forward-send")
+                }
+                .padding(composerInset)
+                .background(cardBackground, in: Capsule())
+                .overlay(Capsule().strokeBorder(ChahuaTheme.separator.opacity(0.5)))
             } else {
-                forwardButton(target, fullWidth: true)
-                    .controlSize(.large)
-                    .padding(.horizontal, 16)
+                Button("Forward to \(target.title)", action: submit)
+                    .buttonStyle(.borderedProminent)
+                    .tint(ChahuaTheme.accent)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .disabled(model.submitBlocked)
+                    .accessibilityIdentifier("forward-send")
             }
         }
-        .padding(.bottom, 16)
     }
 
-    private func forwardButton(_ target: ForwardDestination, fullWidth: Bool) -> some View {
-        Button {
-            model.send(onCompleted: onCompleted)
-        } label: {
-            HStack(spacing: 8) {
-                if model.isSubmitting {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "arrowshape.turn.up.right")
-                }
-                Text("Forward to \(target.title)")
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: fullWidth ? .infinity : nil)
-            .padding(.vertical, fullWidth ? 4 : 0)
+    private func submit() {
+        if case .conversation? = model.selectedTarget,
+            !commentInput.prepareExplicitSubmission(allowEmptyUnfocused: true)
+        {
+            return
         }
-        .buttonStyle(.borderedProminent)
-        .keyboardShortcut(.defaultAction)
-        .disabled(model.submitBlocked)
-        .accessibilityIdentifier("forward-send")
+        model.send(onCompleted: onCompleted)
+    }
+
+    private func keyboardSubmit() {
+        guard commentInput.prepareSubmission(allowEmptyUnfocused: true) else { return }
+        model.send(onCompleted: onCompleted)
+    }
+
+    @ViewBuilder
+    private var commentEditor: some View {
+        // Reuse the composer's native input tracking: SwiftUI does not expose
+        // marked text, which must hide the placeholder during IME composition.
+        #if os(macOS)
+            ComposerTextInput(
+                input: commentInput, draft: $model.comment, isEnabled: !model.commentBlocked,
+                onCompositionChanged: nil, onSubmit: keyboardSubmit, maximumHeight: 84,
+                accessibilityLabel: AppLanguage.localized("Add a comment (optional)")
+            )
+            .overlay(alignment: .topLeading) {
+                if !commentInput.isComposing && (commentInput.editorText ?? model.comment).isEmpty {
+                    Text("Add a comment (optional)")
+                        .foregroundStyle(.tertiary)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+        #else
+            TextField("Add a comment (optional)", text: $model.comment, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...3)
+                .disabled(model.commentBlocked)
+                .focused($commentFocused)
+                .onSubmit(keyboardSubmit)
+                .background {
+                    ComposerInputBridge(
+                        input: commentInput, draft: $model.comment, isFocused: commentFocused,
+                        isEnabled: !model.commentBlocked, onCompositionChanged: nil,
+                        onSubmit: keyboardSubmit
+                    )
+                    .accessibilityHidden(true)
+                }
+        #endif
+    }
+
+    private func memberSearch(for destination: ConversationListItem) -> ComposerMemberSearch? {
+        let isGroup: Bool
+        switch destination {
+        case .chat(let chat): isGroup = chat.kind == .group
+        case .thread(let thread): isGroup = thread.chatKind == .group
+        }
+        guard isGroup else { return nil }
+        return { @MainActor @Sendable [store, chatID = destination.id.chatID] query in
+            try await store.groupMembers(chatID: chatID, query: query).members
+        }
     }
 
     private func conversationIdentity(_ target: ConversationListItem) -> some View {
         HStack(spacing: 12) {
-            ConversationAvatarView(item: target, store: store)
+            ConversationAvatarView(item: target, store: store, diameter: avatarDiameter)
             VStack(alignment: .leading, spacing: 4) {
                 switch target {
                 case .chat(let chat):
@@ -431,7 +646,7 @@ struct ForwardPickerContent: View {
         Image(systemName: "bookmark.fill")
             .font(.body.weight(.semibold))
             .foregroundStyle(.white)
-            .frame(width: 40, height: 40)
+            .frame(width: avatarDiameter, height: avatarDiameter)
             .background(ChahuaTheme.accent, in: Circle())
             .accessibilityHidden(true)
     }

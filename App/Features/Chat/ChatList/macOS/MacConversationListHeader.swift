@@ -28,11 +28,8 @@
         private var headerActions: some View {
             HStack(spacing: 9) {
                 if let onBack {
-                    Button(action: onBack) {
-                        Image(systemName: "chevron.backward")
-                            .frame(width: 32, height: 32)
-                    }
-                    .accessibilityLabel("Back to chats")
+                    CircularHeaderButton(systemImage: "chevron.backward", action: onBack)
+                        .accessibilityLabel("Back to chats")
                 }
                 Spacer(minLength: 0)
                 if isUpdating {
@@ -48,9 +45,6 @@
                     if onBack == nil {
                         actions()
                             .labelStyle(.iconOnly)
-                            .font(.system(size: 18))
-                            .frame(width: 32, height: 32)
-                            .contentShape(Circle())
                     }
                 }
                 .opacity(controlsOpacity)

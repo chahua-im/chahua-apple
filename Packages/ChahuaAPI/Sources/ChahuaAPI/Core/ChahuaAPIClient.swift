@@ -16,6 +16,8 @@ public protocol SessionAuthenticating: Sendable {
 /// inject deterministic transports. Every chat and message identifier is an opaque
 /// server `String`; do not convert identifiers or cursors to numeric types.
 public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
+    func sendForward(_ params: SendForwardParams) async throws -> SendForwardResponse
+
     /// Immutable forwarding operations; reuse the same key and source IDs for retries.
     func forwardMessage(chatID: String, messageID: MessageID, body: ForwardMessageBody)
         async throws -> MessageResponse
@@ -304,6 +306,10 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
 }
 
 extension ChahuaAPIClient {
+    public func sendForward(_ params: SendForwardParams) async throws -> SendForwardResponse {
+        throw APIError.unavailable
+    }
+
     public func previewLinks(chatID: String, urls: [String]) async throws -> [MessageLinkPreview] {
         throw APIError.unavailable
     }

@@ -272,7 +272,7 @@ struct ComposerMediaGallery: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            Menu {
+            CircularHeaderMenu {
                 if let failure = attachment.failure {
                     Text(failure.displayDetail)
                     Button("Retry") { onRetry(attachment.id) }
@@ -281,36 +281,13 @@ struct ComposerMediaGallery: View {
                 Button("Move later") { move(index, by: 1) }.disabled(
                     index == attachments.count - 1)
                 Button("Remove", role: .destructive) { onRemove(attachment.id) }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(optionIconFont)
             }
-            .menuStyle(.borderlessButton)
-            .frame(width: optionButtonSize, height: optionButtonSize)
-            .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
-            .menuIndicator(.hidden)
             .disabled(!isEnabled)
             .accessibilityLabel("Options for \(attachment.fileName)")
             .padding(8)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .accessibilityLabel(attachment.fileName)
-    }
-
-    private var optionButtonSize: CGFloat {
-        #if os(macOS)
-            30
-        #else
-            36
-        #endif
-    }
-
-    private var optionIconFont: Font {
-        #if os(macOS)
-            .system(size: 13, weight: .semibold)
-        #else
-            .body.weight(.semibold)
-        #endif
     }
 
     private func move(_ index: Int, by offset: Int) {

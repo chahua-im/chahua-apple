@@ -88,9 +88,22 @@ final class OutgoingMessageQueueTests: XCTestCase {
         async throws
     {
         let h = try await openHarness(foreground: false)
-        let sources = try [4, 2, 1, 3].map {
-            try TimelineTestFixtures.message(
-                id: UInt64($0), chatID: "source", at: $0, text: "captured \($0)")
+        let sources = try [4, 2, 1, 3].map { index -> MessageResponse in
+            var fields: [String: Any] = [
+                "threadInfo": ["replyCount": 7],
+                "metadata": [
+                    "linkPreviews": [
+                        ["url": "https://example.com/ready", "status": "ready"],
+                        ["url": "https://example.com/disabled", "status": "disabled"],
+                        ["url": "https://example.com/pending", "status": "pending"],
+                        ["url": "https://example.com/unavailable", "status": "unavailable"],
+                    ]
+                ],
+            ]
+            if index == 4 { fields["forwardedThreadReplyCount"] = 11 }
+            return try TimelineTestFixtures.message(
+                id: UInt64(index), chatID: "source", at: index,
+                text: "captured \(index)", fields: fields)
         }
         let reply = sources[0].replyPreview
         try await h.queue.saveDraft(
@@ -106,6 +119,16 @@ final class OutgoingMessageQueueTests: XCTestCase {
         XCTAssertEqual(h.queue.snapshots[key]?.draft, draft)
         XCTAssertTrue(single.attachments.isEmpty)
         XCTAssertTrue(merged.attachments.isEmpty)
+        let singlePending = PendingOutgoingMessage(
+            chatID: "chat", clientGeneratedID: single.clientGeneratedID,
+            body: CreateMessageBody(
+                messageType: .text, clientGeneratedId: single.clientGeneratedID),
+            enqueuedAt: single.enqueuedAt, senderID: 1, phase: .queued(blockedBy: nil),
+            forwardRequest: single.forwardRequest)
+        let singleProjection = try XCTUnwrap(singlePending.optimisticMessage)
+        XCTAssertEqual(singleProjection.forwardedThreadReplyCount, 11)
+        XCTAssertNil(singleProjection.threadInfo, "Captured counts are never live thread targets")
+        XCTAssertEqual(singleProjection.metadata?.linkPreviews.map(\.status), [.ready, .disabled])
         await h.close()
 
         let reopened = try await openHarness(root: h.root, foreground: false)
@@ -127,6 +150,13 @@ final class OutgoingMessageQueueTests: XCTestCase {
             optimistic.forwardedPreview?.messages.map(\.originalMessageId),
             sources.sorted { $0.id < $1.id }.prefix(3).map(\.id))
         XCTAssertNil(optimistic.forwardedFrom)
+        XCTAssertNil(optimistic.forwardedThreadReplyCount)
+        XCTAssertEqual(
+            optimistic.forwardedPreview?.messages.map(\.forwardedThreadReplyCount), [7, 7, 7])
+        XCTAssertTrue(
+            optimistic.forwardedPreview?.messages.allSatisfy {
+                $0.metadata?.linkPreviews.map(\.status) == [.ready, .disabled]
+            } == true)
         await reopened.queue.setForegroundActive(true)
         try await eventually { await reopened.api.requests().count == 2 }
         let requests = await reopened.api.requests()

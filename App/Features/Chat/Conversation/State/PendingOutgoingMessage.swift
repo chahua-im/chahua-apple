@@ -98,6 +98,13 @@ struct PendingOutgoingMessage: Codable, Hashable, Identifiable, Sendable {
     var optimisticMessage: MessageResponse? {
         guard let request = forwardRequest, let first = request.sources.first else { return nil }
         let single = request.sources.count == 1
+        func metadata(_ source: MessageResponse) -> MessageMetadataResponse? {
+            let links =
+                source.metadata?.linkPreviews.filter {
+                    $0.status == .ready || $0.status == .disabled
+                } ?? []
+            return links.isEmpty ? nil : MessageMetadataResponse(linkPreviews: links)
+        }
         let showsOrigin = single && first.messageType != .sticker && first.messageType != .forwarded
         let origin =
             showsOrigin
@@ -122,7 +129,9 @@ struct PendingOutgoingMessage: Codable, Hashable, Identifiable, Sendable {
                         sender: source.sender, originalCreatedAt: source.createdAt,
                         attachments: source.replyPreview.attachments,
                         sticker: source.replyPreview.sticker, mentions: source.mentions,
-                        metadata: source.replyPreview.metadata)
+                        metadata: metadata(source),
+                        forwardedThreadReplyCount: source.forwardedThreadReplyCount
+                            ?? source.threadInfo?.replyCount)
                 })
         }
         let media = single ? first.attachments : []
@@ -136,11 +145,9 @@ struct PendingOutgoingMessage: Codable, Hashable, Identifiable, Sendable {
             replyRootId: threadID, sticker: single ? first.sticker : nil,
             forwardedFrom: origin, forwardedBundleId: single ? first.forwardedBundleId : nil,
             forwardedPreview: preview,
-            metadata: single
-                ? first.metadata.map {
-                    MessageMetadataResponse(
-                        linkPreviews: $0.linkPreviews.filter { $0.status == .ready })
-                } : nil)
+            metadata: single ? metadata(first) : nil,
+            forwardedThreadReplyCount: single
+                ? first.forwardedThreadReplyCount ?? first.threadInfo?.replyCount : nil)
     }
 }
 
@@ -151,7 +158,9 @@ enum ForwardPlaceholderProjection {
             id: source.id, chatId: source.chatId, clientGeneratedId: source.clientGeneratedId,
             messageType: .placeholder, sender: source.sender, createdAt: source.createdAt,
             message: reason, replyRootId: source.replyRootId,
-            replyToMessage: source.replyToMessage, forwardedFrom: source.forwardedFrom)
+            replyToMessage: source.replyToMessage, forwardedFrom: source.forwardedFrom,
+            forwardedThreadReplyCount: source.forwardedThreadReplyCount
+                ?? source.threadInfo?.replyCount)
     }
 }
 

@@ -258,8 +258,15 @@ extension ChatDetailView {
         @Binding var recordRequest: RecordSelection?
 
         let onForwardCompleted: () -> Void
+        @State private var forwardingViewportHeight: CGFloat = 0
+
         func body(content: Content) -> some View {
             content
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    forwardingViewportHeight = $0
+                }
                 // Forwarding does not take playback-header ownership from the source chat.
                 .sheet(item: $forwardRequest) { request in
                     forwardingPicker(request)
@@ -285,7 +292,7 @@ extension ChatDetailView {
             }
             return ForwardDestinationPicker(
                 store: store, sources: request.sources, sourceTitle: chat.chatDisplayName,
-                loadSources: loader
+                loadSources: loader, availableHeight: $forwardingViewportHeight
             ) {
                 request.onPrepared()
                 onForwardCompleted()

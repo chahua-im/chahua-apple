@@ -136,8 +136,8 @@ struct StickerDiscoveryView: View {
     private var wideSidebarHeader: some View {
         HStack(spacing: 12) {
             if let onClose {
-                Button("Close", systemImage: "xmark", action: onClose)
-                    .labelStyle(.iconOnly)
+                CircularHeaderButton(systemImage: "xmark", action: onClose)
+                    .accessibilityLabel("Close")
             }
             Text("Sticker Shop").font(.title3.bold())
                 .lineLimit(1).minimumScaleFactor(0.8)

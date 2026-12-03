@@ -382,7 +382,7 @@
             let safe = view.safeAreaInsets
             let leading = max(12, safe.left + 8)
             let trailing = max(12, safe.right + 8)
-            let controlSize: CGFloat = 44
+            let controlSize = CircularHeaderIcon.diameter
             let headerY = safe.top + 8
             let maximumPillWidth = max(
                 0, size.width - leading - trailing - (controlSize * 2) - 24)

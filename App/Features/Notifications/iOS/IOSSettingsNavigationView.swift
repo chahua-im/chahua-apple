@@ -134,18 +134,14 @@
         }
 
         private var closeButton: some View {
-            Button("Close", systemImage: "xmark") {
+            CircularHeaderButton(systemImage: "xmark") {
                 if let onClose = settings.onClose {
                     onClose()
                 } else {
                     dismiss()
                 }
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .font(.system(size: 18, weight: .medium))
-            .frame(width: 44, height: 44)
-            .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
+            .accessibilityLabel("Close")
             .disabled(protectsEditorEdits)
         }
     }

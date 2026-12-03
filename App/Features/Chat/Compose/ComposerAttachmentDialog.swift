@@ -207,14 +207,9 @@ struct ComposerAttachmentDialog: View {
 
     private var header: some View {
         HStack {
-            Button(action: cancel) {
-                Image(systemName: "xmark")
-                    .font(headerIconFont)
-                    .frame(width: headerButtonSize, height: headerButtonSize)
-                    .background(.background.opacity(0.8), in: Circle())
-            }
-            .accessibilityLabel(isEditing ? LocalizedStringKey("Close attachments") : "Cancel")
-            .disabled(isAcquiring || isSubmitting || isCancelling)
+            CircularHeaderButton(systemImage: "xmark", action: cancel)
+                .accessibilityLabel(isEditing ? LocalizedStringKey("Close attachments") : "Cancel")
+                .disabled(isAcquiring || isSubmitting || isCancelling)
             Spacer()
             Text("\(attachments.count) Attachments")
                 .font(.headline)
@@ -227,17 +222,14 @@ struct ComposerAttachmentDialog: View {
             Spacer()
             #if os(iOS)
                 if isCaptionFocused {
-                    Button(action: dismissKeyboard) {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.title3)
-                            .frame(width: 44, height: 44)
-                            .background(.background.opacity(0.8), in: Circle())
-                    }
+                    CircularHeaderButton(
+                        systemImage: "keyboard.chevron.compact.down", action: dismissKeyboard
+                    )
                     .disabled(isSubmitting || isCancelling)
                     .accessibilityLabel("Hide keyboard")
                 }
             #endif
-            Menu {
+            CircularHeaderMenu {
                 #if os(iOS)
                     if allowsPhotos {
                         Button("Take Photo", systemImage: "camera") {
@@ -258,34 +250,11 @@ struct ComposerAttachmentDialog: View {
                 if attachments.contains(where: { $0.isFile || $0.mimeType.hasPrefix("video/") }) {
                     Text("Files and videos are sent in original quality.")
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(headerIconFont.weight(.semibold))
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(width: headerButtonSize, height: headerButtonSize)
-            .background(.background.opacity(0.8), in: Circle())
             .disabled(!canInteract || !hasMediaOptions)
             .accessibilityLabel("Media options")
         }
         .padding(12)
-    }
-
-    private var headerButtonSize: CGFloat {
-        #if os(macOS)
-            32
-        #else
-            44
-        #endif
-    }
-
-    private var headerIconFont: Font {
-        #if os(macOS)
-            .system(size: 15)
-        #else
-            .title3
-        #endif
     }
 
     private var captionBar: some View {

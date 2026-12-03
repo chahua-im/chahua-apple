@@ -292,18 +292,9 @@ struct GroupInfoView: View {
     private var inspectorHeader: some View {
         HStack(spacing: 8) {
             if let onClose {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(.secondary.opacity(0.09), in: Circle())
-                        .frame(width: 32, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close")
-                .accessibilityIdentifier("group-info-close-button")
+                CircularHeaderButton(systemImage: "xmark", action: onClose)
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("group-info-close-button")
             }
             Text(isDM ? LocalizedStringKey("Chat Info") : "Group Info")
                 .font(.subheadline.weight(.semibold))

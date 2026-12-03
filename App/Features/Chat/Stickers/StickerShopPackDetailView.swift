@@ -158,24 +158,33 @@ struct StickerShopPackDetailView: View {
                 .disabled(selectedSticker != nil)
             }
             if pack.isSubscribed && !isOwner(pack) {
-                Menu {
-                    Button(
-                        "Remove from My Packs", systemImage: "minus.circle", role: .destructive
-                    ) {
-                        Task { _ = await library.setSubscribed(false, pack: pack) }
+                Group {
+                    if isWide {
+                        CircularHeaderMenu { removeFromPacksButton(pack) }
+                            .accessibilityLabel("Pack Options")
+                    } else {
+                        Menu {
+                            removeFromPacksButton(pack)
+                        } label: {
+                            Label("Pack Options", systemImage: "ellipsis")
+                        }
+                        .labelStyle(.iconOnly)
+                        .menuIndicator(.hidden)
                     }
-                    .disabled(library.pendingMutationIDs.contains(pack.id))
-                } label: {
-                    Label("Pack Options", systemImage: "ellipsis")
                 }
-                .labelStyle(.iconOnly)
-                .menuIndicator(.hidden)
                 .disabled(selectedSticker != nil)
             }
             if isWide {
                 addButton(pack).disabled(selectedSticker != nil)
             }
         }
+    }
+
+    private func removeFromPacksButton(_ pack: StickerPackSummary) -> some View {
+        Button("Remove from My Packs", systemImage: "minus.circle", role: .destructive) {
+            Task { _ = await library.setSubscribed(false, pack: pack) }
+        }
+        .disabled(library.pendingMutationIDs.contains(pack.id))
     }
 
     private var shareURL: URL? {
@@ -503,10 +512,8 @@ private struct StickerShopStickerPreview: View {
                 VStack {
                     HStack {
                         Spacer()
-                        Button("Close Preview", systemImage: "xmark", action: onDismiss)
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.circle)
+                        CircularHeaderButton(systemImage: "xmark", action: onDismiss)
+                            .accessibilityLabel("Close Preview")
                             .keyboardShortcut(.cancelAction)
                     }
                     Spacer()

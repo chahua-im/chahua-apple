@@ -6,6 +6,116 @@ import XCTest
 @testable import ChahuaAPI
 
 final class RealtimeConnectionTests: XCTestCase {
+    func testSendForwardPreservesOperationAndSourceIDsAndDecodesReplayWithoutMessage() async throws
+    {
+        let server = try await RealtimeLoopbackServer.start()
+        do {
+            let client: any ChahuaAPIClient = ChahuaClient(
+                configuration: .init(baseURL: await server.baseURL, appVersion: "forward-test"),
+                token: "installed")
+            let params = SendForwardParams(
+                clientGeneratedId: "forward-operation-unchanged", chatId: "9007199254740993",
+                threadId: "9007199254740997", sourceChatId: "9007199254740995",
+                messageIds: [MessageID(9_007_199_254_741_011), MessageID(9_007_199_254_741_009)],
+                confirmedPlaceholders: [
+                    "9007199254741011": "pendingAudio", "9007199254741009": "nestedForward",
+                ])
+            await server.setPreviewReply(
+                #""result":{"messageId":"9007199254741013","message":{"id":"9007199254741013","chatId":"9007199254740993","clientGeneratedId":"forward-operation-unchanged","messageType":"forwarded","sender":{"uid":1,"gender":0,"name":"Ada"},"createdAt":"2026-09-01T01:02:03Z","isEdited":false,"isDeleted":false,"hasAttachments":false,"attachments":[],"reactions":[],"replyRootId":"9007199254740997"}}"#
+            )
+            let delivered = try await client.sendForward(params)
+            XCTAssertEqual(delivered.messageId, MessageID(9_007_199_254_741_013))
+            XCTAssertEqual(delivered.message?.id, delivered.messageId)
+            XCTAssertEqual(delivered.message?.messageType, .forwarded)
+            XCTAssertEqual(delivered.message?.replyRootId, params.threadId)
+            await server.setPreviewReply(#""result":{"messageId":"9007199254741013"}"#)
+            let replay = try await client.sendForward(params)
+            XCTAssertEqual(replay.messageId, delivered.messageId)
+            XCTAssertNil(replay.message, "A committed replay remains valid after message recall")
+
+            let frames = try await server.rpcFrames.map {
+                try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any])
+            }
+            let operations = frames.filter { $0["method"] as? String == "messages.sendForward" }
+            XCTAssertEqual(operations.count, 2)
+            for operation in operations {
+                let wire = try XCTUnwrap(operation["params"] as? [String: Any])
+                XCTAssertEqual(
+                    Set(wire.keys),
+                    Set([
+                        "clientGeneratedId", "chatId", "threadId", "sourceChatId",
+                        "messageIds", "confirmedPlaceholders",
+                    ]))
+                XCTAssertEqual(wire["clientGeneratedId"] as? String, "forward-operation-unchanged")
+                XCTAssertEqual(wire["chatId"] as? String, "9007199254740993")
+                XCTAssertEqual(wire["threadId"] as? String, "9007199254740997")
+                XCTAssertEqual(wire["sourceChatId"] as? String, "9007199254740995")
+                XCTAssertEqual(
+                    wire["messageIds"] as? [String], ["9007199254741011", "9007199254741009"])
+                XCTAssertEqual(
+                    wire["confirmedPlaceholders"] as? [String: String],
+                    ["9007199254741011": "pendingAudio", "9007199254741009": "nestedForward"])
+            }
+            let openings = frames.filter { $0["method"] as? String == "session.open" }
+            XCTAssertEqual(openings.count, 2)
+            for opening in openings {
+                let wire = try XCTUnwrap(opening["params"] as? [String: Any])
+                XCTAssertEqual(wire["token"] as? String, "installed")
+                XCTAssertEqual(wire["appVersion"] as? String, "forward-test")
+            }
+            let requests = await server.requests
+            XCTAssertEqual(requests.map(\.path), ["/ws", "/ws"])
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+    }
+
+    func testSendForwardPreservesRPCPlaceholderConsentDataWithoutAutomaticRetry() async throws {
+        let server = try await RealtimeLoopbackServer.start()
+        do {
+            let client: any ChahuaAPIClient = ChahuaClient(
+                configuration: .init(baseURL: await server.baseURL), token: "installed")
+            await server.setPreviewReply(
+                #""error":{"code":1000,"message":"Forwarding requires confirmation","data":{"forwardPlaceholdersById":{"9007199254740993":"pendingAudio","9007199254740995":"nestedForward"}}}"#
+            )
+            do {
+                _ = try await client.sendForward(
+                    .init(
+                        clientGeneratedId: "consent-operation", chatId: "destination",
+                        sourceChatId: "source",
+                        messageIds: [
+                            MessageID(9_007_199_254_740_993), MessageID(9_007_199_254_740_995),
+                        ]))
+                XCTFail("A consent response must not be reported as delivery")
+            } catch APIError.http(let status, let body) {
+                XCTAssertEqual(status, 400)
+                let details = try JSONDecoder().decode([String: [String: String]].self, from: body)
+                XCTAssertEqual(
+                    details,
+                    [
+                        "forwardPlaceholdersById": [
+                            "9007199254740993": "pendingAudio", "9007199254740995": "nestedForward",
+                        ]
+                    ])
+            }
+            let frames = try await server.rpcFrames.map {
+                try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any])
+            }
+            let operations = frames.filter { $0["method"] as? String == "messages.sendForward" }
+            XCTAssertEqual(operations.count, 1, "Only the caller may approve and retry a mutation")
+            let wire = try XCTUnwrap(operations.first?["params"] as? [String: Any])
+            XCTAssertEqual(wire["clientGeneratedId"] as? String, "consent-operation")
+            XCTAssertNil(wire["threadId"])
+            XCTAssertEqual(wire["confirmedPlaceholders"] as? [String: String], [:])
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+    }
+
     func testPrivacyExceptionsUseAuthenticatedRPCWithExactKindsAndAtomicClear() async throws {
         let server = try await RealtimeLoopbackServer.start()
         do {
@@ -802,6 +912,7 @@ private actor RealtimeLoopbackServer {
                         let frame = try JSONDecoder().decode(PreviewRPCFrame.self, from: data)
                         rpcFrames.append(data)
                         if frame.method == "messages.previewLinks"
+                            || frame.method == "messages.sendForward"
                             || frame.method == "stickers.createFromMessage"
                             || frame.method == "privacy.listExceptions"
                             || frame.method == "privacy.clearExceptions"

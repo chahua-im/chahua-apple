@@ -34,20 +34,15 @@ struct SettingsSplitNavigationView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             HStack {
-                Button("Close", systemImage: "xmark") {
-                    guard !protectsEditorEdits else { return }
+                CircularHeaderButton(systemImage: "xmark") {
                     if let onClose = settings.onClose {
                         onClose()
                     } else {
                         dismiss()
                     }
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.secondary)
-                .frame(width: metrics.closeSize, height: metrics.closeSize)
-                .background(.primary.opacity(0.07), in: Circle())
+                .accessibilityLabel("Close")
+                .disabled(protectsEditorEdits)
                 .keyboardShortcut(.cancelAction)
                 Spacer(minLength: 0)
             }
@@ -206,7 +201,6 @@ private struct SettingsSplitMetrics {
     let compact: Bool
 
     var sidebarWidth: CGFloat { compact ? 268 : 300 }
-    var closeSize: CGFloat { compact ? 28 : 36 }
     var rowHeight: CGFloat { compact ? 30 : 44 }
     var iconSize: CGFloat { compact ? 22 : 29 }
     var rowFontSize: CGFloat { compact ? 13 : 16 }

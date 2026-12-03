@@ -4127,6 +4127,46 @@ final class ChatStore: ObservableObject {
         return messages
     }
 
+    /// A picker read must not select, mark read, or install the destination timeline.
+    func forwardRecentMessages(destination: ConversationListItem) async throws -> [MessageResponse]
+    {
+        let requestGeneration = generation
+        let network = readNetworkVersion
+        guard canFetchHistory, historyCache?.accessRevoked(destination.id.chatID) != true else {
+            throw APIError.unavailable
+        }
+        let page = try await performGroupRequest(generation: requestGeneration) {
+            try await apiClient.listMessages(
+                chatID: destination.id.chatID,
+                query: .init(max: 20, threadID: destination.id.threadID))
+        }
+        guard network == readNetworkVersion, canFetchHistory,
+            historyCache?.accessRevoked(destination.id.chatID) != true
+        else { throw CancellationError() }
+        return page.messages.sorted { $0.id < $1.id }
+    }
+
+    /// Accept only a matching server receipt; forwarding never enters the outbox.
+    func sendForward(_ params: SendForwardParams) async throws -> SendForwardResponse {
+        let requestGeneration = generation
+        guard canFetchHistory, let uid = currentUserProfile?.uid else {
+            throw APIError.unavailable
+        }
+        let response = try await performGroupRequest(generation: requestGeneration) {
+            try await apiClient.sendForward(params)
+        }
+        if let message = response.message {
+            guard message.id == response.messageId,
+                message.clientGeneratedId == params.clientGeneratedId,
+                message.sender.uid == uid, message.chatId == params.chatId,
+                message.replyRootId == params.threadId
+            else { throw APIError.unexpectedResponse }
+            historyCache?.accept(.message(message), fromSocket: false)
+            applyMessageCreation(message, currentUserID: uid)
+        }
+        return response
+    }
+
     func prepareForwardDestination(_ key: ConversationKey) async throws {
         try requireGroupChatWritePermission(chatID: key.chatID)
         guard historyCache != nil else {

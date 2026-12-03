@@ -4589,7 +4589,7 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(h.queue.snapshots[ConversationKey(chatID: "chat")]?.draft, destinationDraft)
     }
 
-    func testForwardPickerExplicitSendEnqueuesOnceAndPreservesBothDrafts() async throws {
+    func testForwardPickerExplicitSendWaitsForServerAndPreservesBothDrafts() async throws {
         let api = FakeChatAPI()
         await api.setConversationPageMetadata(
             group: .init(
@@ -4621,7 +4621,7 @@ final class ChatStoreTests: XCTestCase {
         try await chooseForwardDestination(.conversation(destination), in: model)
         XCTAssertTrue(h.queue.pendingMessages(chatID: "chat").isEmpty)
 
-        let completed = expectation(description: "Explicit forward commits durably")
+        let completed = expectation(description: "Explicit forward is server-confirmed")
         var completionCount = 0
         let onCompleted = {
             completionCount += 1
@@ -4629,14 +4629,30 @@ final class ChatStoreTests: XCTestCase {
         }
         model.send(onCompleted: onCompleted)
         model.send(onCompleted: onCompleted)
+        await api.waitForForwardRequests(1)
+        XCTAssertEqual(completionCount, 0)
+        XCTAssertTrue(model.isSubmitting)
+        XCTAssertTrue(model.targetChangeBlocked)
+        XCTAssertTrue(model.commentBlocked)
+        XCTAssertTrue(h.queue.pendingMessages(chatID: "chat").isEmpty)
+        let requests = await api.recordedForwardRequests()
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.sourceChatId, "source")
+        XCTAssertEqual(request.messageIds, [source.id])
+        let delivered = MessageResponse(
+            id: MessageID(20), chatId: "chat", clientGeneratedId: request.clientGeneratedId,
+            messageType: .text, sender: source.sender, createdAt: source.createdAt,
+            message: source.message)
+        await api.finishForwardRequest(
+            0, with: .success(.init(message: delivered, messageId: delivered.id)))
         await fulfillment(of: [completed], timeout: 5)
         model.send(onCompleted: onCompleted)
 
         XCTAssertNil(model.failure)
         XCTAssertEqual(completionCount, 1)
-        let pending = try XCTUnwrap(h.queue.pendingMessages(chatID: "chat").first)
-        XCTAssertEqual(h.queue.pendingMessages(chatID: "chat").count, 1)
-        XCTAssertEqual(pending.forwardRequest?.sources.map(\.id), [source.id])
+        XCTAssertTrue(h.queue.pendingMessages(chatID: "chat").isEmpty)
+        let sent = await api.recordedForwardRequests()
+        XCTAssertEqual(sent.count, 1)
         XCTAssertTrue(h.queue.pendingMessages(chatID: "source").isEmpty)
         XCTAssertEqual(h.store.drafts.draftText(chatID: "source"), "source draft")
         XCTAssertEqual(h.store.drafts.draftReply(chatID: "source"), source.replyPreview)
@@ -4647,9 +4663,401 @@ final class ChatStoreTests: XCTestCase {
         let durable = try await h.localStore.load()
         XCTAssertEqual(durable.first { $0.chatID == "source" }?.draft, sourceDraft)
         XCTAssertEqual(durable.first { $0.chatID == "chat" }?.draft, destinationDraft)
+        XCTAssertTrue(durable.first { $0.chatID == "chat" }?.outgoing.isEmpty == true)
+    }
+
+    func testForwardPickerUncertainRetryFreezesTargetAndCommentAndEnqueuesCommentOnce() async throws
+    {
+        let api = FakeChatAPI()
+        await api.setConversationPageMetadata(
+            group: .init(id: "chat", myRole: .admin, kind: .group))
+        let h = try await openDraftHarness(api: api)
+        h.store.currentUserProfile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":2,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        h.store.rememberSendDecision(true, for: .init(chatID: "chat"))
+        let source = try TimelineTestFixtures.message(id: 10, chatID: "source", senderID: 2, at: 0)
+        let destination = ConversationListItem.chat(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .group))
+        let model = ForwardDestinationPickerModel(
+            store: h.store, sources: [source], loadSources: nil)
+        model.start()
+        defer { model.stop() }
+        try await chooseForwardDestination(.conversation(destination), in: model)
+        model.comment = "  Reply to @[uid:2]  "
+        let failed = expectation(description: "Uncertain send remains retryable")
+        let idle = model.$isSubmitting.dropFirst().first(where: { !$0 })
+            .sink { _ in failed.fulfill() }
+        let completed = expectation(description: "Matching server delivery completes")
+        var completions = 0
+        model.send {
+            completions += 1
+            completed.fulfill()
+        }
+        await api.waitForForwardRequests(1)
+        await api.finishForwardRequest(0, with: .failure(APIError.transport(URLError(.timedOut))))
+        await fulfillment(of: [failed], timeout: 5)
+        idle.cancel()
+        XCTAssertEqual(model.failure, .networkError)
+        XCTAssertNotNil(model.sendFailureDescription)
+        XCTAssertFalse(model.submitBlocked)
+        XCTAssertTrue(model.targetChangeBlocked)
+        XCTAssertTrue(model.commentBlocked)
+        model.changeDestination()
+        if case .conversation(let selected)? = model.selectedTarget {
+            XCTAssertEqual(selected.id, destination.id)
+        } else {
+            XCTFail("Unresolved delivery must retain its destination")
+        }
+        XCTAssertEqual(model.comment, "  Reply to @[uid:2]  ")
+        XCTAssertTrue(h.queue.pendingMessages(chatID: "chat").isEmpty)
+        h.store.conversationMessages.apply(.messageDeleted(source.redactedForDeletion()))
+        XCTAssertNil(model.previewMessage)
+        XCTAssertNotNil(
+            model.sendFailureDescription, "An unresolved operation must remain retryable")
+        XCTAssertFalse(model.submitBlocked)
+        model.send {
+            completions += 1
+            completed.fulfill()
+        }
+        await api.waitForForwardRequests(2)
+        let requests = await api.recordedForwardRequests()
+        XCTAssertEqual(requests[0], requests[1], "Retry must use the identical operation")
+        let wrongScope = MessageResponse(
+            id: MessageID(21), chatId: "other", clientGeneratedId: requests[0].clientGeneratedId,
+            messageType: .text,
+            sender: .init(uid: 1, gender: 2, name: "Ada", avatarUrl: nil, userGroup: nil),
+            createdAt: source.createdAt)
+        h.store.conversationMessages.apply(.message(wrongScope))
+        XCTAssertEqual(completions, 0)
+        let delivered = MessageResponse(
+            id: MessageID(22), chatId: "chat", clientGeneratedId: requests[0].clientGeneratedId,
+            messageType: .text,
+            sender: .init(uid: 1, gender: 2, name: "Ada", avatarUrl: nil, userGroup: nil),
+            createdAt: source.createdAt)
+        h.store.conversationMessages.apply(.message(delivered))
+        await fulfillment(of: [completed], timeout: 5)
+        await api.finishForwardRequest(1, with: .success(.init(messageId: delivered.id)))
+        model.send { completions += 1 }
+        XCTAssertEqual(completions, 1)
+        let comments = h.queue.pendingMessages(chatID: "chat")
+        XCTAssertEqual(comments.count, 1)
+        XCTAssertNil(comments.first?.forwardRequest)
+        XCTAssertEqual(comments.first?.body.message, "Reply to @[uid:2]")
+        XCTAssertNil(comments.first?.body.replyToId)
+        XCTAssertTrue(h.queue.pendingMessages(chatID: "source").isEmpty)
+    }
+
+    func testForwardPickerServerReplacementConsentUpdatesPreviewWithoutSending() async throws {
+        let api = FakeChatAPI()
+        await api.setConversationPageMetadata(
+            group: .init(id: "chat", myRole: .admin, kind: .group))
+        let h = try await openDraftHarness(api: api)
+        h.store.currentUserProfile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":2,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        h.store.rememberSendDecision(true, for: .init(chatID: "chat"))
+        let source = try TimelineTestFixtures.message(id: 10, chatID: "source", senderID: 2, at: 0)
+        let destination = ConversationListItem.chat(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .group))
+        let model = ForwardDestinationPickerModel(
+            store: h.store, sources: [source], loadSources: nil)
+        model.start()
+        defer { model.stop() }
+        try await chooseForwardDestination(.conversation(destination), in: model)
+        model.comment = "Keep this comment"
+        let rejected = expectation(description: "Server asks for replacement consent")
+        let idle = model.$isSubmitting.dropFirst().first(where: { !$0 })
+            .sink { _ in rejected.fulfill() }
+        var completions = 0
+        let completed = expectation(description: "Replacement sent only after explicit Send")
+        model.send {
+            completions += 1
+            completed.fulfill()
+        }
+        await api.waitForForwardRequests(1)
+        await api.finishForwardRequest(
+            0,
+            with: .failure(
+                APIError.http(
+                    status: 400,
+                    body: Data(
+                        #"{"forwardPlaceholdersById":{"10":"pendingAudio","99":"nestedForward"}}"#
+                            .utf8))))
+        await fulfillment(of: [rejected], timeout: 5)
+        idle.cancel()
+        let confirmation = try XCTUnwrap(model.confirmation)
+        XCTAssertTrue(confirmation.pendingAudio)
+        XCTAssertFalse(confirmation.nestedForward)
+        XCTAssertNil(model.previewMessage)
+        XCTAssertTrue(model.submitBlocked)
+        XCTAssertEqual(completions, 0)
+        XCTAssertEqual(model.comment, "Keep this comment")
+        XCTAssertNotNil(model.selectedTarget)
+        model.confirm(confirmation)
+        XCTAssertEqual(model.previewMessage?.messageType, .placeholder)
+        XCTAssertEqual(model.previewMessage?.message, "pendingAudio")
+        XCTAssertEqual(model.previewMessage?.sender.uid, 1)
+        XCTAssertEqual(model.previewMessage?.forwardedFrom?.sender.uid, 2)
+        XCTAssertFalse(model.submitBlocked)
+        let beforeSend = await api.recordedForwardRequests()
+        XCTAssertEqual(beforeSend.count, 1, "Continue must not submit")
+        model.send {
+            completions += 1
+            completed.fulfill()
+        }
+        await api.waitForForwardRequests(2)
+        let requests = await api.recordedForwardRequests()
+        XCTAssertNotEqual(requests[0].clientGeneratedId, requests[1].clientGeneratedId)
+        XCTAssertEqual(requests[1].messageIds, [source.id])
+        XCTAssertEqual(requests[1].confirmedPlaceholders, ["10": "pendingAudio"])
+        await api.finishForwardRequest(1, with: .success(.init(messageId: MessageID(20))))
+        await fulfillment(of: [completed], timeout: 5)
+        XCTAssertEqual(completions, 1)
         XCTAssertEqual(
-            durable.first { $0.chatID == "chat" }?.outgoing.map(\.clientGeneratedID),
-            [pending.clientGeneratedID])
+            h.queue.pendingMessages(chatID: "chat").map(\.body.message), ["Keep this comment"])
+    }
+
+    func testForwardPickerLocalReplacementConsentPrecedesPreviewAndKeepsBundleRepliesLocal()
+        async throws
+    {
+        let h = try await openDraftHarness()
+        h.store.currentUserProfile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":2,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        let source = try TimelineTestFixtures.message(id: 10, chatID: "source", senderID: 2, at: 0)
+        let nested = MessageResponse(
+            id: source.id, chatId: source.chatId, clientGeneratedId: source.clientGeneratedId,
+            messageType: .forwarded, sender: source.sender, createdAt: source.createdAt,
+            isEdited: true, forwardedBundleId: "bundle",
+            forwardedPreview: .init(total: 2, containsForwardedMessages: true, messages: []),
+            forwardedThreadReplyCount: 8
+        ).replacingThreadReplyCount(4)
+        let reply = MessageResponse(
+            id: MessageID(11), chatId: source.chatId, clientGeneratedId: "reply",
+            messageType: .text, sender: source.sender, createdAt: source.createdAt,
+            message: "Reply", replyToMessage: nested.replyPreview)
+        let externalInvite = MessagePreview(
+            id: MessageID(3), clientGeneratedId: "invite", createdAt: source.createdAt,
+            sender: source.sender, messageType: .invite, message: "private invite code")
+        let external = MessageResponse(
+            id: MessageID(12), chatId: source.chatId, clientGeneratedId: "external",
+            messageType: .text, sender: source.sender, createdAt: source.createdAt,
+            isEdited: true, message: "External reply", replyToMessage: externalInvite,
+            metadata: .init(linkPreviews: [
+                .init(url: "https://example.com/ready", status: .ready),
+                .init(url: "https://example.com/disabled", status: .disabled),
+                .init(url: "https://example.com/pending", status: .pending),
+            ])
+        ).replacingThreadReplyCount(6)
+        let destination = ConversationListItem.chat(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .group))
+        let model = ForwardDestinationPickerModel(
+            store: h.store, sources: [external, reply, nested], loadSources: nil)
+        model.start()
+        defer { model.stop() }
+        try await chooseForwardDestination(.conversation(destination), in: model)
+        XCTAssertNil(model.previewMessage, "No misleading nested content before consent")
+        XCTAssertTrue(model.previewRecords.isEmpty)
+        let confirmation = try XCTUnwrap(model.confirmation)
+        XCTAssertTrue(confirmation.nestedForward)
+        model.confirm(confirmation)
+        XCTAssertEqual(model.previewMessage?.messageType, .forwarded)
+        XCTAssertEqual(model.previewMessage?.sender.uid, 1)
+        XCTAssertEqual(
+            model.previewRecords.map(\.id), [MessageID(10), MessageID(11), MessageID(12)])
+        XCTAssertEqual(model.previewRecords[0].messageType, .placeholder)
+        XCTAssertEqual(model.previewRecords[1].replyToMessage?.messageType, .placeholder)
+        XCTAssertEqual(model.previewRecords[1].replyToMessage?.message, "nestedForward")
+        XCTAssertEqual(model.previewRecords[2].replyToMessage?.messageType, .placeholder)
+        XCTAssertEqual(model.previewRecords[2].replyToMessage?.message, "groupInvite")
+        XCTAssertNil(model.previewRecords[0].forwardedBundleId)
+        XCTAssertFalse(model.previewRecords[2].isEdited)
+        XCTAssertEqual(model.previewRecords[0].forwardedThreadReplyCount, 8)
+        XCTAssertEqual(model.previewRecords[2].forwardedThreadReplyCount, 6)
+        XCTAssertTrue(model.previewRecords.allSatisfy { $0.threadInfo == nil })
+        XCTAssertEqual(
+            model.previewRecords[2].metadata?.linkPreviews.map(\.status), [.ready, .disabled])
+        XCTAssertEqual(
+            model.previewMessage?.forwardedPreview?.messages.map(\.forwardedThreadReplyCount),
+            [8, nil, 6])
+        XCTAssertTrue(h.queue.pendingMessages(chatID: "chat").isEmpty)
+        model.changeDestination()
+        let single = ForwardDestinationPickerModel(
+            store: h.store, sources: [nested], loadSources: nil)
+        single.start()
+        defer { single.stop() }
+        try await chooseForwardDestination(.conversation(destination), in: single)
+        XCTAssertEqual(single.previewMessage?.chatId, "source")
+        XCTAssertEqual(single.previewMessage?.id, nested.id)
+        XCTAssertEqual(single.previewMessage?.forwardedBundleId, "bundle")
+        XCTAssertEqual(single.previewMessage?.sender.uid, 1)
+        XCTAssertEqual(single.previewMessage?.forwardedThreadReplyCount, 8)
+        XCTAssertNil(single.previewMessage?.threadInfo)
+    }
+
+    func testForwardPickerCommentStorageRetryDoesNotResendConfirmedForward() async throws {
+        let api = FakeChatAPI()
+        await api.setConversationPageMetadata(
+            group: .init(id: "chat", myRole: .admin, kind: .group))
+        let h = try await openDraftHarness(api: api)
+        h.store.currentUserProfile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":2,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        h.store.rememberSendDecision(true, for: .init(chatID: "chat"))
+        let source = try TimelineTestFixtures.message(id: 10, chatID: "source", at: 0)
+        let destination = ConversationListItem.chat(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .group))
+        let model = ForwardDestinationPickerModel(
+            store: h.store, sources: [source], loadSources: nil)
+        model.start()
+        defer { model.stop() }
+        try await chooseForwardDestination(.conversation(destination), in: model)
+        model.comment = "Comment"
+        h.probe.failEnqueue = true
+        let failed = expectation(description: "Comment storage failure keeps confirmed submission")
+        let idle = model.$isSubmitting.dropFirst().first(where: { !$0 })
+            .sink { _ in failed.fulfill() }
+        let completed = expectation(description: "Retry enqueues comment without forwarding again")
+        model.send { completed.fulfill() }
+        await api.waitForForwardRequests(1)
+        await api.finishForwardRequest(0, with: .success(.init(messageId: MessageID(20))))
+        await fulfillment(of: [failed], timeout: 5)
+        idle.cancel()
+        XCTAssertEqual(model.failure, .sendFailed)
+        XCTAssertTrue(model.targetChangeBlocked)
+        XCTAssertFalse(model.submitBlocked)
+        h.probe.failEnqueue = false
+        model.send { completed.fulfill() }
+        await fulfillment(of: [completed], timeout: 5)
+        let requests = await api.recordedForwardRequests()
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(h.queue.pendingMessages(chatID: "chat").map(\.body.message), ["Comment"])
+    }
+
+    func testForwardPickerSourceDeletionBlocksUnsentPreviewAndStopFencesLateReceipt() async throws {
+        let api = FakeChatAPI()
+        await api.setConversationPageMetadata(
+            group: .init(id: "chat", myRole: .admin, kind: .group))
+        let h = try await openDraftHarness(api: api)
+        h.store.currentUserProfile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":2,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        h.store.rememberSendDecision(true, for: .init(chatID: "chat"))
+        let source = try TimelineTestFixtures.message(id: 10, chatID: "source", at: 0)
+        let destination = ConversationListItem.chat(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .group))
+        let model = ForwardDestinationPickerModel(
+            store: h.store, sources: [source], loadSources: nil)
+        model.start()
+        defer { model.stop() }
+        try await chooseForwardDestination(.conversation(destination), in: model)
+        h.store.conversationMessages.apply(.messageDeleted(source.redactedForDeletion()))
+        XCTAssertEqual(model.failure, .stale)
+        XCTAssertNil(model.previewMessage)
+        XCTAssertTrue(model.submitBlocked)
+        var completions = 0
+        model.send { completions += 1 }
+        let unsent = await api.recordedForwardRequests()
+        XCTAssertTrue(unsent.isEmpty)
+        let other = try TimelineTestFixtures.message(id: 11, chatID: "source", at: 0)
+        let sending = ForwardDestinationPickerModel(
+            store: h.store, sources: [other], loadSources: nil)
+        sending.start()
+        try await chooseForwardDestination(.conversation(destination), in: sending)
+        sending.comment = "Must not leak after close"
+        sending.send { completions += 1 }
+        await api.waitForForwardRequests(1)
+        sending.stop()
+        await api.finishForwardRequest(0, with: .success(.init(messageId: MessageID(20))))
+        XCTAssertEqual(completions, 0)
+        XCTAssertTrue(h.queue.pendingMessages(chatID: "chat").isEmpty)
+    }
+
+    func testForwardPickerRemotePendingAudioRequiresConsentBeforePreviewButSavingDoesNot()
+        async throws
+    {
+        let h = try await openDraftHarness()
+        h.store.currentUserProfile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":2,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        let source = try TimelineTestFixtures.message(
+            id: 10, chatID: "source", at: 0, type: .audio, fields: ["audioPending": true])
+        let destination = ConversationListItem.chat(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .group))
+        let model = ForwardDestinationPickerModel(
+            store: h.store, sources: [source], loadSources: nil)
+        model.start()
+        defer { model.stop() }
+        try await chooseForwardDestination(.conversation(destination), in: model)
+        XCTAssertTrue(model.confirmation?.pendingAudio == true)
+        XCTAssertNil(model.previewMessage)
+        XCTAssertTrue(model.submitBlocked)
+        model.confirm(try XCTUnwrap(model.confirmation))
+        XCTAssertEqual(model.previewMessage?.messageType, .placeholder)
+        XCTAssertEqual(model.previewMessage?.message, "pendingAudio")
+        XCTAssertEqual(source.audioPending, true)
+        XCTAssertEqual(source.messageType, .audio)
+        model.changeDestination()
+        try await chooseForwardDestination(.saved, in: model)
+        XCTAssertNil(model.confirmation)
+        XCTAssertEqual(model.previewMessage?.messageType, .audio)
+        XCTAssertFalse(model.submitBlocked)
+        XCTAssertTrue(h.queue.pendingMessages(chatID: "chat").isEmpty)
+    }
+
+    func testForwardPickerDefiniteRejectionKeepsDestinationAndCommentAndAllowsChange() async throws
+    {
+        let api = FakeChatAPI()
+        await api.setConversationPageMetadata(
+            group: .init(id: "chat", myRole: .admin, kind: .group))
+        let h = try await openDraftHarness(api: api)
+        h.store.currentUserProfile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":2,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        let source = try TimelineTestFixtures.message(id: 10, chatID: "source", at: 0)
+        let destination = ConversationListItem.chat(
+            .init(id: "chat", unreadCount: 0, archived: false, kind: .group))
+        let model = ForwardDestinationPickerModel(
+            store: h.store, sources: [source], loadSources: nil)
+        model.start()
+        defer { model.stop() }
+        try await chooseForwardDestination(.conversation(destination), in: model)
+        model.comment = "Keep this comment"
+        let failed = expectation(description: "Definite rejection returns to editable preview")
+        let idle = model.$isSubmitting.dropFirst().first(where: { !$0 })
+            .sink { _ in failed.fulfill() }
+        model.send { XCTFail("A rejected forward must not complete") }
+        await api.waitForForwardRequests(1)
+        await api.finishForwardRequest(
+            0, with: .failure(APIError.http(status: 400, body: Data())))
+        await fulfillment(of: [failed], timeout: 5)
+        idle.cancel()
+        XCTAssertEqual(model.failure, .sendFailed)
+        XCTAssertNotNil(model.selectedTarget)
+        XCTAssertNotNil(model.previewMessage)
+        XCTAssertEqual(model.comment, "Keep this comment")
+        XCTAssertFalse(model.targetChangeBlocked)
+        XCTAssertFalse(model.commentBlocked)
+        XCTAssertFalse(model.submitBlocked)
+        model.changeDestination()
+        XCTAssertNil(model.selectedTarget)
+        XCTAssertEqual(model.comment, "Keep this comment")
+        XCTAssertTrue(h.queue.pendingMessages(chatID: "chat").isEmpty)
     }
 
     func testForwardPickerExplicitSaveNeverTogglesAlreadySavedSourceOff() async throws {
@@ -6278,6 +6686,32 @@ private final class DraftStorageProbe {
 }
 
 actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionProviding {
+    private var forwardRequests: [SendForwardParams] = []
+    private var pendingForwards: [Int: CheckedContinuation<SendForwardResponse, Error>] = [:]
+    private var forwardObservers: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    func sendForward(_ params: SendForwardParams) async throws -> SendForwardResponse {
+        let index = forwardRequests.count
+        forwardRequests.append(params)
+        return try await withCheckedThrowingContinuation {
+            pendingForwards[index] = $0
+            for count in forwardObservers.keys.filter({ $0 <= forwardRequests.count }) {
+                forwardObservers.removeValue(forKey: count)?.resume()
+            }
+        }
+    }
+
+    func waitForForwardRequests(_ count: Int) async {
+        if forwardRequests.count >= count { return }
+        await withCheckedContinuation { forwardObservers[count] = $0 }
+    }
+
+    func finishForwardRequest(_ index: Int, with result: Result<SendForwardResponse, Error>) {
+        pendingForwards.removeValue(forKey: index)?.resume(with: result)
+    }
+
+    func recordedForwardRequests() -> [SendForwardParams] { forwardRequests }
+
     private var friendRequestsResponse: FriendRequestsResponse?
     private(set) var friendRequestArchivedQueries: [Bool] = []
 

@@ -638,11 +638,17 @@
             viewport.frame = CGRect(
                 x: 16, y: mediaTop, width: max(1, bounds.width - 32),
                 height: max(1, bounds.height - mediaTop - 68))
-            closeButton.frame = CGRect(x: 16, y: headerTop + 2, width: 44, height: 44)
+            // The native viewer keeps AppKit controls for its native focus and menus,
+            // but uses the same header diameter as the SwiftUI controls.
+            let controlSize = CircularHeaderIcon.diameter
+            let controlY = headerTop + (48 - controlSize) / 2
+            let trailingX = max(72, bounds.width - 16 - controlSize)
+            closeButton.frame = CGRect(x: 16, y: controlY, width: controlSize, height: controlSize)
             moreButton.frame = CGRect(
-                x: max(72, bounds.width - 60), y: headerTop + 2, width: 44, height: 44)
+                x: trailingX, y: controlY, width: controlSize, height: controlSize)
             loopButton.frame = CGRect(
-                x: max(72, bounds.width - 112), y: headerTop + 2, width: 44, height: 44)
+                x: max(72, trailingX - controlSize - 8), y: controlY,
+                width: controlSize, height: controlSize)
             let headerWidth = min(360, max(0, bounds.width - 248))
             headerBackground.frame = CGRect(
                 x: (bounds.width - headerWidth) / 2, y: headerTop, width: headerWidth, height: 48)
@@ -658,8 +664,16 @@
             previousButton.frame = CGRect(x: 16, y: bounds.midY - 20, width: 40, height: 40)
             nextButton.frame = CGRect(
                 x: max(16, bounds.width - 56), y: bounds.midY - 20, width: 40, height: 40)
-            for surface in buttonGlassSurfaces {
-                surface.glass.frame = surface.button.frame
+            if #available(macOS 26, *) {
+                for surface in buttonGlassSurfaces {
+                    surface.glass.frame = surface.button.frame
+                    (surface.glass as? NSGlassEffectView)?.cornerRadius =
+                        surface.button.bounds.width / 2
+                }
+            } else {
+                for button in [closeButton, moreButton, loopButton] {
+                    button.layer?.cornerRadius = controlSize / 2
+                }
             }
             fileNameLabel.frame = CGRect(
                 x: 32, y: max(64, bounds.height - 37), width: max(0, bounds.width - 64), height: 20)

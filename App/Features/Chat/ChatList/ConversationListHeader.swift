@@ -28,7 +28,7 @@ struct ConversationListHeader<Account: View, Actions: View>: View {
     private var wideHeader: some View {
         HStack(spacing: 8) {
             leadingControl
-                .frame(width: 44, height: 44)
+                .frame(width: CircularHeaderIcon.diameter, height: CircularHeaderIcon.diameter)
             HStack(spacing: 7) {
                 if isUpdating {
                     ProgressView().controlSize(.small)
@@ -51,7 +51,6 @@ struct ConversationListHeader<Account: View, Actions: View>: View {
                 actions()
                     .labelStyle(.iconOnly)
                     .font(.system(size: 20))
-                    .frame(width: 44, height: 44)
             }
         }
         .padding(.horizontal, 8)
@@ -64,17 +63,20 @@ struct ConversationListHeader<Account: View, Actions: View>: View {
     private var compactHeader: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                leadingControl
-                    .frame(width: 44, height: 44)
-                    .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
-                    .frame(width: 52, height: 52)
+                Group {
+                    if onBack == nil {
+                        leadingControl
+                            .frame(width: 44, height: 44)
+                            .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
+                    } else {
+                        leadingControl
+                    }
+                }
+                .frame(width: 52, height: 52)
                 Spacer(minLength: 0)
                 if onBack == nil {
                     actions()
                         .labelStyle(.iconOnly)
-                        .font(.system(size: 22, weight: .regular))
-                        .frame(width: 44, height: 44)
-                        .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
                         .frame(width: 52, height: 52)
                 } else {
                     Color.clear
@@ -114,13 +116,8 @@ struct ConversationListHeader<Account: View, Actions: View>: View {
     @ViewBuilder
     private var leadingControl: some View {
         if let onBack {
-            Button(action: onBack) {
-                Image(systemName: "chevron.backward")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel("Back to chats")
+            CircularHeaderButton(systemImage: "chevron.backward", action: onBack)
+                .accessibilityLabel("Back to chats")
         } else {
             account()
                 .labelStyle(.iconOnly)

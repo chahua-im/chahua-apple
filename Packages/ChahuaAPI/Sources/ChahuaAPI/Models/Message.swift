@@ -19,6 +19,7 @@ public struct MessageResponse: Codable, Hashable, Sendable {
     public private(set) var isDeleted: Bool
     public private(set) var hasAttachments: Bool
     public private(set) var attachments: [AttachmentResponse]
+    public private(set) var audioPending: Bool?
     public private(set) var reactions: [ReactionSummary]
     /// Missing wire values decode as an empty array.
     public private(set) var mentions: [MentionInfo]
@@ -28,6 +29,8 @@ public struct MessageResponse: Codable, Hashable, Sendable {
     public private(set) var replyToMessage: MessagePreview?
     public private(set) var sticker: MessageStickerResponse?
     public private(set) var threadInfo: ThreadInfo?
+    /// Display-only reply count captured from the forwarded source.
+    public private(set) var forwardedThreadReplyCount: Int64?
     public private(set) var forwardedFrom: ForwardedFromInfo?
     public private(set) var forwardedBundleId: String?
     public private(set) var forwardedPreview: ForwardedMessagesPreviewResponse?
@@ -44,7 +47,8 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         forwardedFrom: ForwardedFromInfo? = nil, forwardedBundleId: String? = nil,
         forwardedPreview: ForwardedMessagesPreviewResponse? = nil,
         systemKind: SystemMessageKind? = nil, systemLinks: SystemMessageLinks? = nil,
-        metadata: MessageMetadataResponse? = nil
+        metadata: MessageMetadataResponse? = nil, audioPending: Bool? = nil,
+        forwardedThreadReplyCount: Int64? = nil
     ) {
         self.id = id
         self.chatId = chatId
@@ -56,6 +60,7 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         self.isDeleted = isDeleted
         self.hasAttachments = hasAttachments
         self.attachments = attachments
+        self.audioPending = audioPending
         self.reactions = reactions
         self.mentions = mentions
         self.message = message
@@ -64,6 +69,7 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         self.replyToMessage = replyToMessage
         self.sticker = sticker
         self.threadInfo = threadInfo
+        self.forwardedThreadReplyCount = forwardedThreadReplyCount
         self.forwardedFrom = forwardedFrom
         self.forwardedBundleId = forwardedBundleId
         self.forwardedPreview = forwardedPreview
@@ -83,6 +89,7 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         isDeleted = try container.decode(Bool.self, forKey: .isDeleted)
         hasAttachments = try container.decode(Bool.self, forKey: .hasAttachments)
         attachments = try container.decode([AttachmentResponse].self, forKey: .attachments)
+        audioPending = try container.decodeIfPresent(Bool.self, forKey: .audioPending)
         reactions = try container.decode([ReactionSummary].self, forKey: .reactions)
         mentions = try container.decodeIfPresent([MentionInfo].self, forKey: .mentions) ?? []
         message = try container.decodeIfPresent(String.self, forKey: .message)
@@ -91,6 +98,8 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         replyToMessage = try container.decodeIfPresent(MessagePreview.self, forKey: .replyToMessage)
         sticker = try container.decodeIfPresent(MessageStickerResponse.self, forKey: .sticker)
         threadInfo = try container.decodeIfPresent(ThreadInfo.self, forKey: .threadInfo)
+        forwardedThreadReplyCount = try container.decodeIfPresent(
+            Int64.self, forKey: .forwardedThreadReplyCount)
         forwardedFrom = try container.decodeIfPresent(
             ForwardedFromInfo.self, forKey: .forwardedFrom)
         forwardedBundleId = try container.decodeIfPresent(String.self, forKey: .forwardedBundleId)
@@ -149,11 +158,13 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         copy.sticker = nil
         copy.hasAttachments = false
         copy.attachments = []
+        copy.audioPending = nil
         copy.reactions = []
         copy.mentions = []
         copy.forwardedFrom = nil
         copy.forwardedBundleId = nil
         copy.forwardedPreview = nil
+        copy.forwardedThreadReplyCount = nil
         copy.systemKind = nil
         copy.systemLinks = nil
         return copy

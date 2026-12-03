@@ -1418,7 +1418,7 @@ struct AuthenticatedShell: View {
     }
 
     private var creationButton: some View {
-        Menu {
+        CircularHeaderMenu(systemImage: "plus") {
             if canCreateGroup {
                 Button("Create Group", systemImage: "person.3") {
                     guard canCreateGroup else { return }
@@ -1427,19 +1427,7 @@ struct AuthenticatedShell: View {
             }
             Button("Add Friend", systemImage: "person.badge.plus") { setFeature(.addFriend) }
             Button("Join with Link", systemImage: "link") { setFeature(.joinGroup("")) }
-        } label: {
-            Image(systemName: "plus")
-                #if os(macOS)
-                    .font(.system(size: 18))
-                    .frame(width: 32, height: 32)
-                #else
-                    .font(.system(size: 20))
-                    .frame(width: 44, height: 44)
-                #endif
-                .contentShape(Circle())
         }
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
         .accessibilityLabel("New conversation")
         .help("New conversation")
     }

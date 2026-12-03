@@ -416,9 +416,11 @@ import ChahuaAPI
             add(capture)
 
             for remaining in [1, 0] {
-                // The thread's Back target: sidebar + 16pt inset + half of 44pt.
+                // Back is centered in the shared circle after the sidebar and 16pt inset.
                 let point = host.view.convert(
-                    NSPoint(x: 338, y: host.view.isFlipped ? 36 : host.view.bounds.height - 36),
+                    NSPoint(
+                        x: 316 + CircularHeaderIcon.diameter / 2,
+                        y: host.view.isFlipped ? 36 : host.view.bounds.height - 36),
                     to: nil)
                 let timestamp = ProcessInfo.processInfo.systemUptime
                 let release = try XCTUnwrap(

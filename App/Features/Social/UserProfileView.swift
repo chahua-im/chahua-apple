@@ -120,29 +120,16 @@ struct UserProfileView: View {
         .background(profileBackground.ignoresSafeArea())
         .overlay(alignment: .topLeading) {
             if usesCompactProfileCard, let onClose {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(.primary.opacity(0.05), in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close")
-                .padding(4)
+                CircularHeaderButton(systemImage: "xmark", action: onClose)
+                    .accessibilityLabel("Close")
+                    .padding(4)
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if !usesCompactProfileCard, let onClose {
                 HStack {
-                    Button("Close", systemImage: "xmark", action: onClose)
-                        .labelStyle(.iconOnly)
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        .buttonStyle(.plain)
+                    CircularHeaderButton(systemImage: "xmark", action: onClose)
+                        .accessibilityLabel("Close")
                     Spacer()
                 }
                 .padding(.horizontal, 12)

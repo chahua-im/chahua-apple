@@ -22,25 +22,23 @@ struct ForwardDestinationPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     private let onPrepared: () -> Void
+    @Binding private var availableHeight: CGFloat
     @ObservedObject private var store: ChatStore
-    #if os(iOS)
-        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
+    @State private var pickerHeight: CGFloat = 560
+    @State private var previewHeight: CGFloat = 0
 
     init(
         store: ChatStore, sources: [MessageResponse], sourceTitle: String? = nil,
         loadSources: (@MainActor () async throws -> [MessageResponse])? = nil,
+        availableHeight: Binding<CGFloat>,
         onPrepared: @escaping () -> Void
     ) {
         self.store = store
         self.onPrepared = onPrepared
+        _availableHeight = availableHeight
         _model = StateObject(
             wrappedValue: ForwardDestinationPickerModel(
                 store: store, sources: sources, loadSources: loadSources, sourceTitle: sourceTitle))
-    }
-
-    private var previewHeight: CGFloat {
-        min(560, 300 + CGFloat(min(model.messageCount, 3)) * 72)
     }
 
     var body: some View {
@@ -53,18 +51,21 @@ struct ForwardDestinationPicker: View {
             onCompleted: {
                 onPrepared()
                 dismiss()
+            },
+            onContentHeightChange: { isPreview, height in
+                if isPreview {
+                    previewHeight = height
+                } else if height > 0 {
+                    pickerHeight = height
+                }
             }
         )
-        #if os(macOS)
-            // A List has no useful ideal height in a macOS sheet; without
-            // explicit geometry AppKit collapses it down to toolbar chrome.
-            .frame(width: 420, height: model.selectedTarget == nil ? 560 : previewHeight)
-        #else
-            .frame(idealWidth: 480, idealHeight: 640)
-            .presentationDetents(
-                model.selectedTarget == nil || horizontalSizeClass == .regular
-                    ? [.large] : [.height(previewHeight), .large])
-        #endif
+        .modifier(
+            ForwardSheetSizing(
+                contentHeight: model.selectedTarget == nil ? pickerHeight : previewHeight,
+                isPreview: model.selectedTarget != nil, availableHeight: availableHeight,
+                initialPreviewHeight: pickerHeight)
+        )
         .alert(
             "Replace unavailable content?",
             isPresented: Binding(
@@ -73,12 +74,7 @@ struct ForwardDestinationPicker: View {
             presenting: model.confirmation
         ) { confirmation in
             Button("Cancel", role: .cancel) { model.cancelConfirmation() }
-            Button("Continue") {
-                model.confirm(confirmation) {
-                    onPrepared()
-                    dismiss()
-                }
-            }
+            Button("Forward anyway") { model.confirm(confirmation) }
         } message: {
             Text($0.prompt)
         }
@@ -108,7 +104,7 @@ struct ForwardDestinationPicker: View {
 final class ForwardDestinationPickerModel: ObservableObject {
     enum Failure: Error, LocalizedError, Equatable {
         case unavailable, stale, tooMany, topicUnavailable, threadNotDownloaded
-        case loadFailed, sendFailed
+        case loadFailed, sendFailed, networkError, busy, serviceUnavailable
         case restricted(SpeakingMode)
         case groupChatWriteRestricted
 
@@ -133,6 +129,13 @@ final class ForwardDestinationPickerModel: ObservableObject {
                     "Could not reload the messages. Choose a destination to retry.")
             case .sendFailed:
                 AppLanguage.localized("Could not forward these messages. Try again.")
+            case .networkError:
+                AppLanguage.localized(
+                    "Could not confirm forwarding. Check your connection and try again.")
+            case .busy:
+                AppLanguage.localized("Forwarding is busy. Try again.")
+            case .serviceUnavailable:
+                AppLanguage.localized("Forwarding is temporarily unavailable. Try again.")
             case .restricted(let mode):
                 mode.restrictionExplanation
             case .groupChatWriteRestricted:
@@ -142,10 +145,14 @@ final class ForwardDestinationPickerModel: ObservableObject {
     }
 
     struct Confirmation {
+        let id = UUID()
         let target: ForwardDestination
         let sources: [MessageResponse]
-        let pendingAudio: Bool
-        let nestedForward: Bool
+        let replacements: [String: String]
+        let pendingReplacements: [String: String]
+
+        var pendingAudio: Bool { pendingReplacements.values.contains("pendingAudio") }
+        var nestedForward: Bool { pendingReplacements.values.contains("nestedForward") }
 
         var prompt: String {
             if pendingAudio && nestedForward {
@@ -172,6 +179,17 @@ final class ForwardDestinationPickerModel: ObservableObject {
     @Published private(set) var chatsLoading = false
     @Published private(set) var threadsLoading = false
     @Published private(set) var isLoadingSavedPage = false
+    @Published var comment = ""
+    @Published private(set) var previewMessage: MessageResponse?
+    @Published private(set) var previewRecords: [MessageResponse] = []
+    @Published private var submission: Submission?
+    @Published private var targetRejected = false
+
+    private struct Submission {
+        let params: SendForwardParams
+        let comment: String
+        var confirmed = false
+    }
 
     private let store: ChatStore
     private let sources: [MessageResponse]
@@ -183,12 +201,18 @@ final class ForwardDestinationPickerModel: ObservableObject {
     private var threadTask: Task<Void, Never>?
     private var savedPageTask: Task<Void, Never>?
     private var selectionTask: Task<Void, Never>?
+    private var completionTask: Task<Void, Never>?
     private var observation: AnyCancellable?
+    private var accessObservation: AnyCancellable?
     private var removedIDs = Set<MessageID>()
     private var resolvedSources: [MessageResponse] = []
     private var generation = 0
     private var isOpen = false
     private var didPrepare = false
+    private var replacements: [String: String] = [:]
+    private var confirmedPlaceholders: [String: String] = [:]
+    private var onCompleted: (() -> Void)?
+    private var isCompleting = false
 
     init(
         store: ChatStore, sources: [MessageResponse],
@@ -226,6 +250,9 @@ final class ForwardDestinationPickerModel: ObservableObject {
             return store.canFetchHistory
                 ? nil : AppLanguage.localized("Saved Messages requires a connection.")
         case .conversation(let destination):
+            if targetRejected {
+                return AppLanguage.localized("Sending is not allowed in this conversation.")
+            }
             if groupChatWriteRestricted(for: destination) {
                 return AppLanguage.localized("Your user group cannot post in group chats.")
             }
@@ -252,9 +279,29 @@ final class ForwardDestinationPickerModel: ObservableObject {
     }
 
     var submitBlocked: Bool {
-        guard !selectionBlocked, destinationIssue == nil, let selectedTarget else { return true }
-        if case .conversation = selectedTarget { return store.outgoingQueue.storageState != .ready }
+        if submission != nil {
+            return !current(generation) || didPrepare || isSubmitting || confirmation != nil
+        }
+        if selectionBlocked || destinationIssue != nil || previewMessage == nil { return true }
+        if case .conversation = selectedTarget {
+            return !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && store.outgoingQueue.storageState != .ready
+        }
         return false
+    }
+
+    var targetChangeBlocked: Bool { selectionBlocked || submission != nil }
+    var commentBlocked: Bool {
+        guard case .conversation = selectedTarget else { return true }
+        return targetChangeBlocked || previewMessage == nil || destinationIssue != nil
+    }
+
+    var sendFailureDescription: String? {
+        switch failure {
+        case .sendFailed, .networkError, .busy, .serviceUnavailable:
+            return failure?.localizedDescription
+        default: return nil
+        }
     }
 
     func restoreSelectedDestinationDecision() async {
@@ -306,6 +353,10 @@ final class ForwardDestinationPickerModel: ObservableObject {
         observation = store.conversationMessages.changes.sink { [weak self] change in
             self?.receive(change)
         }
+        accessObservation = store.chatAccessInvalidations.sink { [weak self] chatID in
+            guard let self, chatID == self.sources.first?.chatId else { return }
+            self.invalidateSource()
+        }
         retryChats()
         retryThreads()
     }
@@ -317,6 +368,7 @@ final class ForwardDestinationPickerModel: ObservableObject {
         threadTask?.cancel()
         savedPageTask?.cancel()
         selectionTask?.cancel()
+        completionTask?.cancel()
         chatTask = nil
         threadTask = nil
         savedPageTask = nil
@@ -327,7 +379,11 @@ final class ForwardDestinationPickerModel: ObservableObject {
         isResolving = false
         isSubmitting = false
         observation = nil
+        accessObservation = nil
         confirmation = nil
+        completionTask = nil
+        onCompleted = nil
+        isCompleting = false
     }
 
     private func current(_ token: Int) -> Bool {
@@ -391,7 +447,7 @@ final class ForwardDestinationPickerModel: ObservableObject {
     }
 
     func choose(_ target: ForwardDestination) {
-        guard !selectionBlocked else { return }
+        guard !targetChangeBlocked else { return }
         if case .saved = target, !store.canFetchHistory { return }
         if case .conversation(let destination) = target,
             groupChatWriteRestricted(for: destination)
@@ -424,6 +480,9 @@ final class ForwardDestinationPickerModel: ObservableObject {
                 self.resolvedSources = selection.sorted { $0.id < $1.id }
                 self.failure = nil
                 self.selectedTarget = target
+                self.targetRejected = false
+                self.replacements = self.localReplacements(selection, target: target)
+                self.requestConfirmationOrPreview()
             } catch {
                 guard self.current(token), self.failure != .stale else { return }
                 self.failure = error as? Failure ?? .loadFailed
@@ -432,55 +491,172 @@ final class ForwardDestinationPickerModel: ObservableObject {
     }
 
     func changeDestination() {
-        guard !isResolving, !isSubmitting else { return }
+        guard !targetChangeBlocked else { return }
         selectedTarget = nil
         confirmation = nil
+        previewMessage = nil
+        previewRecords = []
+        replacements = [:]
+        confirmedPlaceholders = [:]
+        targetRejected = false
         if failure != .stale { failure = nil }
     }
 
     func send(onCompleted: @escaping () -> Void) {
         guard !submitBlocked, let target = selectedTarget else { return }
-        let selection = previewSources
-        let pendingAudio = selection.contains(where: isPendingAudio)
-        let nestedForward =
-            selection.count > 1
-            && selection.contains {
-                $0.messageType == .forwarded
-                    && $0.forwardedPreview?.containsForwardedMessages == true
-            }
-        if case .conversation = target, pendingAudio || nestedForward {
-            confirmation = Confirmation(
-                target: target, sources: selection,
-                pendingAudio: pendingAudio, nestedForward: nestedForward)
+        self.onCompleted = onCompleted
+        failure = nil
+        if submission?.confirmed == true {
+            confirmSubmission()
             return
         }
+        let previous = submission != nil
+        if case .conversation(let destination) = target, submission == nil,
+            let first = previewSources.first
+        {
+            submission = Submission(
+                params: SendForwardParams(
+                    clientGeneratedId: UUID().uuidString, chatId: destination.id.chatID,
+                    threadId: destination.id.threadID, sourceChatId: first.chatId,
+                    messageIds: previewSources.map(\.id),
+                    confirmedPlaceholders: confirmedPlaceholders),
+                comment: comment.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         let token = generation
-        // Block duplicate activation before the task gets a main-actor turn.
         isSubmitting = true
         selectionTask = Task { [weak self] in
             guard let self else { return }
-            await submit(
-                target, sources: selection, allowPlaceholders: false,
-                token: token, onPrepared: onCompleted)
+            await submit(target, retrying: previous, token: token)
             if current(token) { selectionTask = nil }
         }
     }
 
-    func cancelConfirmation() { confirmation = nil }
-
-    func confirm(_ value: Confirmation, onPrepared: @escaping () -> Void) {
-        guard current(generation), !isSubmitting, !didPrepare, failure != .stale else { return }
+    func cancelConfirmation() {
+        guard confirmation != nil else { return }
         confirmation = nil
-        guard !submitBlocked else { return }
-        let token = generation
-        isSubmitting = true
-        selectionTask = Task { [weak self] in
-            guard let self else { return }
-            await self.submit(
-                value.target, sources: value.sources, allowPlaceholders: true,
-                token: token, onPrepared: onPrepared)
-            if self.current(token) { self.selectionTask = nil }
+        changeDestination()
+    }
+
+    /// Consent changes the preview; sending always requires a separate Send activation.
+    func confirm(_ value: Confirmation) {
+        guard current(generation), !isSubmitting, !didPrepare, failure != .stale,
+            confirmation?.id == value.id
+        else { return }
+        confirmedPlaceholders = value.replacements
+        confirmation = nil
+        rebuildPreview()
+    }
+
+    private func localReplacements(
+        _ selection: [MessageResponse], target: ForwardDestination
+    ) -> [String: String] {
+        guard case .conversation = target else { return [:] }
+        return Dictionary(
+            uniqueKeysWithValues: selection.compactMap { source in
+                let reason =
+                    source.audioPending == true
+                    ? "pendingAudio"
+                    : store.outgoingQueue.forwardPlaceholderReason(
+                        for: source, merging: selection.count > 1)
+                return reason.map { (source.id.description, $0) }
+            })
+    }
+
+    private func requestConfirmationOrPreview() {
+        guard let selectedTarget else { return }
+        let pending = replacements.filter { confirmedPlaceholders[$0.key] != $0.value }
+        if !pending.isEmpty {
+            previewMessage = nil
+            previewRecords = []
+            confirmation = Confirmation(
+                target: selectedTarget, sources: previewSources, replacements: replacements,
+                pendingReplacements: pending)
+        } else {
+            rebuildPreview()
         }
+    }
+
+    private func rebuildPreview() {
+        guard selectedTarget != nil, let profile = store.currentUserProfile,
+            !previewSources.isEmpty, failure != .stale, failure != .unavailable
+        else {
+            previewMessage = nil
+            previewRecords = []
+            return
+        }
+        let single = previewSources.count == 1
+        var records = previewSources.map { sanitized($0, single: single) }
+        if !single {
+            let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.replyPreview) })
+            records = records.map { record in
+                guard let quote = record.replyToMessage else { return record }
+                return copy(record, reply: byID[quote.id] ?? sanitizedQuote(quote))
+            }
+        }
+        previewRecords = single ? [] : records
+        previewMessage =
+            PendingOutgoingMessage(
+                chatID: previewSources[0].chatId,
+                clientGeneratedID: "forward-preview",
+                body: .init(messageType: .text, clientGeneratedId: "forward-preview"),
+                enqueuedAt: Date(), senderID: profile.uid,
+                sender: User(
+                    uid: profile.uid, gender: profile.gender, name: profile.username,
+                    avatarUrl: profile.avatarUrl, userGroup: profile.userGroup),
+                phase: .queued(blockedBy: nil),
+                forwardRequest: .init(
+                    sourceChatID: previewSources[0].chatId, sources: records,
+                    allowPlaceholders: !confirmedPlaceholders.isEmpty)
+            ).optimisticMessage
+    }
+
+    private func sanitized(_ source: MessageResponse, single: Bool) -> MessageResponse {
+        let source =
+            replacements[source.id.description].map {
+                ForwardPlaceholderProjection.replacing(source, reason: $0)
+            } ?? source
+        let links =
+            source.metadata?.linkPreviews.filter {
+                $0.status == .ready || $0.status == .disabled
+            } ?? []
+        let origin =
+            single
+            ? source.forwardedFrom.map {
+                ForwardedFromInfo(
+                    sender: $0.sender, originalChatId: $0.originalChatId,
+                    originalMessageId: $0.originalMessageId,
+                    originalReplyTo: $0.originalReplyTo.map(sanitizedQuote))
+            } : nil
+        return MessageResponse(
+            id: source.id, chatId: source.chatId, clientGeneratedId: source.clientGeneratedId,
+            messageType: source.messageType, sender: source.sender, createdAt: source.createdAt,
+            isDeleted: source.isDeleted, hasAttachments: source.hasAttachments,
+            attachments: source.attachments, mentions: source.mentions, message: source.message,
+            replyToMessage: source.replyToMessage.map(sanitizedQuote), sticker: source.sticker,
+            forwardedFrom: origin, forwardedBundleId: source.forwardedBundleId,
+            forwardedPreview: source.forwardedPreview,
+            metadata: links.isEmpty ? nil : .init(linkPreviews: links),
+            forwardedThreadReplyCount: source.forwardedThreadReplyCount
+                ?? source.threadInfo?.replyCount)
+    }
+
+    private func sanitizedQuote(_ quote: MessagePreview) -> MessagePreview {
+        guard quote.messageType == .invite else { return quote }
+        return MessagePreview(
+            id: quote.id, clientGeneratedId: quote.clientGeneratedId, createdAt: quote.createdAt,
+            sender: quote.sender, messageType: .placeholder, isDeleted: quote.isDeleted,
+            message: quote.isDeleted ? nil : "groupInvite")
+    }
+
+    private func copy(_ source: MessageResponse, reply: MessagePreview?) -> MessageResponse {
+        MessageResponse(
+            id: source.id, chatId: source.chatId, clientGeneratedId: source.clientGeneratedId,
+            messageType: source.messageType, sender: source.sender, createdAt: source.createdAt,
+            isDeleted: source.isDeleted, hasAttachments: source.hasAttachments,
+            attachments: source.attachments, mentions: source.mentions, message: source.message,
+            replyToMessage: reply, sticker: source.sticker, forwardedFrom: source.forwardedFrom,
+            forwardedBundleId: source.forwardedBundleId, forwardedPreview: source.forwardedPreview,
+            metadata: source.metadata, forwardedThreadReplyCount: source.forwardedThreadReplyCount)
     }
 
     private func resolveSources(token: Int) async throws -> [MessageResponse] {
@@ -523,61 +699,151 @@ final class ForwardDestinationPickerModel: ObservableObject {
         }
     }
 
-    private func isPendingAudio(_ message: MessageResponse) -> Bool {
-        store.outgoingQueue.forwardPlaceholderReason(for: message, merging: false) == "pendingAudio"
-    }
-
-    private func submit(
-        _ target: ForwardDestination, sources selection: [MessageResponse],
-        allowPlaceholders: Bool, token: Int, onPrepared: @escaping () -> Void
-    ) async {
-        guard current(token), !didPrepare, failure != .stale else { return }
-        defer { if current(token) { isSubmitting = false } }
+    private func submit(_ target: ForwardDestination, retrying: Bool, token: Int) async {
+        guard current(token), !didPrepare else { return }
+        defer { if current(token), !isCompleting { isSubmitting = false } }
+        var attempted = false
         do {
-            try validate(selection)
             switch target {
             case .saved:
-                for message in selection {
+                try validate(previewSources)
+                for message in previewSources {
                     guard current(token), store.canFetchHistory else { throw Failure.sendFailed }
-                    try validate(selection)
+                    try validate(previewSources)
                     try await store.savedMessages.save(message)
                 }
+                guard current(token) else { return }
+                didPrepare = true
+                onCompleted?()
             case .conversation(let destination):
-                guard !groupChatWriteRestricted(for: destination) else {
-                    throw Failure.groupChatWriteRestricted
-                }
-                try await store.prepareForwardDestination(destination.id)
-                guard current(token) else { throw CancellationError() }
-                if loadSources != nil, !store.canFetchHistory {
-                    let saved = try await resolveSources(token: token)
-                    guard Set(saved.map(\.id)) == Set(selection.map(\.id)) else {
-                        throw Failure.stale
+                guard let submission else { return }
+                if !retrying {
+                    try validate(previewSources)
+                    guard !groupChatWriteRestricted(for: destination) else {
+                        throw Failure.groupChatWriteRestricted
                     }
+                    try await store.prepareForwardDestination(destination.id)
+                    guard current(token) else { return }
+                    try validate(previewSources)
                 }
-                guard current(token) else { throw CancellationError() }
-                try validate(selection)
-                guard !groupChatWriteRestricted(for: destination) else {
-                    throw Failure.groupChatWriteRestricted
-                }
-                try await store.outgoingQueue.enqueueForward(
-                    chatID: destination.id.chatID, threadID: destination.id.threadID,
-                    sources: selection, allowPlaceholders: allowPlaceholders)
+                guard current(token) else { return }
+                attempted = true
+                _ = try await store.sendForward(submission.params)
+                guard current(token), self.submission?.params == submission.params else { return }
+                confirmSubmission()
             }
-            guard current(token) else { return }
-            didPrepare = true
-            onPrepared()
         } catch {
-            guard current(token), failure != .stale else { return }
-            if (error as? APIError)?.isGroupChatWriteRestricted == true {
-                failure = .groupChatWriteRestricted
-            } else if case .groupChatWriteRestricted? = error as? SpeakingWriteError {
-                failure = .groupChatWriteRestricted
-            } else if let mode = (error as? APIError)?.speakingRestriction
-                ?? (error as? SpeakingWriteError)?.speakingRestriction
-            {
-                failure = .restricted(mode)
-            } else {
+            guard current(token), !didPrepare, submission?.confirmed != true else { return }
+            if case .saved = target {
                 failure = error as? Failure ?? .sendFailed
+                return
+            }
+            handleSendFailure(error, retrying: retrying, attempted: attempted)
+        }
+    }
+
+    private func handleSendFailure(_ error: Error, retrying: Bool, attempted: Bool) {
+        let api = error as? APIError
+        var status: Int?
+        var required: [String: String]?
+        if case .http(let code, let data) = api {
+            status = code
+            if code == 400,
+                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let byID = object["forwardPlaceholdersById"] as? [String: String]
+            {
+                let ids = Set(previewSources.map { $0.id.description })
+                required = byID.filter {
+                    ids.contains($0.key) && ["pendingAudio", "nestedForward"].contains($0.value)
+                }
+            }
+        }
+        let needsConsent = required?.contains { confirmedPlaceholders[$0.key] != $0.value } == true
+        let rejected = status == 403 || status == 404
+        let gone = status == 410
+        let uncertain: Bool
+        switch api {
+        case .transport, .unavailable, .unexpectedResponse, .decoding: uncertain = true
+        case .http(let code, _): uncertain = code >= 500
+        case nil: uncertain = !(error is SpeakingWriteError) && !(error is Failure)
+        default: uncertain = false
+        }
+        if !attempted || gone || status == 409 || rejected || needsConsent
+            || (!retrying && !uncertain)
+        {
+            submission = nil
+        }
+        if needsConsent, let required {
+            failure = nil
+            replacements = required
+            requestConfirmationOrPreview()
+        } else if gone {
+            failure = .stale
+            previewMessage = nil
+            previewRecords = []
+        } else if api?.isGroupChatWriteRestricted == true {
+            targetRejected = true
+            failure = .groupChatWriteRestricted
+        } else if case .groupChatWriteRestricted? = error as? SpeakingWriteError {
+            failure = .groupChatWriteRestricted
+        } else if let mode = api?.speakingRestriction
+            ?? (error as? SpeakingWriteError)?.speakingRestriction
+        {
+            targetRejected = rejected
+            failure = .restricted(mode)
+        } else if rejected {
+            targetRejected = true
+            failure = .sendFailed
+        } else {
+            switch api {
+            case .transport: failure = .networkError
+            case .unavailable: failure = .serviceUnavailable
+            case .http(let code, _) where code == 429: failure = .busy
+            case .http(let code, _) where code >= 500: failure = .serviceUnavailable
+            default: failure = error as? Failure ?? .sendFailed
+            }
+            if failure == .stale || failure == .unavailable {
+                previewMessage = nil
+                previewRecords = []
+            }
+        }
+    }
+
+    /// RPC replies and matching realtime delivery race; only one may append the comment.
+    private func confirmSubmission() {
+        guard current(generation), !didPrepare, !isCompleting, var submission else { return }
+        submission.confirmed = true
+        self.submission = submission
+        isCompleting = true
+        isSubmitting = true
+        failure = nil
+        let token = generation
+        completionTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if current(token) {
+                    isCompleting = false
+                    isSubmitting = false
+                    completionTask = nil
+                }
+            }
+            do {
+                if !submission.comment.isEmpty, store.outgoingQueue.storageState != .ready {
+                    await store.retryLocalStorage()
+                    guard current(token) else { return }
+                }
+                if !submission.comment.isEmpty {
+                    try await store.outgoingQueue.enqueueIndependentText(
+                        chatID: submission.params.chatId, threadID: submission.params.threadId,
+                        text: submission.comment)
+                }
+                guard current(token), !didPrepare else { return }
+                didPrepare = true
+                self.submission = nil
+                onCompleted?()
+            } catch {
+                guard current(token) else { return }
+                failure = .sendFailed
             }
         }
     }
@@ -589,6 +855,18 @@ final class ForwardDestinationPickerModel: ObservableObject {
         switch change {
         case .reset:
             stop()
+            return
+        case .syncHistoryInvalidated(let chatID, let purge):
+            if purge, chatID == sources.first?.chatId { invalidateSource() }
+            return
+        case .realtime(.message(let message)), .realtime(.messageUpdated(let message)):
+            if let submission,
+                message.clientGeneratedId == submission.params.clientGeneratedId,
+                message.sender.uid == accountID, message.chatId == submission.params.chatId,
+                message.replyRootId == submission.params.threadId
+            {
+                confirmSubmission()
+            }
             return
         case .realtime(.messageDeleted(let message)):
             chatID = message.chatId
@@ -603,12 +881,21 @@ final class ForwardDestinationPickerModel: ObservableObject {
         removedIDs.formUnion(deleted)
         let watched = confirmation?.sources ?? (resolvedSources.isEmpty ? sources : resolvedSources)
         if watched.contains(where: { removedIDs.contains($0.id) }) {
-            failure = .stale
-            confirmation = nil
-            selectionTask?.cancel()
-            selectionTask = nil
-            isResolving = false
-            isSubmitting = false
+            invalidateSource()
         }
+    }
+
+    private func invalidateSource() {
+        confirmation = nil
+        previewMessage = nil
+        previewRecords = []
+        // An uncertain mutation can still have committed; only a receipt or
+        // a definitive server rejection resolves its frozen operation.
+        guard submission == nil else { return }
+        failure = .stale
+        selectionTask?.cancel()
+        selectionTask = nil
+        isResolving = false
+        isSubmitting = false
     }
 }

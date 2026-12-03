@@ -574,7 +574,7 @@ struct ChatDetailView: View {
             )
             .overlay(alignment: .top) {
                 if showsForwardStarted {
-                    Text("Forwarding started")
+                    Text("Forwarded")
                         .font(.callout)
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .background(.regularMaterial, in: Capsule())
