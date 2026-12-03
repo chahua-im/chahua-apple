@@ -42,6 +42,7 @@ struct ChatDetailView: View {
     @Environment(\.openUserProfile) private var openUserProfile
     @Environment(\.openGroupInvite) private var openGroupInvite
     @Environment(\.imageDetailPresenter) private var imageDetailPresenter
+    @Environment(\.pushSplitDetail) private var pushSplitDetail
     @State private var replyFocusRequest = 0
     @State private var editingMessage: MessageResponse?
     @State private var serverEditIdentity = UUID()
@@ -1269,7 +1270,13 @@ struct ChatDetailView: View {
             forwardRequest = ForwardSelection(sources: [message])
         }
         actions.openForwardedMessages = { message in
-            recordRequest = RecordSelection(id: message.id, chatID: message.chatId)
+            if let pushSplitDetail {
+                let session = ForwardedRecordsSession(
+                    store: store, root: .chat(chatID: message.chatId, messageID: message.id))
+                pushSplitDetail(.records(.init(session: session)))
+            } else {
+                recordRequest = RecordSelection(id: message.id, chatID: message.chatId)
+            }
         }
         if let imageDetailPresenter {
             actions.openMedia = { gallery in
@@ -1484,7 +1491,7 @@ struct ChatDetailView: View {
         // A main-chat pin can reference a reply. Route to its owning thread
         // instead of asking the main-chat timeline to seek an absent message.
         if let rootID = message.replyRootId, rootID != threadID {
-            systemMessageTarget = message
+            openDetailMessage(message)
         } else {
             Task { await model.jumpToMessage(message.id) }
         }
@@ -2098,6 +2105,14 @@ struct ChatDetailView: View {
         }
     }
 
+    private func openDetailMessage(_ message: MessageResponse) {
+        if let pushSplitDetail {
+            pushSplitDetail(.message(chat, message))
+        } else {
+            systemMessageTarget = message
+        }
+    }
+
     private func openSystemMessage(_ messageID: MessageID) {
         guard isCurrentSession else { return }
         systemTargetTask?.cancel()
@@ -2112,7 +2127,7 @@ struct ChatDetailView: View {
                 else {
                     throw APIError.unexpectedResponse
                 }
-                systemMessageTarget = message
+                openDetailMessage(message)
             } catch {
                 guard isCurrentSession, !Task.isCancelled,
                     store.currentUserProfile?.uid == accountID

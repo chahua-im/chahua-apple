@@ -60,6 +60,7 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
                                 chat: target, currentUserID: model.currentUserID, store: store)
                         }
                     }
+                    .environment(\.pushSplitDetail, nil)
                     .voicePlaybackCover { showsThreadInfo = false }
                     .environment(\.chatHeaderInset, 0)
                     .environment(\.openUserProfile, { infoProfileUID = $0 })

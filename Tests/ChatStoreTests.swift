@@ -2322,6 +2322,43 @@ final class ChatStoreTests: XCTestCase {
                 currentUserID: 1, hasDraft: true, pending: pending, readThrough: MessageID(100)))
     }
 
+    func testSidebarSelectionClearsNestedForwardedRoutesAndRejectsStalePushes() {
+        let api = FakeChatAPI()
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        defer { store.reset() }
+        let first = ConversationKey(chatID: "first")
+        let second = ConversationKey(chatID: "second")
+        let session = ForwardedRecordsSession(
+            store: store, root: .chat(chatID: first.chatID, messageID: MessageID(10)))
+        let root: ConversationDetailNavigation.Route = .destination(
+            .records(.init(session: session)))
+        let child: ConversationDetailNavigation.Route = .destination(
+            .records(.init(session: session, bundleID: "child")))
+        var navigation = ConversationDetailNavigation(conversation: first, path: [root, child])
+
+        XCTAssertTrue(navigation.canPush(from: child, in: first))
+        XCTAssertFalse(navigation.canPush(from: root, in: first))
+        navigation.path.removeLast()
+        XCTAssertTrue(navigation.canPush(from: root, in: first))
+        navigation.path.append(child)
+
+        XCTAssertFalse(
+            navigation.select(second), "A different chat does not preserve the old anchor")
+        XCTAssertEqual(navigation.conversation, second)
+        XCTAssertTrue(navigation.path.isEmpty)
+        XCTAssertFalse(navigation.canPush(from: child, in: first))
+        XCTAssertFalse(navigation.canPush(from: nil, in: first))
+        XCTAssertTrue(navigation.canPush(from: nil, in: second))
+
+        navigation = ConversationDetailNavigation(conversation: first, path: [root, child])
+        XCTAssertTrue(
+            navigation.select(first), "Reselecting the chat restores its existing timeline")
+        XCTAssertEqual(navigation.conversation, first)
+        XCTAssertTrue(navigation.path.isEmpty)
+        XCTAssertFalse(navigation.canPush(from: child, in: first))
+    }
+
     #if os(iOS)
         func testForwardedMessagesPushAndPopWithoutReloadingSourceConversation() async throws {
             let source = try TimelineTestFixtures.message(id: 1, at: 1)

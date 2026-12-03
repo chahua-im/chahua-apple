@@ -25,12 +25,19 @@ struct AuthenticatedShell: View {
     private var unreadBadgeColorRawValue = ConversationListPreferences.defaultUnreadBadgeColor
         .rawValue
     @State private var listPath: [NavigationRoute] = []
-    @State private var selectedConversationID: ConversationKey?
+    @State private var detailNavigation = ConversationDetailNavigation()
+    private var selectedConversationID: ConversationKey? {
+        get { detailNavigation.conversation }
+        nonmutating set { detailNavigation.conversation = newValue }
+    }
     @State private var showsSettings = false
     @State private var isVisible = false
     @State private var messageNavigation: MessageNavigation?
     @State private var messageSearch: MessageSearchSession?
-    @State private var groupPath: [GroupRoute] = []
+    private var detailRoutes: [DetailRoute] {
+        get { detailNavigation.path }
+        nonmutating set { detailNavigation.path = newValue }
+    }
     @State private var showsInspector = false
     @State private var isUpdatingHeaderMute = false
     @State private var forwardThreadAction: ForwardThreadAction?
@@ -82,17 +89,8 @@ struct AuthenticatedShell: View {
         case profile(FriendRequestProfileContext)
     }
 
-    private enum GroupRoute: Hashable {
-        case info(ChatListItem)
-        case search(ChatListItem)
-        case source(ChatListItem, MessageResponse)
-        case thread(ChatListItem, MessageResponse)
-    }
-
-    private enum DetailRoute: Hashable {
-        case thread(ConversationKey)
-        case group(GroupRoute)
-    }
+    private typealias GroupRoute = ConversationDetailNavigation.GroupRoute
+    private typealias DetailRoute = ConversationDetailNavigation.Route
 
     private var isBrowsingArchived: Bool { listPath.first == .archive }
 
@@ -188,7 +186,19 @@ struct AuthenticatedShell: View {
     }
 
     @State private var openedThread: ThreadNavigation?
-    @State private var threadPath: [ConversationKey] = []
+    private var threadPath: [ConversationKey] {
+        detailRoutes.compactMap {
+            guard case .thread(let key) = $0 else { return nil }
+            return key
+        }
+    }
+
+    private var groupPath: [GroupRoute] {
+        detailRoutes.compactMap {
+            guard case .group(let route) = $0 else { return nil }
+            return route
+        }
+    }
     @State private var threadSubscription: ThreadSubscriptionModel?
 
     private var isShellVoiceCovered: Bool {
@@ -253,10 +263,10 @@ struct AuthenticatedShell: View {
                     }
                     .environment(\.conversationListBottomSafeArea, geometry.safeAreaInsets.bottom)
                     .onChange(of: wantsSplit, initial: true) { _, value in
-                        if !groupExitGuard.isProtected { retainedSplitPresentation = value }
+                        if !groupExitGuard.isProtected { updateSplitPresentation(value) }
                     }
                     .onChange(of: groupExitGuard.isProtected) { _, protected in
-                        if !protected { retainedSplitPresentation = wantsSplit }
+                        if !protected { updateSplitPresentation(wantsSplit) }
                     }
                 }
             #endif
@@ -334,7 +344,7 @@ struct AuthenticatedShell: View {
             // without taking it from sheets or a pushed detail destination.
             .onExitCommand {
                 if isBrowsingArchived, !isBrowsingFriendRequests, feature == nil,
-                    !showsSettings, !isSearchPresented, groupPath.isEmpty
+                    !showsSettings, !isSearchPresented, detailRoutes.isEmpty
                 {
                     closeArchived()
                 }
@@ -530,13 +540,10 @@ struct AuthenticatedShell: View {
             ) {
                 NavigationStack(path: detailPath) {
                     splitConversationSurface(thread: nil, isSplit: isSplit)
+                        .environment(\.pushSplitDetail, splitDetailPush(from: nil))
                         .navigationDestination(for: DetailRoute.self) { route in
-                            switch route {
-                            case .thread(let key):
-                                splitConversationSurface(thread: key, isSplit: isSplit)
-                            case .group(let route):
-                                groupDestination(route)
-                            }
+                            splitDetailPage(route, isSplit: isSplit)
+                                .environment(\.pushSplitDetail, splitDetailPush(from: route))
                         }
                 }
             } inspector: {
@@ -554,27 +561,55 @@ struct AuthenticatedShell: View {
         }
     }
 
-    // Threads are destinations, not replacements for the root detail. The native
-    // stack retains each timeline controller, including its measured scroll geometry,
-    // just as it does when opening forwarded records.
     private var detailPath: Binding<[DetailRoute]> {
         Binding(
-            get: {
-                threadPath.map(DetailRoute.thread)
-                    + groupPath.map(DetailRoute.group)
-            },
-            set: { path in
-                requestNavigation {
-                    threadPath = path.compactMap {
-                        guard case .thread(let key) = $0 else { return nil }
-                        return key
-                    }
-                    groupPath = path.compactMap {
-                        guard case .group(let route) = $0 else { return nil }
-                        return route
-                    }
-                }
-            })
+            get: { detailRoutes },
+            set: { path in requestNavigation { detailRoutes = path } })
+    }
+
+    /// Bind pushes to the page and conversation that created them. A delayed
+    /// message lookup must not reopen the previous chat after sidebar selection.
+    private func splitDetailPush(from source: DetailRoute?)
+        -> @MainActor (SplitDetailDestination) -> Void
+    {
+        let conversation = selectedConversationID
+        return { destination in
+            guard !isSigningOut else { return }
+            requestNavigation(
+                leavesFeature: false, leavesGroup: false,
+                isCurrent: {
+                    detailNavigation.canPush(from: source, in: conversation)
+                },
+                { detailRoutes.append(.destination(destination)) }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func splitDetailPage(_ route: DetailRoute, isSplit: Bool) -> some View {
+        switch route {
+        case .thread(let key):
+            splitConversationSurface(thread: key, isSplit: isSplit)
+        case .group(let route):
+            groupDestination(route)
+        case .destination(.records(let records)):
+            ForwardedRecordsView(session: records.session, bundleID: records.bundleID)
+        case .destination(.message(let chat, let message)):
+            ChatDetailPresentation(
+                chat: chat, currentUserID: me.uid, store: chatStore,
+                threadID: message.replyRootId, initialPosition: .message(message.id),
+                onOpenThread: isSigningOut ? nil : { openThread($0, in: chat) })
+        case .destination(.conversation(let chat)):
+            ChatDetailPresentation(chat: chat, currentUserID: me.uid, store: chatStore)
+        }
+    }
+
+    private func removeGroupDestinations() {
+        if let firstGroup = detailRoutes.firstIndex(where: {
+            if case .group = $0 { true } else { false }
+        }) {
+            detailRoutes.removeSubrange(firstGroup...)
+        }
     }
 
     private func splitConversationSurface(thread: ConversationKey?, isSplit: Bool) -> some View {
@@ -637,6 +672,17 @@ struct AuthenticatedShell: View {
     }
 
     #if os(iOS)
+        private func updateSplitPresentation(_ isSplit: Bool) {
+            if !isSplit,
+                let firstSplitOnly = detailRoutes.firstIndex(where: {
+                    if case .destination = $0 { true } else { false }
+                })
+            {
+                detailRoutes.removeSubrange(firstSplitOnly...)
+            }
+            retainedSplitPresentation = isSplit
+        }
+
         private func listNavigation(includesDetail: Bool) -> some View {
             NavigationStack(path: includesDetail ? phonePath : $listPath) {
                 // The active root stays active underneath the pushed archive list.
@@ -759,11 +805,12 @@ struct AuthenticatedShell: View {
             if conversations.first != selectedConversationID {
                 performSelectConversation(conversations.first)
             }
-            threadPath = Array(conversations.dropFirst())
-            groupPath = path.compactMap { route in
-                guard case .group(let group) = route else { return nil }
-                return group
-            }
+            detailRoutes =
+                conversations.dropFirst().map(DetailRoute.thread)
+                + path.compactMap {
+                    guard case .group(let group) = $0 else { return nil }
+                    return .group(group)
+                }
         }
     #endif
 
@@ -1161,7 +1208,7 @@ struct AuthenticatedShell: View {
         ) {
             if removesGroupForm {
                 showsInspector = false
-                groupPath.removeAll()
+                removeGroupDestinations()
             }
             profilePath.removeAll()
             nestedProfileUID = nil
@@ -1180,12 +1227,11 @@ struct AuthenticatedShell: View {
     }
 
     private func performPushThread(_ thread: ThreadNavigation) {
-        groupPath.removeAll()
         openedThread = thread
         #if os(macOS)
-            withAnimation(nil) { threadPath = [thread.key] }
+            withAnimation(nil) { detailRoutes = [.thread(thread.key)] }
         #else
-            withAnimation { threadPath = [thread.key] }
+            withAnimation { detailRoutes = [.thread(thread.key)] }
         #endif
     }
 
@@ -1194,11 +1240,10 @@ struct AuthenticatedShell: View {
     }
 
     private func performPopThread() {
-        groupPath.removeAll()
         #if os(macOS)
-            withAnimation(nil) { threadPath.removeAll() }
+            withAnimation(nil) { detailRoutes.removeAll() }
         #else
-            withAnimation { threadPath.removeAll() }
+            withAnimation { detailRoutes.removeAll() }
         #endif
     }
 
@@ -1213,7 +1258,7 @@ struct AuthenticatedShell: View {
                 if UserProfilePresentation.usesModal {
                     setInspectorPresented(!showsInspector)
                 } else {
-                    groupPath.append(.info(chat))
+                    detailRoutes.append(.group(.info(chat)))
                 }
             }
         }
@@ -1300,7 +1345,7 @@ struct AuthenticatedShell: View {
             withAnimation(.easeInOut(duration: 0.2)) { showsMessageSearch.toggle() }
         #else
             guard groupPath.last != .search(chat) else { return }
-            withAnimation { groupPath.append(.search(chat)) }
+            withAnimation { detailRoutes.append(.group(.search(chat))) }
         #endif
     }
 
@@ -1317,10 +1362,9 @@ struct AuthenticatedShell: View {
     private func performOpenMessageTarget(_ message: MessageResponse, in chat: ChatListItem) {
         guard !isSigningOut, message.chatId == chat.id else { return }
         showsInspector = false
-        groupPath.removeAll()
         let chatKey = ConversationKey(chatID: chat.id, threadID: nil)
         guard let rootID = message.replyRootId else {
-            threadPath.removeAll()
+            detailRoutes.removeAll()
             openedThread = nil
             messageNavigation = MessageNavigation(searchResult: message, in: chat, userID: me.uid)
             selectedConversationID = chatKey
@@ -1357,8 +1401,8 @@ struct AuthenticatedShell: View {
                         }
                     },
                     onSearch: { openMessageSearch(in: chat) },
-                    onOpenMessage: { groupPath.append(.source(chat, $0)) },
-                    onOpenThread: { groupPath.append(.thread(chat, $0)) }
+                    onOpenMessage: { detailRoutes.append(.group(.source(chat, $0))) },
+                    onOpenThread: { detailRoutes.append(.group(.thread(chat, $0))) }
                 )
                 .id(chat.id)
                 .formDiscardConfirmation(groupExitGuard)
@@ -1372,14 +1416,16 @@ struct AuthenticatedShell: View {
                     chat: chat, currentUserID: me.uid, store: chatStore,
                     threadID: message.replyRootId, initialPosition: .message(message.id),
                     onOpenThread: isSigningOut
-                        ? nil : { groupPath.append(.thread(currentChatForRouting(chat), $0)) })
+                        ? nil
+                        : { detailRoutes.append(.group(.thread(currentChatForRouting(chat), $0))) })
             case .thread(let chat, let root):
                 ChatDetailPresentation(
                     chat: chat, currentUserID: me.uid, store: chatStore,
                     navigationTitle: AppLanguage.localized("Thread"),
                     threadID: root.id.description, initialPosition: .liveEdge,
                     onOpenThread: isSigningOut
-                        ? nil : { groupPath.append(.thread(currentChatForRouting(chat), $0)) })
+                        ? nil
+                        : { detailRoutes.append(.group(.thread(currentChatForRouting(chat), $0))) })
             }
         }
         // Native destinations must not inherit the timeline's floating-header inset.
@@ -1513,8 +1559,7 @@ struct AuthenticatedShell: View {
             if isBrowsingFriendRequests {
                 listPath = isBrowsingArchived ? [.archive] : []
             }
-            groupPath.removeAll()
-            threadPath.removeAll()
+            detailRoutes.removeAll()
             openedThread = nil
             return
         }
@@ -1547,7 +1592,7 @@ struct AuthenticatedShell: View {
             {
                 feature = nil
                 showsInspector = false
-                groupPath.removeAll()
+                removeGroupDestinations()
                 Task {
                     await openIncomingURL(url)
                     if pendingURL.wrappedValue == url { pendingURL.wrappedValue = nil }
@@ -1758,8 +1803,7 @@ struct AuthenticatedShell: View {
         showsInspector = false
         // Taking is synchronous across windows; keep the route while the
         // separate metadata task runs, including across cancellation/retry.
-        groupPath.removeAll()
-        threadPath.removeAll()
+        detailRoutes.removeAll()
         openedThread = nil
         listPath.removeAll()
         messageNavigation = MessageNavigation(notification: route, userID: me.uid)
@@ -1770,23 +1814,21 @@ struct AuthenticatedShell: View {
 
     private func selectConversation(_ conversation: ConversationKey?) {
         guard
-            conversation != selectedConversationID || !threadPath.isEmpty
+            conversation != selectedConversationID || !detailRoutes.isEmpty
                 || messageNavigation != nil
         else { return }
         requestNavigation(
             leavesMessageEdit: conversation != (threadPath.last ?? selectedConversationID)
-                || messageNavigation != nil || openedThread != nil
+                || messageNavigation != nil || !detailRoutes.isEmpty
         ) { performSelectConversation(conversation) }
     }
 
     private func performSelectConversation(_ conversation: ConversationKey?) {
         feature = nil
-        groupPath.removeAll()
-        threadPath.removeAll()
+        let returningToTimeline = detailNavigation.select(conversation)
         openedThread = nil
-        messageNavigation = nil
+        if !returningToTimeline { messageNavigation = nil }
         retainMessageSearch(forChatID: conversation?.chatID)
-        selectedConversationID = conversation
     }
 
     /// Search results survive only while their chat (or one of its threads) stays selected.

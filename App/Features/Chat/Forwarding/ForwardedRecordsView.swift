@@ -15,6 +15,7 @@ struct ForwardedRecordsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.imageDetailPresenter) private var imageDetailPresenter
     @Environment(\.openURL) private var openURL
+    @Environment(\.pushSplitDetail) private var pushSplitDetail
 
     init(
         store: ChatStore, chatID: String, messageID: MessageID, bundleID: String? = nil
@@ -32,9 +33,9 @@ struct ForwardedRecordsView: View {
         key = .init(bundleID: bundleID)
     }
 
-    private init(session: ForwardedRecordsSession, bundleID: String) {
+    init(session: ForwardedRecordsSession, bundleID: String?) {
         _session = StateObject(wrappedValue: session)
-        key = .bundle(bundleID)
+        key = .init(bundleID: bundleID)
     }
 
     var body: some View {
@@ -106,7 +107,11 @@ struct ForwardedRecordsView: View {
                     uid: $profileUID, currentUserID: currentUserID, store: session.store,
                     onOpenChat: { chat in
                         profileUID = nil
-                        profileChat = chat
+                        if let pushSplitDetail {
+                            pushSplitDetail(.conversation(chat))
+                        } else {
+                            profileChat = chat
+                        }
                     }))
         } else {
             content
@@ -220,7 +225,11 @@ struct ForwardedRecordsView: View {
                 let bundleID = message.forwardedBundleId,
                 snapshot.childBundleIDs.contains(bundleID)
             else { return }
-            childBundleID = bundleID
+            if let pushSplitDetail {
+                pushSplitDetail(.records(.init(session: session, bundleID: bundleID)))
+            } else {
+                childBundleID = bundleID
+            }
         }
         return actions
     }
