@@ -30,3 +30,4 @@ Quit an already running instance first. In Xcode, add `--api` and the URL under 
 
 - [Documentation index](docs/README.md) — architecture, feature behavior, and API reference.
 - [Development guide](docs/development.md) — local checks, formatting, profiling, and CI.
+- [Design guide](docs/design.md) — adaptive layout, window chrome, materials, circular controls, and platform interaction conventions.

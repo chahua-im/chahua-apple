@@ -6,6 +6,7 @@
 
 - [Environment setup and signing](setup.md)
 - [Local checks, profiling builds, and Jenkins](development.md)
+- [Design guidelines](design.md) — adaptive layout, macOS chrome, materials, circular controls, and platform interaction conventions.
 
 ## Product planning
 

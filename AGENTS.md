@@ -66,8 +66,9 @@ Third-party code that must live in-repo (patched forks, non-SPM C/C++, binary xc
 - Run `python3 ci/check-localizations.py` before completion. The CI style stage runs this check for missing or unfinished translations, format arguments, missing source keys, and orphaned keys. Source extraction is conservative and cannot prove that every dynamic string is localized; review stored labels and custom controls as well.
 - Verify menus and related screens in both Chinese languages after an explicit Language Save. Standard operating-system menus can follow the system language.
 
-## Design — circular controls and chips
+## Design
 
+- Read `docs/design.md` for adaptive layout, macOS window chrome, surfaces and materials, circular navigation controls, search, scrolling, and settings guidelines.
 - Icon-only floating action buttons, including Jump to Bottom, must be perfect circles: equal width and height with a circular outline, background, and clipping shape. Do not substitute a squircle or a continuous rounded rectangle.
 - Single-character chips must be circular. Keep longer chip content circular while it fits; otherwise grow only horizontally into a capsule with semicircular ends (corner radius = half the height). Never stretch the circle into an ellipse or use rounded-square ends.
 - Size these shapes from the actual content and padding, including localized text and larger text sizes. Use matching geometry for fills, borders, glass effects, and hit targets.
@@ -92,6 +93,7 @@ Third-party code that must live in-repo (patched forks, non-SPM C/C++, binary xc
 ## Documentation
 Try to keep code documentation inline when needed. Do not update `docs/setup.md` unless explicitly requested by the user.
 
+- `docs/design.md` is the durable UI and interaction design guide. Update it when a change establishes or modifies layout, window chrome, surfaces, controls, or platform interaction guidelines, or when explicitly requested.
 - `docs/development.md` is a durable developer guide, not a task diary or changelog. Update it only when a change affects reusable setup, development workflows, or architectural constraints, or when explicitly requested.
-- Do not append per-fix narratives, test implementation details, local test/smoke results, or one-off verification checklists to developer docs. Put verification evidence in the change description or assistant response.
+- Do not append per-fix narratives, test implementation details, local test/smoke results, or one-off verification checklists to developer or design docs. Put verification evidence in the change description or assistant response.
 - Keep non-obvious implementation rationale near the code and behavioral coverage in tests. Do not duplicate implementation constants or test assertions in developer docs.
