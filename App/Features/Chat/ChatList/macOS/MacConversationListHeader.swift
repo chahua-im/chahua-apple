@@ -1,59 +1,25 @@
 #if os(macOS)
     import SwiftUI
 
-    struct MacConversationListHeader<Account: View, Actions: View>: View {
-        var onBack: (() -> Void)?
-        var isUpdating: Bool
-        var controlsOpacity: CGFloat = 1
-        @ViewBuilder var account: () -> Account
-        @ViewBuilder var actions: () -> Actions
+    struct MacConversationListHeader<Content: View>: View {
+        @ViewBuilder let content: () -> Content
         @FocusState private var isHeaderFocused: Bool
 
         var body: some View {
             // Content extends behind the transparent title bar; ordinary padding
             // reserves the native traffic lights without changing window dragging.
-            headerActions
+            HStack(spacing: 8, content: content)
+                .buttonStyle(.plain)
                 .padding(.leading, 100)
                 .padding(.trailing, 16)
                 .frame(height: MacConversationWindowChrome.titleBandHeight)
-                .padding(.bottom, 8)
+                .padding(.bottom, 2)
                 // Keep automatic window-entry focus off Search. Explicit search
                 // clicks/shortcuts and the conversation editor retain their own focus.
                 .focusable()
                 .focusEffectDisabled()
                 .focused($isHeaderFocused)
                 .defaultFocus($isHeaderFocused, true)
-        }
-
-        private var headerActions: some View {
-            HStack(spacing: 9) {
-                if let onBack {
-                    CircularHeaderButton(systemImage: "chevron.backward", action: onBack)
-                        .accessibilityLabel("Back to chats")
-                }
-                Spacer(minLength: 0)
-                if isUpdating {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel("Updating…")
-                }
-                HStack(spacing: 9) {
-                    account()
-                        .labelStyle(.iconOnly)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Circle())
-                        .accessibilityLabel("Settings")
-                    if onBack == nil {
-                        actions()
-                            .labelStyle(.iconOnly)
-                    }
-                }
-                .opacity(controlsOpacity)
-                .allowsHitTesting(controlsOpacity == 1)
-                .accessibilityHidden(controlsOpacity == 0)
-            }
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .accessibilityElement(children: .contain)
         }
     }
 

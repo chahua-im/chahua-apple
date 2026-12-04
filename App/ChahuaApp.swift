@@ -73,6 +73,7 @@ struct ChahuaApp: App {
             .onChange(of: appLanguageRawValue) { _, _ in
                 pushDelegate.registerNotificationActions()
             }
+            .modifier(ConversationWindowPresentation())
             #if os(macOS)
                 .modifier(MacConversationWindowChrome())
             #endif

@@ -12,16 +12,13 @@ enum ChatSplitMetrics {
         static let initialSidebarWidth: CGFloat = 300
         static let minimumSidebarWidth: CGFloat = 300
         static let maximumSidebarWidth: CGFloat = 340
-        static let dividerWidth: CGFloat = 0
         static let outerInset: CGFloat = 8
-        static let sidebarOuterInset: CGFloat = 0
     #else
-        static let initialSidebarWidth: CGFloat = 320
-        static let minimumSidebarWidth: CGFloat = 300
-        static let maximumSidebarWidth: CGFloat = 340
-        static let dividerWidth: CGFloat = 12
+        static let initialSidebarWidth: CGFloat = 360
+        static let fullScreenSidebarWidth: CGFloat = 390
+        static let minimumSidebarWidth: CGFloat = 360
+        static let maximumSidebarWidth: CGFloat = 480
         static let outerInset: CGFloat = 12
-        static let sidebarOuterInset: CGFloat = 12
     #endif
     static let minimumDetailWidth: CGFloat = 440
     static let accessibilityStep: CGFloat = 20
@@ -46,7 +43,8 @@ struct ChatSplitLayout<Sidebar: View, Detail: View>: View {
     private let detail: (Bool) -> Detail
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var preferredSidebarWidth = ChatSplitMetrics.initialSidebarWidth
+    @Environment(\.conversationWindowMode) private var windowMode
+    @State private var resizedSidebarWidth: CGFloat?
     @State private var dragStartWidth: CGFloat?
     @State private var isSplit = false
     #if os(macOS)
@@ -68,16 +66,7 @@ struct ChatSplitLayout<Sidebar: View, Detail: View>: View {
             preferredSidebarWidth: preferredSidebarWidth, hasSelection: hasSelection
         ) {
             pane(
-                sidebar(isSplit)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    #if os(macOS)
-                        .modifier(MacChatSidebarSurface(isSplit: isSplit))
-                    #else
-                        .background(.regularMaterial)
-                        .clipShape(RoundedRectangle(cornerRadius: isSplit ? 20 : 0))
-                    #endif
-                    .padding(.leading, isSplit ? ChatSplitMetrics.sidebarOuterInset : 0)
-                    .padding(.vertical, isSplit ? ChatSplitMetrics.sidebarOuterInset : 0),
+                sidebarSurface(sidebar(isSplit).frame(maxWidth: .infinity, maxHeight: .infinity)),
                 isVisible: isSplit || !hasSelection
             )
             pane(detail(isSplit), isVisible: isSplit || hasSelection)
@@ -93,7 +82,7 @@ struct ChatSplitLayout<Sidebar: View, Detail: View>: View {
                     Spacer(minLength: 0)
                         .frame(width: effectiveSidebarWidth(for: availableWidth))
                     splitDivider(isSplit: isSplit, availableWidth: availableWidth)
-                        .frame(width: ChatSplitMetrics.dividerWidth)
+                        .frame(width: 0)
                     Spacer(minLength: 0)
                 }
             }
@@ -115,9 +104,32 @@ struct ChatSplitLayout<Sidebar: View, Detail: View>: View {
             }
         #endif
         #if os(macOS)
-            .ignoresSafeArea(.container, edges: .top)
+            // Full-screen system chrome can cover content drawn above its safe area.
+            .ignoresSafeArea(.container, edges: windowMode == .windowed ? .top : [])
         #endif
         .background(ChahuaTheme.conversationBackground(for: colorScheme))
+    }
+
+    private func sidebarSurface<Content: View>(_ content: Content) -> some View {
+        #if os(macOS)
+            content.modifier(MacChatSidebarSurface(isSplit: isSplit))
+        #else
+            content
+                .background {
+                    Rectangle().fill(.regularMaterial)
+                        .ignoresSafeArea(
+                            .container, edges: isSplit ? [.top, .bottom, .leading] : [])
+                }
+                .overlay(alignment: .trailing) {
+                    if isSplit {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.16))
+                            .frame(width: 0.5)
+                            .ignoresSafeArea(.container, edges: .vertical)
+                            .allowsHitTesting(false)
+                    }
+                }
+        #endif
     }
 
     private func pane<Content: View>(_ content: Content, isVisible: Bool) -> some View {
@@ -148,12 +160,12 @@ struct ChatSplitLayout<Sidebar: View, Detail: View>: View {
                     .accessibilityAdjustableAction { direction in
                         switch direction {
                         case .increment:
-                            preferredSidebarWidth = clampedSidebarWidth(
+                            resizedSidebarWidth = clampedSidebarWidth(
                                 preferredSidebarWidth + ChatSplitMetrics.accessibilityStep,
                                 availableWidth: availableWidth
                             )
                         case .decrement:
-                            preferredSidebarWidth = clampedSidebarWidth(
+                            resizedSidebarWidth = clampedSidebarWidth(
                                 preferredSidebarWidth - ChatSplitMetrics.accessibilityStep,
                                 availableWidth: availableWidth
                             )
@@ -174,12 +186,20 @@ struct ChatSplitLayout<Sidebar: View, Detail: View>: View {
             .onChanged { value in
                 let startWidth = dragStartWidth ?? effectiveSidebarWidth(for: availableWidth)
                 if dragStartWidth == nil { dragStartWidth = startWidth }
-                preferredSidebarWidth = clampedSidebarWidth(
+                resizedSidebarWidth = clampedSidebarWidth(
                     startWidth + value.translation.width, availableWidth: availableWidth)
             }
             .onEnded { _ in
                 dragStartWidth = nil
             }
+    }
+
+    private var preferredSidebarWidth: CGFloat {
+        if let resizedSidebarWidth { return resizedSidebarWidth }
+        #if os(iOS)
+            if windowMode == .fullScreen { return ChatSplitMetrics.fullScreenSidebarWidth }
+        #endif
+        return ChatSplitMetrics.initialSidebarWidth
     }
 
     private func effectiveSidebarWidth(for availableWidth: CGFloat) -> CGFloat {
@@ -200,7 +220,7 @@ private struct ChatSplitPaneLayout: Layout {
     static func sidebarWidth(_ preferredWidth: CGFloat, availableWidth: CGFloat) -> CGFloat {
         let maximumAllowed = min(
             ChatSplitMetrics.maximumSidebarWidth,
-            availableWidth - ChatSplitMetrics.minimumDetailWidth - ChatSplitMetrics.dividerWidth)
+            availableWidth - ChatSplitMetrics.minimumDetailWidth)
         return max(
             0, min(max(preferredWidth, ChatSplitMetrics.minimumSidebarWidth), maximumAllowed))
     }
@@ -217,14 +237,13 @@ private struct ChatSplitPaneLayout: Layout {
             split
             ? Self.sidebarWidth(preferredSidebarWidth, availableWidth: bounds.width)
             : (hasSelection ? 0 : bounds.width)
-        let divider = split ? ChatSplitMetrics.dividerWidth : 0
-        let detail = max(0, bounds.width - sidebar - divider)
+        let detail = max(0, bounds.width - sidebar)
         // SwiftUI mirrors the layout's logical coordinates for right-to-left content.
         subviews[0].place(
             at: CGPoint(x: bounds.minX, y: bounds.minY),
             anchor: .topLeading, proposal: ProposedViewSize(width: sidebar, height: bounds.height))
         subviews[1].place(
-            at: CGPoint(x: bounds.minX + sidebar + divider, y: bounds.minY),
+            at: CGPoint(x: bounds.minX + sidebar, y: bounds.minY),
             anchor: .topLeading, proposal: ProposedViewSize(width: detail, height: bounds.height))
     }
 }

@@ -1,135 +1,133 @@
 import SwiftUI
 
-struct ConversationListHeader<Account: View, Actions: View>: View {
-    @Environment(\.isWideChatLayout) private var isWideChatLayout
+struct ConversationListHeader<Leading: View, Actions: View>: View {
+    @Environment(\.conversationWindowMode) private var windowMode
+
+    #if os(macOS)
+        private let inset: CGFloat = 10
+        private let spacing: CGFloat = 6
+    #else
+        private let inset: CGFloat = 16
+        private let spacing: CGFloat = 8
+    #endif
+
     @Binding var selection: ConversationListScope
     var badges = ConversationTabBadges()
     var badgeColor = ConversationListPreferences.defaultUnreadBadgeColor
-    var onBack: (() -> Void)? = nil
-    var isUpdating = false
-    @ViewBuilder let account: () -> Account
+    var archivedBadges: ConversationTabBadges? = nil
+    var archiveProgress: CGFloat = 0
+    var isArchived = false
+    var showsTabs = true
+    @ViewBuilder let leading: () -> Leading
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
-        Group {
-            if isWideChatLayout {
-                #if os(macOS)
-                    MacConversationListHeader(
-                        onBack: onBack, isUpdating: isUpdating, account: account, actions: actions)
-                #else
-                    wideHeader
-                #endif
-            } else {
-                compactHeader
-            }
-        }
-    }
-
-    private var wideHeader: some View {
-        HStack(spacing: 8) {
-            leadingControl
-                .frame(width: CircularHeaderIcon.diameter, height: CircularHeaderIcon.diameter)
-            HStack(spacing: 7) {
-                if isUpdating {
-                    ProgressView().controlSize(.small)
-                    Text("Updating…")
-                } else {
-                    Text(
-                        onBack == nil
-                            ? LocalizedStringKey("Chats") : LocalizedStringKey("Archived"))
-                }
-            }
-            .font(
-                ConversationListMetrics.usesDesktopDensity(isWide: isWideChatLayout)
-                    ? .system(size: 14, weight: .semibold) : .title3.bold()
-            )
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if onBack == nil {
-                actions()
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 20))
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 52)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .accessibilityElement(children: .contain)
-    }
-
-    private var compactHeader: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Group {
-                    if onBack == nil {
-                        leadingControl
-                            .frame(width: 44, height: 44)
-                            .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
-                    } else {
-                        leadingControl
-                    }
-                }
-                .frame(width: 52, height: 52)
-                Spacer(minLength: 0)
-                if onBack == nil {
-                    actions()
-                        .labelStyle(.iconOnly)
-                        .frame(width: 52, height: 52)
-                } else {
-                    Color.clear
-                        .frame(width: 52, height: 52)
-                        .accessibilityHidden(true)
-                }
+            if windowMode == .windowed {
+                titleBand
+            } else if showsTabs && isArchived {
+                archiveTitle
+                    .padding(.bottom, 6)
             }
-            .overlay {
-                HStack(spacing: 7) {
-                    if isUpdating {
-                        ProgressView().controlSize(.small)
-                        Text("Updating…")
-                    } else {
-                        Text(
-                            onBack == nil
-                                ? LocalizedStringKey("Chats") : LocalizedStringKey("Archived"))
-                    }
-                }
-                .font(.headline)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.horizontal, 60)
-                .accessibilityAddTraits(.isHeader)
-                .allowsHitTesting(false)
-            }
-            .padding(.horizontal, 8)
-            ConversationScopePicker(
-                selection: $selection, badges: badges, badgeColor: badgeColor)
-            Divider()
+            if showsTabs { tabs }
         }
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .background(.background)
-        .accessibilityElement(children: .contain)
+        #if os(macOS)
+            .padding(.top, windowMode == .fullScreen ? 8 : 0)
+        #endif
+        .background {
+            Rectangle().fill(.regularMaterial)
+                #if os(iOS)
+                    .ignoresSafeArea(.container, edges: .top)
+                #endif
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var titleBand: some View {
+        #if os(macOS)
+            MacConversationListHeader(content: titleBandContent)
+        #else
+            // iPadOS draws the native window controls over the leading side.
+            HStack(spacing: 8, content: titleBandContent)
+                .padding(.leading, 96)
+                .padding(.trailing, inset)
+                .frame(height: CircularHeaderIcon.diameter)
+                .padding(.bottom, 8)
+        #endif
     }
 
     @ViewBuilder
-    private var leadingControl: some View {
-        if let onBack {
-            CircularHeaderButton(systemImage: "chevron.backward", action: onBack)
-                .accessibilityLabel("Back to chats")
-        } else {
-            account()
-                .labelStyle(.iconOnly)
-                .accessibilityLabel("Settings")
+    private func titleBandContent() -> some View {
+        if showsTabs && isArchived { archiveTitle }
+        Spacer(minLength: 0)
+        if showsTabs { actions() }
+    }
+
+    private var archiveTitle: some View {
+        Text("Archived")
+            .font(.headline)
+            .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var tabs: some View {
+        HStack(spacing: spacing) {
+            leading()
+                .frame(width: CircularHeaderIcon.diameter, height: CircularHeaderIcon.diameter)
+            ConversationScopePicker(
+                selection: $selection, badges: badges, badgeColor: badgeColor,
+                archivedBadges: archivedBadges, archiveProgress: archiveProgress)
+            if windowMode != .windowed { actions() }
         }
+        .padding(.horizontal, inset)
+        .padding(.bottom, 8)
     }
 }
 
-struct ConversationListRefreshingKey: PreferenceKey {
-    static let defaultValue = false
+#if os(iOS)
+    extension EnvironmentValues {
+        @Entry var conversationListHeaderClearance: CGFloat? = nil
+    }
 
-    static func reduce(value: inout Bool, nextValue: () -> Bool) {
-        value = value || nextValue()
+    /// Reserve space in scroll content, not in the viewport. Both the rows and
+    /// the material can then extend behind the status bar without moving the controls.
+    struct ConversationListHeaderOverlay<Header: View>: ViewModifier {
+        let isSearching: Bool
+        @ViewBuilder let header: () -> Header
+        @State private var height: CGFloat = 0
+
+        func body(content: Content) -> some View {
+            GeometryReader { geometry in
+                content
+                    .environment(
+                        \.conversationListHeaderClearance,
+                        isSearching ? nil : height + geometry.safeAreaInsets.top
+                    )
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if isSearching { header() }
+                    }
+                    .overlay(alignment: .top) {
+                        if !isSearching {
+                            header()
+                                .onGeometryChange(for: CGFloat.self) {
+                                    $0.size.height
+                                } action: {
+                                    height = $0
+                                }
+                        }
+                    }
+            }
+        }
+    }
+#endif
+
+struct ConversationListSearchButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        CircularHeaderButton(systemImage: "plus.magnifyingglass", action: action)
+            .accessibilityLabel("Search conversations")
+            .accessibilityIdentifier("conversation-list-search")
+            .help("Search conversations")
     }
 }

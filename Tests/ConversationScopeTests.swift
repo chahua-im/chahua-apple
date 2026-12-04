@@ -515,6 +515,32 @@ final class ConversationScopeTests: XCTestCase {
         XCTAssertEqual(entries, [.chat(group), .thread(first), .thread(second)])
     }
 
+    func testScopeDragSelectsTheSegmentUnderThePointerRatherThanTheClosestCenter() throws {
+        let all = CGRect(x: 3, y: 0, width: 40, height: 44)
+        let groups = CGRect(x: 43, y: 0, width: 80, height: 44)
+        let track = ConversationScopeDragTrack(frames: [.messages: all, .groups: groups])
+        let start = CGPoint(x: 23, y: 22)
+        let x = try XCTUnwrap(track.dragX(from: start, to: CGPoint(x: 45, y: 22)))
+        XCTAssertEqual(track.destination(at: x), .groups)
+        let lens = try XCTUnwrap(track.lensFrame(at: x))
+        XCTAssertEqual(lens.midX, 45, accuracy: 0.01)
+        XCTAssertGreaterThan(lens.width, all.width)
+        XCTAssertLessThan(lens.width, groups.width)
+    }
+
+    func testScopeDragClampsToThePhysicalEndAndRejectsVerticalExit() {
+        let groups = CGRect(x: 3, y: 0, width: 80, height: 44)
+        let all = CGRect(x: 83, y: 0, width: 40, height: 44)
+        let track = ConversationScopeDragTrack(frames: [.messages: all, .groups: groups])
+        let start = CGPoint(x: 100, y: 22)
+        XCTAssertNil(track.dragX(from: start, to: CGPoint(x: 106, y: 40)))
+        XCTAssertNil(track.dragX(from: start, to: CGPoint(x: 5, y: 58)))
+        XCTAssertEqual(track.destination(at: -10), .groups)
+        XCTAssertEqual(track.lensFrame(at: -10), groups)
+        XCTAssertEqual(track.destination(at: 135), .messages)
+        XCTAssertEqual(track.lensFrame(at: 135), all)
+    }
+
     func testAuthoritativeBadgesPrioritizeUnmutedAttentionAndKeepArchiveSeparate() {
         let summaries = [
             ConversationUnreadSummary(

@@ -1,19 +1,22 @@
 #if os(macOS)
     import SwiftUI
 
-    /// One progress value drives both moving regions, badge cross-fades and titlebar controls.
+    /// One progress value drives both moving lists and the header's badge and control cross-fades.
     /// Keeping both list trees mounted also retains each scope's native scroll position.
-    struct MacArchiveSidebar<Header: View, Content: View, SearchField: View, Search: View>: View {
+    struct MacArchiveSidebar<
+        Account: View, Actions: View, Content: View, SearchField: View, Search: View
+    >: View {
         let isArchived: Bool
         var allowsInteractiveBack = true
-        var isSearching = false
+        let isSearching: Bool
         let activeBadges: ConversationTabBadges
         let archivedBadges: ConversationTabBadges
         let badgeColor: ConversationUnreadBadgeColor
         @Binding var selection: ConversationListScope
         @ViewBuilder let searchField: () -> SearchField
         let onBack: () -> Void
-        @ViewBuilder let header: (CGFloat) -> Header
+        @ViewBuilder let account: () -> Account
+        @ViewBuilder let actions: () -> Actions
         @ViewBuilder let list: (Bool) -> Content
         @ViewBuilder let search: () -> Search
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,7 +29,8 @@
             selection: Binding<ConversationListScope>,
             onBack: @escaping () -> Void,
             @ViewBuilder searchField: @escaping () -> SearchField,
-            @ViewBuilder header: @escaping (CGFloat) -> Header,
+            @ViewBuilder account: @escaping () -> Account,
+            @ViewBuilder actions: @escaping () -> Actions,
             @ViewBuilder list: @escaping (Bool) -> Content,
             @ViewBuilder search: @escaping () -> Search
         ) {
@@ -39,7 +43,8 @@
             _selection = selection
             self.searchField = searchField
             self.onBack = onBack
-            self.header = header
+            self.account = account
+            self.actions = actions
             self.list = list
             self.search = search
             _progress = State(initialValue: isArchived ? 1 : 0)
@@ -51,61 +56,46 @@
 
         var body: some View {
             GeometryReader { geometry in
-                VStack(spacing: 0) {
-                    header(isSearching ? 1 : 1 - progress)
-                    // One mounted input owns both states; only the content below it changes.
-                    ZStack(alignment: .leading) {
-                        searchField()
-                            .padding(.horizontal, 14)
-                            .opacity(isArchived && !isSearching ? 0 : 1)
-                            .allowsHitTesting(!isArchived || isSearching)
-                            .accessibilityHidden(isArchived && !isSearching)
-                        if isArchived && !isSearching {
-                            Button(action: onBack) {
-                                HStack(spacing: 2) {
-                                    Image(systemName: "chevron.backward")
-                                        .font(.system(size: 17, weight: .semibold))
-                                        .foregroundStyle(.tint)
-                                        .frame(width: 26, height: 30)
-                                    Text("Archived").font(.system(size: 16, weight: .bold))
-                                    Spacer(minLength: 0)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.leading, 6)
-                            .padding(.trailing, 14)
+                let header = ConversationListHeader(
+                    selection: $selection, badges: activeBadges, badgeColor: badgeColor,
+                    archivedBadges: archivedBadges, archiveProgress: progress,
+                    isArchived: isArchived, showsTabs: !isSearching
+                ) {
+                    ZStack {
+                        account()
+                            .opacity(1 - progress)
+                            .allowsHitTesting(!isArchived)
+                            .accessibilityHidden(isArchived)
+                        CircularHeaderButton(systemImage: "chevron.backward", action: onBack)
+                            .opacity(progress)
+                            .allowsHitTesting(isArchived)
+                            .accessibilityHidden(!isArchived)
                             .accessibilityLabel("Back to chats")
                             .accessibilityIdentifier("archived-back")
-                        }
                     }
-                    .frame(height: 30)
-                    .padding(.top, 4)
-                    .padding(.bottom, 8)
+                } actions: {
+                    actions()
+                }
 
-                    ZStack(alignment: .top) {
+                ZStack(alignment: .top) {
+                    layers(width: geometry.size.width) {
+                        list(false)
+                    } archived: {
+                        list(true)
+                    }
+                    .opacity(isSearching ? 0 : 1)
+                    .allowsHitTesting(!isSearching)
+                    .accessibilityHidden(isSearching)
+                    if isSearching {
                         VStack(spacing: 0) {
-                            // The picker itself never transitions. Its paired badges reserve the
-                            // larger width before either count fades, keeping labels stationary.
-                            ConversationScopePicker(
-                                selection: $selection, badges: activeBadges, badgeColor: badgeColor,
-                                archivedBadges: archivedBadges, archiveProgress: progress
-                            )
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 8)
-
-                            layers(width: geometry.size.width) {
-                                list(false)
-                            } archived: {
-                                list(true)
-                            }
+                            searchField()
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 8)
+                            search()
                         }
-                        .opacity(isSearching ? 0 : 1)
-                        .allowsHitTesting(!isSearching)
-                        .accessibilityHidden(isSearching)
-                        if isSearching { search() }
                     }
                 }
+                .safeAreaInset(edge: .top, spacing: 0) { header }
                 .background {
                     MacSidebarBackGesture(
                         isEnabled: isArchived && allowsInteractiveBack && !isSearching,
@@ -162,9 +152,7 @@
 
     struct MacSidebarSearchField: View {
         @Binding var query: String
-        let isSearching: Bool
         let focusRequest: Int
-        let onActivate: () -> Void
         let onClose: () -> Void
         let onSubmit: () -> Void
         let onMoveSelection: (Int) -> Void
@@ -184,12 +172,10 @@
                     .accessibilityIdentifier("sidebar-search")
                     .onSubmit(onSubmit)
                     .onKeyPress(.upArrow) {
-                        guard isSearching else { return .ignored }
                         onMoveSelection(-1)
                         return .handled
                     }
                     .onKeyPress(.downArrow) {
-                        guard isSearching else { return .ignored }
                         onMoveSelection(1)
                         return .handled
                     }
@@ -204,28 +190,15 @@
                 .accessibilityLabel("Close search")
                 .accessibilityIdentifier("sidebar-search-cancel")
                 .help("Close search")
-                // Reserve the same space before activation so the input never resizes.
-                .opacity(isSearching ? 1 : 0)
-                .allowsHitTesting(isSearching)
-                .accessibilityHidden(!isSearching)
             }
             .padding(.horizontal, 9)
             .frame(height: 30)
-            .background(
-                isSearching ? Color(nsColor: .textBackgroundColor) : Color.secondary.opacity(0.1),
-                in: RoundedRectangle(cornerRadius: 8)
-            )
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             .overlay {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(isFocused ? Color.accentColor : .clear, lineWidth: 1.5)
             }
-            .onAppear {
-                if isSearching { isFocused = true }
-            }
-            .onChange(of: isFocused) { _, focused in
-                if focused && !isSearching { onActivate() }
-            }
-            .onChange(of: isSearching) { _, searching in isFocused = searching }
+            .onAppear { isFocused = true }
             .onChange(of: focusRequest) { _, _ in isFocused = true }
             .onExitCommand(perform: cancelSearch)
         }

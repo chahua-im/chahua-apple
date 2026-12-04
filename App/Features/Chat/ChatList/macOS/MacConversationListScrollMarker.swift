@@ -262,8 +262,7 @@
             handOff { $0.didScroll(offset: offset) }
         }
         @objc private func began() {
-            let offset = offset
-            handOff { $0.beginGesture(offset: offset) }
+            handOff { $0.beginGesture() }
         }
         @objc private func ended() { handOff { $0.endGesture() } }
 

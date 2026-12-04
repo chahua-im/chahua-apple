@@ -32,12 +32,16 @@ struct ChatListView: View {
     var onOpenFriendRequest: ((FriendRequestProfileContext) -> Void)?
     var badgeColor = ConversationListPreferences.defaultUnreadBadgeColor
     var presentation: ConversationListPresentation? = nil
-    var showsExternalHeader = false
     var isActive = true
+    var refreshesOnResume = false
     var onSearch: (() -> Void)? = nil
     let selectedConversationID: ConversationKey?
     let onSelectConversation: (ConversationListItem) -> Void
     @State private var isPullRefreshing = false
+    @State private var showsRefreshSpinner = false
+    @State private var hasEnteredBackground = false
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var archiveEntrySnapshotCache = ConversationListSnapshotCache()
     @State private var revealedConversationID: ConversationKey?
     @State private var conversationStateConsumer = UUID()
@@ -202,33 +206,20 @@ struct ChatListView: View {
             active: isActive, canFetchHistory: store.canFetchHistory, currentUserID: currentUserID)
     }
 
+    #if os(iOS)
+        @Environment(\.conversationListHeaderClearance) private var headerClearance
+    #endif
+
     @ViewBuilder
     private var listViewport: some View {
         #if os(iOS)
             GeometryReader { geometry in
                 conversationList(bottomInset: bottomSafeArea ?? geometry.safeAreaInsets.bottom)
+                    .ignoresSafeArea(.container, edges: headerClearance == nil ? [] : .top)
             }
         #else
             conversationList(bottomInset: 0)
         #endif
-    }
-
-    private var wideSearchHeader: some View {
-        VStack(spacing: 0) {
-            searchDrawer
-            ConversationScopePicker(
-                selection: $scope,
-                badges: ConversationTabBadges(
-                    summaries: store.state.conversationUnreadSummaries,
-                    archived: archivedMode,
-                    showThreadsInMessages: showThreadsInMessages,
-                    showUnreadMessageCount: store.currentUserProfile?.showUnreadMessageCount
-                        ?? false),
-                badgeColor: badgeColor
-            )
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-        }
     }
 
     private func conversationList(bottomInset: CGFloat) -> some View {
@@ -253,19 +244,6 @@ struct ChatListView: View {
             }
         )
         let viewport = ConversationListViewport {
-            if !isWideChatLayout, !usesPrototypePull,
-                scrollScope.isSearchRevealed && !isSearchPinned
-            {
-                Color.clear
-                    .frame(height: ConversationListScrollScope.drawerHeight)
-                    #if os(iOS)
-                        .background(ConversationListScrollMarker(scope: scrollScope))
-                    #endif
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .accessibilityHidden(true)
-            }
             if loadStatus.isVisible {
                 loadStatus
                     #if os(iOS)
@@ -389,7 +367,11 @@ struct ChatListView: View {
             .contentMargins(.top, usesDesktopDensity ? 2 : 0, for: .scrollContent)
             .contentMargins(.bottom, 0, for: .scrollContent)
         #else
-            .contentMargins(.vertical, 0, for: .scrollContent)
+            .contentMargins(
+                .top, (headerClearance ?? 0) + (showsRefreshSpinner && isActive ? 36 : 0),
+                for: .scrollContent
+            )
+            .contentMargins(.bottom, 0, for: .scrollContent)
         #endif
         .contentMargins(.horizontal, 0, for: .scrollContent)
         .safeAreaPadding(.bottom, bottomInset)
@@ -402,79 +384,49 @@ struct ChatListView: View {
                     scrollScope: scrollScope, scrollerScope: overlayScrollers))
         #else
             .background(ConversationListScrollMarker(scope: scrollScope, keepsScopeAlive: true))
-            .background(alignment: .top) {
-                if usesPrototypePull {
-                    IOSConversationListPullRefreshIndicator(
-                        pullDistance: scrollScope.pullDistance,
-                        isRefreshing: scrollScope.isRefreshing,
-                        searchHeight: prototypeSearchHeight)
-                }
-            }
+            .refreshable { await performManualRefresh(showsSpinner: false) }
         #endif
-        #if os(iOS)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if isWideChatLayout {
-                    wideSearchHeader
-                } else if !usesPrototypePull, scrollScope.isSearchRevealed, isSearchPinned {
-                    Color.clear.frame(height: searchDrawerHeight)
-                }
-            }
-        #else
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !isWideChatLayout, scrollScope.isSearchRevealed, isSearchPinned {
-                    Color.clear.frame(height: searchDrawerHeight)
-                }
-            }
-        #endif
-        .overlay(alignment: .top) {
-            #if os(iOS)
-                if usesPrototypePull {
-                    IOSConversationListPullSearchPresentation(
-                        pullDistance: scrollScope.pullDistance,
-                        searchHeight: prototypeSearchHeight
-                    ) {
-                        searchControls
-                    } feedback: {
-                        EmptyView()
-                    }
-                    .allowsHitTesting(scrollScope.isSearchRevealed)
-                    .accessibilityIdentifier("conversation-search-drawer")
-                }
-            #endif
-            if !isWideChatLayout, !usesPrototypePull,
-                scrollScope.isSearchRevealed || scrollScope.pullDistance > 0
-            {
-                searchDrawer
-                    .frame(
-                        height: scrollScope.isSearchRevealed
-                            ? searchDrawerHeight : scrollScope.pullDistance,
-                        alignment: .top
-                    )
-                    .clipped()
-                    .offset(y: isSearchPinned ? 0 : -scrollScope.drawerOffset)
-                    .allowsHitTesting(
-                        scrollScope.isSearchRevealed
-                            && (isSearchPinned
-                                || scrollScope.drawerOffset
-                                    < ConversationListScrollScope.drawerHeight)
-                    )
-            }
-        }
         .clipped()
         #if os(iOS)
             // Keep the viewport edge-to-edge, but reserve the original safe area
             // (including playback chrome) inside the scrollable content.
             .ignoresSafeArea(.container, edges: .bottom)
         #endif
-        .preference(key: ConversationListRefreshingKey.self, value: isActive && isPullRefreshing)
+        #if os(iOS)
+            .overlay(alignment: .top) {
+                if showsRefreshSpinner && isActive {
+                    ProgressView().frame(maxWidth: .infinity).frame(height: 36)
+                    .offset(y: headerClearance ?? 0)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+            }
+        #else
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if showsRefreshSpinner && isActive {
+                    ProgressView().frame(maxWidth: .infinity).frame(height: 36)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+        #endif
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showsRefreshSpinner)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { hasEnteredBackground = true }
+            guard phase == .active, hasEnteredBackground else { return }
+            hasEnteredBackground = false
+            guard refreshesOnResume, isListVisible, store.canFetchHistory else { return }
+            Task { await performManualRefresh() }
+        }
         .accessibilityActions {
             Button("Search conversations") { revealSearch() }
             Button("Refresh conversations") { Task { await performManualRefresh() } }
         }
         .background {
             HStack(spacing: 0) {
-                Button("Search conversations") { revealSearch() }
-                    .keyboardShortcut("k", modifiers: .command)
+                #if os(iOS)
+                    Button("Search conversations") { revealSearch() }
+                        .keyboardShortcut("k", modifiers: .command)
+                #endif
                 Button("Refresh conversations") { Task { await performManualRefresh() } }
                     .keyboardShortcut("r", modifiers: .command)
             }
@@ -492,24 +444,12 @@ struct ChatListView: View {
             .onReceive(
                 presentation?.requests.eraseToAnyPublisher()
                     ?? Empty<ConversationListPresentation.Request, Never>().eraseToAnyPublisher()
-            ) { request in
-                switch request {
-                case .reset:
-                    scrollScope.reset()
-                    scrollScope.isSearchPinned = isSearchPinned
-                case .revealSearch:
-                    if isListVisible { revealSearch() }
-                case .dismissSearchKeyboard:
-                    break
-                }
-            }
-            .onChange(of: isSearchPinned) { _, pinned in scrollScope.isSearchPinned = pinned }
-            .onChange(of: usesPrototypePull) { _, enabled in
-                scrollScope.prototypePullEnabled = enabled
+            ) { _ in
+                scrollScope.reset()
             }
             .onChange(of: scope) { _, _ in resetScopePresentation() }
             .onChange(of: archivedMode) { _, _ in resetScopePresentation() }
-            .onChange(of: currentUserID) { _, _ in resetScopePresentation(preservingSearch: false) }
+            .onChange(of: currentUserID) { _, _ in resetScopePresentation() }
             .onChange(of: selectedConversationID) { _, _ in revealedConversationID = nil }
             .onChange(of: isActive) { _, active in
                 if !active {
@@ -568,106 +508,37 @@ struct ChatListView: View {
             }
     }
 
-    private var isSearchPinned: Bool { isWideChatLayout }
-
-    private var usesPrototypePull: Bool {
-        #if os(iOS)
-            !isWideChatLayout
-        #else
-            false
-        #endif
-    }
-
-    private var prototypeSearchHeight: CGFloat {
-        ConversationListScrollScope.prototypeDrawerHeight
-    }
-
     private var usesDesktopDensity: Bool {
         ConversationListMetrics.usesDesktopDensity(isWide: isWideChatLayout)
-    }
-
-    private var searchControlHeight: CGFloat { usesDesktopDensity ? 28 : 40 }
-
-    private var searchRowHeight: CGFloat {
-        if usesDesktopDensity { return searchControlHeight + 10 }
-        return isWideChatLayout
-            ? searchControlHeight + 16 : ConversationListScrollScope.drawerHeight
     }
 
     private func revealSearch() {
         onSearch?()
     }
 
-    private var searchDrawerHeight: CGFloat {
-        ConversationListScrollScope.drawerHeight
-    }
-
-    private var searchDrawer: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            searchControls
-                .padding(.horizontal, 12)
-                .frame(height: searchRowHeight, alignment: usesDesktopDensity ? .top : .center)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if !isWideChatLayout { Rectangle().fill(.background) }
-        }
-        .accessibilityIdentifier("conversation-search-drawer")
-    }
-
-    @ViewBuilder
-    private var searchControls: some View {
-        #if os(iOS)
-            Button(action: revealSearch) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .accessibilityHidden(true)
-                    Text("Search chats and people")
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, usesPrototypePull ? 14 : 12)
-                .frame(height: searchControlHeight)
-                .background(searchControlFill, in: Capsule(style: .circular))
-                .contentShape(Capsule(style: .circular))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Search conversations")
-        #endif
-    }
-
-    private var searchControlFill: Color {
-        #if os(iOS)
-            if usesPrototypePull { return Color(uiColor: .tertiarySystemFill) }
-        #endif
-        return Color.secondary.opacity(0.1)
-    }
-
     private func configureListPresentation() {
         isListVisible = true
-        scrollScope.prototypePullEnabled = usesPrototypePull
         scrollScope.activate()
         scrollScope.presentation = presentation
         scrollScope.select(scope: scope, archived: archivedMode, currentUserID: currentUserID)
-        scrollScope.isSearchPinned = isSearchPinned
         scrollScope.onRefresh = { Task { await performManualRefresh() } }
     }
 
-    private func resetScopePresentation(preservingSearch: Bool = true) {
+    private func resetScopePresentation() {
         revealedConversationID = nil
         scrollScope.select(
-            scope: scope, archived: archivedMode, currentUserID: currentUserID,
-            preservingSearch: preservingSearch && isSearchPinned)
-        scrollScope.isSearchPinned = isSearchPinned
+            scope: scope, archived: archivedMode, currentUserID: currentUserID)
         scrollScope.onRefresh = { Task { await performManualRefresh() } }
     }
 
-    private func performManualRefresh() async {
+    private func performManualRefresh(showsSpinner: Bool = true) async {
         guard isActive, !isPullRefreshing else { return }
         isPullRefreshing = true
+        showsRefreshSpinner = showsSpinner
         scrollScope.isRefreshing = true
         defer {
             isPullRefreshing = false
+            showsRefreshSpinner = false
             scrollScope.isRefreshing = false
         }
         await store.refreshConversations(

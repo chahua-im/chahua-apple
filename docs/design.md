@@ -6,21 +6,35 @@
 
 Chat presentation follows available window width, not device identity. Below 768pt, iOS retains its compact navigation stack. At wider sizes the conversation list and timeline appear together; desktop rows use a denser presentation while iPad keeps touch-sized controls.
 
+On iOS in split layout, the sidebar surface extends to the window edges. A thin divider separates it from the conversation pane. Do not add an outer gap or round the sidebar corners.
+
 ## macOS window chrome and sidebar
 
 New macOS windows default to 1280×800pt, constrained per dimension to the main display's usable `visibleFrame` (excluding Dock and menu bar), subject to content minimums. This uses SwiftUI `defaultSize` (compatible with macOS 14) as an initial launch default only, never a forced resize or recenter: native frame restoration takes precedence over the default.
 
-The main window retains a transparent native 52pt title band with its standard traffic lights. Only the toolbar background is hidden, not the toolbar itself; hiding the entire toolbar in a hidden-title-bar SwiftUI scene removes the window controls. The split layout extends to the top edge so there is no separate title-bar gap. No view moves, replaces, or asynchronously repositions the system buttons, and no custom draggable-area bridge is installed.
+The main window retains a transparent native 52pt title band with its standard traffic lights. Only the toolbar background is hidden, not the toolbar itself; hiding the entire toolbar in a hidden-title-bar SwiftUI scene removes the window controls. The split layout extends behind the title band in a window and respects the system's top safe area in full screen. No view moves or replaces the system buttons.
 
-Account and creation actions live in the SwiftUI sidebar title row. The 26pt account avatar sits in a 32pt frame; the creation menu uses the shared circular header control. Ordinary 100pt leading padding reserves the traffic lights; trailing padding is 16pt. The content title row is 52pt tall followed by an 8pt search margin. These content controls sit beneath full-window overlays rather than above them in native toolbar items. iPhone and iPad retain their existing header presentation.
+In a window, the conversation-list action sits at the trailing edge of the title band. Ordinary 100pt leading padding reserves the traffic lights. The account avatar and filter tabs sit below. In native full screen, move the action beside the tabs and omit the title band. The controls stay in the content layer, beneath full-window overlays.
 
 The sidebar title container remains the macOS default focus target, so opening or reopening a window does not automatically edit Search. Explicit search clicks/shortcuts and conversation-editor focus remain independent; no native first-responder reset steals user-initiated focus.
 
-The macOS Friend Requests destination supplies the same content-layer account/Back header and a page title above its list. It hides the destination's automatic native Back item so rows and navigation controls do not overlap traffic lights in the edge-to-edge window. Returning restores the conversation-list header; iOS keeps its native navigation bar.
+The macOS Friend Requests destination has a content-layer Back button, account avatar, and page title. It hides the automatic native Back item to keep controls clear of the traffic lights. iOS keeps native navigation for this destination.
 
 The macOS sidebar is full-height and defaults to 300pt wide, resizable to 340pt. It has no outer gaps, card corners, outline, or drop shadow: a tinted material and a 0.5pt trailing divider separate it from the conversation canvas.
 
 Its native List rows retain 8pt outer horizontal insets, 10pt inner horizontal padding, 40pt avatars, a 10pt avatar/text gap, a 60pt minimum height, and 2pt trailing vertical spacing. Native row insets supply spacing rather than the iOS-only `listRowSpacing` API; accessibility content may increase row height.
+
+## Conversation list header
+
+On iPhone and full-screen iPad, the account avatar, grouped filter tabs, and conversation-list action share one row. The full-screen iPad sidebar starts at 390pt when there is space. In an iPad window, the action sits at the trailing edge of a separate row so it does not overlap the native window controls. The avatar and tabs sit below. Changing window modes does not reset a user-adjusted sidebar width.
+
+The avatar opens Settings. The zoom-in icon opens conversation search directly. It does not change the conversation zoom.
+
+The chat-list header uses one full-width blurred material. On iOS it covers the status bar and the controls as one surface. The first row starts below the header; scrolling rows pass behind both parts of the blur.
+
+The tabs share a glass capsule, with a smaller capsule for the current selection. Align unread and mention badges to the top trailing corner of each tab. Keep each badge within its own tab without reserving space beside the title or moving the title when the badge changes.
+
+Dragging across the tabs moves a clear glass capsule over the labels. Change the list filter only on release. Dragging past a horizontal edge selects the end tab; dragging vertically away keeps the previous filter. Earlier system versions use a translucent capsule instead of Liquid Glass. Taps and keyboard selection remain available.
 
 ## Surfaces and materials
 
@@ -69,11 +83,13 @@ Profile Close clears the selection owned by its presenter, including profiles la
 
 Conversation-list search discovers people and joined groups and matches active and archived conversation titles. It does not search message text across chats. In-chat message search remains a separate feature.
 
-The macOS sidebar owns one persistent search input above both the conversation list and search results. Keep its position and dimensions unchanged when search activates; do not add another field to the results view. The trailing close control cancels search, including an empty query, and restores the retained list.
+On macOS, the zoom-in button or Command-K opens the existing search field in place of the filter row. The trailing close control cancels search, including an empty query, and restores the retained list.
 
 On macOS, the shell retains one message-search model for the selected chat, including when a result opens a thread. Search and Chat Info share one side-panel slot. Search uses the inspector's width when space permits and overlays the timeline when space is limited; closing it retains the query and results until the selected chat changes.
 
-Compact iOS chat-list pulling reveals Search before arming refresh. The native scroll bridge owns drawer insets and row displacement; do not add a second SwiftUI spacer. Refresh holds the drawer open until the request completes without focusing the keyboard. Opening Search preserves the list underneath its results.
+On iOS and iPadOS, the zoom-in button opens the existing search results and field. Pulling down on the list refreshes conversations without opening Search. Opening Search keeps the list mounted underneath the results.
+
+Refresh feedback stays inside the list. A pull uses the native spinner on iOS and iPadOS. Refresh from a shortcut or on return from the background reveals a spinner above the rows without moving the header.
 
 ## Scrolling and input
 

@@ -19,6 +19,38 @@ import XCTest
     /// Composes the production chrome modifiers in the chat screen's order.
     @MainActor
     final class ChatChromeLayoutTests: XCTestCase {
+        func testIPadWindowModeUsesBothDisplayAxesRegardlessOfOrientation() {
+            let display = CGSize(width: 820, height: 1180)
+            XCTAssertEqual(
+                ConversationWindowMode.iPad(
+                    scene: CGSize(width: 1180, height: 820), display: display, pixel: 0.5),
+                .fullScreen)
+            XCTAssertEqual(
+                ConversationWindowMode.iPad(
+                    scene: CGSize(width: 1180, height: 819.5), display: display, pixel: 0.5),
+                .fullScreen)
+            XCTAssertEqual(
+                ConversationWindowMode.iPad(
+                    scene: CGSize(width: 1180, height: 760), display: display, pixel: 0.5),
+                .windowed)
+        }
+
+        func testWindowedConversationHeaderAddsAnActionBand() {
+            let header = ConversationListHeader(selection: .constant(.messages)) {
+                Text("C")
+            } actions: {
+                ConversationListSearchButton {}
+            }
+            let proposal = CGSize(width: 360, height: 400)
+            let full = UIHostingController(
+                rootView: header.environment(\.conversationWindowMode, .fullScreen))
+            let window = UIHostingController(
+                rootView: header.environment(\.conversationWindowMode, .windowed))
+            XCTAssertGreaterThanOrEqual(
+                window.sizeThatFits(in: proposal).height - full.sizeThatFits(in: proposal).height,
+                CircularHeaderIcon.diameter)
+        }
+
         func testHeaderBoundsThreadControlsWithoutCroppingScaledAvatars() throws {
             let api = FixtureReactionClient()
             let root = try TimelineTestFixtures.message(

@@ -47,7 +47,6 @@ struct AuthenticatedShell: View {
     @State private var nestedProfileUID: Int32?
     @State private var inspectorProfileUID: Int32?
     @State private var navigationError: String?
-    @State private var isListRefreshing = false
     @StateObject private var listPresentation = ConversationListPresentation()
     @State private var navigationActions = ShellNavigationActions()
     @StateObject private var featureExitGuard = FormExitGuard()
@@ -57,11 +56,12 @@ struct AuthenticatedShell: View {
     @State private var retainedSplitPresentation: Bool?
     @State private var isSearchPresented = false
     @State private var sidebarSearch: ConversationSearchModel?
-    @State private var sidebarSearchFocusRequest = 0
+    #if os(macOS)
+        @State private var sidebarSearchFocusRequest = 0
+    #endif
     @State private var showsMessageSearch = false
 
     private enum FeatureDestination: Hashable, Identifiable {
-        case addFriend, createGroup
         case joinGroup(String)
         case profile(Int32)
         case requestProfile(FriendRequestProfileContext)
@@ -393,7 +393,6 @@ struct AuthenticatedShell: View {
             nestedProfileUID = nil
             inspectorProfileUID = nil
             listPresentation.reset()
-            isListRefreshing = false
             VoicePlaybackSession.shared.stop()
             VoicePlaybackController.stopAll()
             archivedScope = .messages
@@ -815,14 +814,9 @@ struct AuthenticatedShell: View {
     #endif
 
     private func chatList(
-        archived: Bool, externalHeader: Bool = false, active: Bool = true,
-        showsVoiceHeader: Bool = false
+        archived: Bool, active: Bool = true, showsVoiceHeader: Bool = false
     ) -> some View {
         let scope = scopeBinding(archived: archived)
-        let badges = ConversationTabBadges(
-            summaries: chatStore.state.conversationUnreadSummaries,
-            archived: archived, showThreadsInMessages: showThreadsInMessages,
-            showUnreadMessageCount: chatStore.currentUserProfile?.showUnreadMessageCount ?? false)
         let list = ChatListView(
             store: chatStore,
             drafts: chatStore.drafts,
@@ -835,38 +829,49 @@ struct AuthenticatedShell: View {
             onOpenFriendRequest: openFriendRequest,
             badgeColor: unreadBadgeColor,
             presentation: listPresentation,
-            showsExternalHeader: externalHeader,
             isActive: active,
+            refreshesOnResume: !isSigningOut && !isSearchPresented && !showsSettings
+                && feature == nil && !isBrowsingFriendRequests && archived == isBrowsingArchived
+                && (!showsVoiceHeader || selectedConversationID == nil),
             onSearch: presentSidebarSearch,
             selectedConversationID: selectedConversationID,
             onSelectConversation: { selectConversation($0.id) }
         )
-        return Group {
-            if externalHeader {
-                list
-            } else {
-                VStack(spacing: 0) {
-                    ConversationListHeader(
-                        selection: scope, badges: badges,
-                        badgeColor: unreadBadgeColor, onBack: archived ? { closeArchived() } : nil,
-                        isUpdating: isListRefreshing,
-                        account: { accountButton },
-                        actions: { creationButton })
-                    if showsVoiceHeader {
-                        searchableList(list.voicePlaybackHeader())
+        #if os(macOS)
+            return list
+        #else
+            let header =
+                ConversationListHeader(
+                    selection: scope,
+                    badges: ConversationTabBadges(
+                        summaries: chatStore.state.conversationUnreadSummaries,
+                        archived: archived, showThreadsInMessages: showThreadsInMessages,
+                        showUnreadMessageCount: chatStore.currentUserProfile?.showUnreadMessageCount
+                            ?? false),
+                    badgeColor: unreadBadgeColor,
+                    isArchived: archived
+                ) {
+                    if archived {
+                        CircularHeaderButton(systemImage: "chevron.backward", action: closeArchived)
+                            .accessibilityLabel("Back to chats")
                     } else {
-                        searchableList(list)
+                        accountButton
                     }
+                } actions: {
+                    conversationSearchButton
                 }
-            }
-        }
-        .onPreferenceChange(ConversationListRefreshingKey.self) {
-            if !externalHeader { isListRefreshing = $0 }
-        }
-        #if os(iOS)
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .navigationBar)
+            return searchableList(list)
+                .modifier(
+                    ConversationListHeaderOverlay(isSearching: isSearchPresented) {
+                        VStack(spacing: 0) {
+                            header
+                            if showsVoiceHeader && !isSearchPresented { VoicePlaybackHeaderRow() }
+                        }
+                    }
+                )
+                .navigationTitle("")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .navigationBar)
         #endif
     }
 
@@ -895,7 +900,9 @@ struct AuthenticatedShell: View {
         if sidebarSearch == nil {
             sidebarSearch = ConversationSearchModel(currentUserID: me.uid, store: chatStore)
         }
-        sidebarSearchFocusRequest &+= 1
+        #if os(macOS)
+            sidebarSearchFocusRequest &+= 1
+        #endif
         if isBrowsingFriendRequests { listPath = isBrowsingArchived ? [.archive] : [] }
         isSearchPresented = true
     }
@@ -930,13 +937,8 @@ struct AuthenticatedShell: View {
                     MacSidebarSearchField(
                         query: Binding(
                             get: { sidebarSearch?.query ?? "" },
-                            set: { query in
-                                // Native field updates during dismissal must not reopen search.
-                                guard isSearchPresented else { return }
-                                sidebarSearch?.query = query
-                            }),
-                        isSearching: isSearchPresented, focusRequest: sidebarSearchFocusRequest,
-                        onActivate: presentSidebarSearch, onClose: closeSidebarSearch,
+                            set: { sidebarSearch?.query = $0 }),
+                        focusRequest: sidebarSearchFocusRequest, onClose: closeSidebarSearch,
                         onSubmit: {
                             sidebarSearch?.open(
                                 onOpenChat: openChat, onOpenProfile: openProfile,
@@ -944,20 +946,14 @@ struct AuthenticatedShell: View {
                         },
                         onMoveSelection: { sidebarSearch?.moveSelection(by: $0) })
                 },
-                header: { opacity in
-                    MacConversationListHeader(
-                        isUpdating: isListRefreshing, controlsOpacity: opacity,
-                        account: { accountButton }, actions: { creationButton })
-                },
+                account: { accountButton },
+                actions: { conversationSearchButton },
                 list: { archived in
                     chatList(
-                        archived: archived, externalHeader: true,
+                        archived: archived,
                         active: archived == isBrowsingArchived && !isBrowsingFriendRequests)
-                }
-            ) {
-                sidebarSearchContent
-            }
-            .onPreferenceChange(ConversationListRefreshingKey.self) { isListRefreshing = $0 }
+                },
+                search: { sidebarSearchContent })
         }
 
     #endif
@@ -991,9 +987,15 @@ struct AuthenticatedShell: View {
             case .list:
                 #if os(macOS)
                     VStack(spacing: 0) {
-                        MacConversationListHeader(
-                            onBack: { listPath.removeLast() }, isUpdating: false,
-                            account: { accountButton }, actions: { creationButton })
+                        MacConversationListHeader {
+                            CircularHeaderButton(systemImage: "chevron.backward") {
+                                listPath.removeLast()
+                            }
+                            .accessibilityLabel("Back to chats")
+                            Spacer(minLength: 0)
+                            accountButton
+                        }
+                        .padding(.bottom, 6)
                         Text("Friend Requests")
                             .font(.headline)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1199,12 +1201,12 @@ struct AuthenticatedShell: View {
     private func setFeature(_ destination: FeatureDestination?) {
         let removesGroupForm: Bool
         switch destination {
-        case .createGroup?, .joinGroup?: removesGroupForm = true
+        case .joinGroup?: removesGroupForm = true
         default: removesGroupForm = false
         }
         requestNavigation(
             leavesGroup: removesGroupForm,
-            leavesMessageEdit: removesGroupForm || destination == .addFriend
+            leavesMessageEdit: removesGroupForm
         ) {
             if removesGroupForm {
                 showsInspector = false
@@ -1436,12 +1438,22 @@ struct AuthenticatedShell: View {
         #endif
     }
 
+    private var conversationSearchButton: some View {
+        ConversationListSearchButton(action: presentSidebarSearch)
+            .disabled(isSigningOut)
+    }
+
     private var accountButton: some View {
         Button {
             setSettingsPresented(true)
         } label: {
             accountAvatar
+                .frame(width: CircularHeaderIcon.diameter, height: CircularHeaderIcon.diameter)
+                .contentShape(Circle())
+                .modifier(ChatGlassSurface(shape: Circle(), isInteractive: true))
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Settings")
     }
 
     @ViewBuilder
@@ -1463,39 +1475,9 @@ struct AuthenticatedShell: View {
         #endif
     }
 
-    private var creationButton: some View {
-        CircularHeaderMenu(systemImage: "plus") {
-            if canCreateGroup {
-                Button("Create Group", systemImage: "person.3") {
-                    guard canCreateGroup else { return }
-                    setFeature(.createGroup)
-                }
-            }
-            Button("Add Friend", systemImage: "person.badge.plus") { setFeature(.addFriend) }
-            Button("Join with Link", systemImage: "link") { setFeature(.joinGroup("")) }
-        }
-        .accessibilityLabel("New conversation")
-        .help("New conversation")
-    }
-
-    private var canCreateGroup: Bool {
-        guard let profile = chatStore.currentUserProfile, profile.uid == me.uid else {
-            return false
-        }
-        return profile.permissions.contains("permission.all")
-            || profile.permissions.contains("chat.create")
-    }
-
     @ViewBuilder
     private func featureDestination(_ destination: FeatureDestination) -> some View {
         switch destination {
-        case .addFriend:
-            SocialDirectoryView(
-                currentUserID: me.uid, store: chatStore, usersOnly: true,
-                onOpenChat: openChat, onOpenProfile: openProfile)
-        case .createGroup:
-            CreateGroupView(
-                store: chatStore, exitGuard: featureExitGuard, onOpenChat: completeGroupForm)
         case .joinGroup(let code):
             JoinGroupView(
                 store: chatStore, exitGuard: featureExitGuard, initialCode: code,
@@ -1680,7 +1662,6 @@ struct AuthenticatedShell: View {
     }
 
     private func setSettingsPresented(_ presented: Bool) {
-        if presented && usesAccountHero { listPresentation.dismissSearchKeyboard() }
         showsSettings = presented
     }
 

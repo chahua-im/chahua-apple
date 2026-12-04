@@ -7879,179 +7879,28 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
 }
 
 extension ChatStoreTests {
-    func testConversationListPullRevealAndRefreshHaveDistinctThresholds() {
+    func testConversationListPullRefreshIgnoresShortCancelledAndConcurrentPulls() {
         let scroll = ConversationListScrollScope()
         var refreshes = 0
         scroll.onRefresh = { refreshes += 1 }
         scroll.beginGesture()
-        scroll.didScroll(offset: -35)
-        XCTAssertEqual(scroll.pullDistance, 35)
-        scroll.endGesture()
-        XCTAssertFalse(scroll.isSearchRevealed)
-        XCTAssertEqual(scroll.pullDistance, 0)
-        XCTAssertEqual(refreshes, 0)
-
-        scroll.beginGesture()
         scroll.didScroll(offset: -36)
         scroll.endGesture()
-        XCTAssertTrue(scroll.isSearchRevealed)
         XCTAssertEqual(refreshes, 0)
 
-        scroll.cancelSearch()
         scroll.beginGesture()
         scroll.didScroll(offset: -150)
         scroll.endGesture(cancelled: true)
-        XCTAssertFalse(scroll.isSearchRevealed)
         XCTAssertEqual(refreshes, 0)
 
         scroll.beginGesture()
         scroll.didScroll(offset: -120)
         scroll.endGesture()
-        XCTAssertTrue(scroll.isSearchRevealed)
         XCTAssertEqual(refreshes, 1)
         scroll.isRefreshing = true
         scroll.beginGesture()
         scroll.didScroll(offset: -180)
         scroll.endGesture()
         XCTAssertEqual(refreshes, 1)
-    }
-
-    func testPrototypePullUsesDirectSlotThenResistanceAndCurrentReleaseDistance() {
-        let scroll = ConversationListScrollScope()
-        scroll.prototypePullEnabled = true
-        var refreshes = 0
-        scroll.onRefresh = { refreshes += 1 }
-        scroll.beginGesture()
-        scroll.didScroll(offset: -56)
-        XCTAssertEqual(scroll.pullDistance, 56)
-        scroll.didScroll(offset: -200)
-        XCTAssertEqual(scroll.pullDistance, 135.2, accuracy: 0.001)
-        scroll.didScroll(offset: -100)
-        XCTAssertEqual(scroll.pullDistance, 80.2, accuracy: 0.001)
-        scroll.endGesture()
-        XCTAssertEqual(refreshes, 0)
-        XCTAssertFalse(scroll.isRefreshing)
-        XCTAssertTrue(scroll.isSearchRevealed)
-        XCTAssertEqual(scroll.pullDistance, 56)
-    }
-
-    func testPrototypePullHalfSlotThresholdAndUpwardRetraction() {
-        let scroll = ConversationListScrollScope()
-        scroll.prototypePullEnabled = true
-        scroll.beginGesture()
-        scroll.didScroll(offset: -27)
-        scroll.endGesture()
-        XCTAssertFalse(scroll.isSearchRevealed)
-        XCTAssertEqual(scroll.pullDistance, 0)
-
-        scroll.beginGesture()
-        scroll.didScroll(offset: -28)
-        scroll.endGesture()
-        XCTAssertTrue(scroll.isSearchRevealed)
-        XCTAssertEqual(scroll.pullDistance, 56)
-
-        scroll.beginGesture()
-        scroll.didScroll(offset: -20)
-        scroll.endGesture()
-        XCTAssertFalse(scroll.isSearchRevealed)
-        XCTAssertEqual(scroll.pullDistance, 0)
-    }
-
-    func testPrototypeCancelledPullRestoresOriginalHiddenOrRevealedDrawer() {
-        let scroll = ConversationListScrollScope()
-        scroll.prototypePullEnabled = true
-        var refreshes = 0
-        scroll.onRefresh = { refreshes += 1 }
-        scroll.beginGesture()
-        scroll.didScroll(offset: -220)
-        scroll.endGesture(cancelled: true)
-        XCTAssertEqual(scroll.pullDistance, 0)
-        XCTAssertFalse(scroll.isSearchRevealed)
-        XCTAssertEqual(refreshes, 0)
-
-        scroll.revealSearch()
-        scroll.beginGesture()
-        scroll.didScroll(offset: 30)
-        scroll.endGesture(cancelled: true)
-        XCTAssertEqual(scroll.pullDistance, 56)
-        XCTAssertTrue(scroll.isSearchRevealed)
-    }
-
-    func testPrototypeRefreshHoldsUntilCompletionAndCannotRunConcurrently() {
-        let scroll = ConversationListScrollScope()
-        scroll.prototypePullEnabled = true
-        var refreshes = 0
-        scroll.onRefresh = { refreshes += 1 }
-        scroll.beginGesture()
-        scroll.didScroll(offset: -200)
-        scroll.endGesture()
-        XCTAssertEqual(refreshes, 1)
-        XCTAssertTrue(scroll.isRefreshing)
-        XCTAssertTrue(scroll.isSearchRevealed)
-        XCTAssertEqual(scroll.pullDistance, 100)
-
-        scroll.beginGesture()
-        scroll.didScroll(offset: -240)
-        scroll.endGesture()
-        XCTAssertEqual(refreshes, 1)
-        XCTAssertEqual(scroll.pullDistance, 100)
-
-        scroll.isRefreshing = false
-        XCTAssertEqual(scroll.pullDistance, 56)
-        scroll.beginGesture()
-        scroll.didScroll(offset: -200)
-        scroll.endGesture()
-        XCTAssertEqual(refreshes, 2)
-        scroll.reset()
-        scroll.isRefreshing = false
-        XCTAssertFalse(scroll.isSearchRevealed)
-        XCTAssertEqual(scroll.pullDistance, 0)
-    }
-
-    func testPrototypePinnedQueryPreservesFeedbackAndAccountResetClearsDrawer() {
-        let scroll = ConversationListScrollScope()
-        scroll.prototypePullEnabled = true
-        scroll.select(scope: .messages, archived: false, currentUserID: 1)
-        scroll.revealSearch()
-        scroll.isSearchPinned = true
-        scroll.prototypeSearchAdditionalHeight = 32
-        XCTAssertEqual(scroll.pullDistance, 88)
-        scroll.beginGesture()
-        scroll.didScroll(offset: 100)
-        scroll.endGesture()
-        XCTAssertTrue(scroll.isSearchRevealed)
-        XCTAssertEqual(scroll.pullDistance, 88)
-
-        scroll.select(
-            scope: .groups, archived: false, currentUserID: 1, preservingSearch: true)
-        XCTAssertEqual(scroll.pullDistance, 88)
-        XCTAssertTrue(scroll.isSearchPinned)
-        scroll.select(scope: .groups, archived: false, currentUserID: 2)
-        XCTAssertFalse(scroll.isSearchRevealed)
-        XCTAssertFalse(scroll.isSearchPinned)
-        XCTAssertEqual(scroll.pullDistance, 0)
-    }
-
-    func testConversationListActiveSearchSurvivesScopeChangeButNotAccountReset() {
-        let presentation = ConversationListPresentation()
-        let scroll = ConversationListScrollScope()
-        scroll.presentation = presentation
-        scroll.select(scope: .messages, archived: false, currentUserID: 1)
-        scroll.revealSearch()
-        scroll.isSearchPinned = true
-        scroll.select(
-            scope: .groups, archived: false, currentUserID: 1, preservingSearch: true)
-        XCTAssertTrue(scroll.isSearchRevealed)
-        XCTAssertTrue(scroll.isSearchPinned)
-        scroll.cancelSearch()
-        XCTAssertFalse(scroll.isSearchRevealed)
-        XCTAssertFalse(scroll.isSearchPinned)
-
-        scroll.revealSearch()
-        presentation.reset()
-        scroll.select(scope: .groups, archived: false, currentUserID: 1)
-        XCTAssertFalse(scroll.isSearchRevealed)
-        scroll.select(scope: .dms, archived: false, currentUserID: 2)
-        XCTAssertFalse(scroll.isSearchRevealed)
     }
 }
