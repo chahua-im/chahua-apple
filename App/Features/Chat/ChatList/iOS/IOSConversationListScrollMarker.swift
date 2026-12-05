@@ -72,7 +72,7 @@
                         if (scope.driver as? IOSConversationListScrollDriver)?.scrollView !== scroll
                         {
                             scope.attach(
-                                IOSConversationListScrollDriver(scrollView: scroll))
+                                IOSConversationListScrollDriver(scrollView: scroll, scope: scope))
                         }
                         return
                     }
@@ -87,6 +87,9 @@
         weak var scrollView: UIScrollView?
         private var generation = 0
         private var pendingOffset: CGFloat?
+        private weak var scope: ConversationListScrollScope?
+        private var offsetObservation: NSKeyValueObservation?
+        private var lastReportedScrollState: Bool?
 
         var restorationOffset: CGFloat { pendingOffset ?? max(0, offset) }
 
@@ -95,8 +98,34 @@
             return scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         }
 
-        init(scrollView: UIScrollView) {
+        init(scrollView: UIScrollView, scope: ConversationListScrollScope) {
             self.scrollView = scrollView
+            self.scope = scope
+            super.init()
+            offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) {
+                [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateHeaderScrollState() }
+            }
+            updateHeaderScrollState()
+        }
+
+        private func updateHeaderScrollState() {
+            // Keep the native pull gesture, but draw its feedback below the
+            // floating header rather than inside the obscured scroll inset.
+            if let refreshControl = scrollView?.refreshControl, refreshControl.tintColor != .clear {
+                refreshControl.tintColor = .clear
+            }
+            // The adjusted inset includes the space reserved above the first row.
+            // Pull-down bounce is negative and must not turn on the material.
+            let hasScrolled = offset > 0.5
+            guard hasScrolled != lastReportedScrollState else { return }
+            lastReportedScrollState = hasScrolled
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let scope, scope.driver === self,
+                    hasScrolled == lastReportedScrollState
+                else { return }
+                scope.hasScrolledBehindHeader = hasScrolled
+            }
         }
 
         func restore(offset: CGFloat) {
@@ -116,12 +145,15 @@
                         x: scrollView.contentOffset.x,
                         y: min(maximum, max(minimum, offset + minimum))), animated: false)
                 pendingOffset = nil
+                updateHeaderScrollState()
             }
         }
 
         func detach() {
             generation += 1
             pendingOffset = nil
+            offsetObservation?.invalidate()
+            offsetObservation = nil
             scrollView = nil
         }
     }

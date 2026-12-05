@@ -11,7 +11,7 @@ enum ChatSplitMetrics {
     #if os(macOS)
         static let initialSidebarWidth: CGFloat = 300
         static let minimumSidebarWidth: CGFloat = 300
-        static let maximumSidebarWidth: CGFloat = 340
+        static let maximumSidebarWidth: CGFloat = 400
         static let outerInset: CGFloat = 8
     #else
         static let initialSidebarWidth: CGFloat = 360

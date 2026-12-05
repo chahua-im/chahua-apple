@@ -2,6 +2,9 @@ import SwiftUI
 
 struct ConversationListHeader<Leading: View, Actions: View>: View {
     @Environment(\.conversationWindowMode) private var windowMode
+    #if os(iOS)
+        @Environment(\.conversationListHasScrolledBehindHeader) private var hasScrolledBehindHeader
+    #endif
 
     #if os(macOS)
         private let inset: CGFloat = 10
@@ -35,11 +38,16 @@ struct ConversationListHeader<Leading: View, Actions: View>: View {
             .padding(.top, windowMode == .fullScreen ? 8 : 0)
         #endif
         .background {
-            Rectangle().fill(.regularMaterial)
-                #if os(iOS)
-                    .ignoresSafeArea(.container, edges: .top)
-                #endif
-                .allowsHitTesting(false)
+            #if os(iOS)
+                if hasScrolledBehindHeader {
+                    Rectangle().fill(.regularMaterial)
+                        .ignoresSafeArea(.container, edges: .top)
+                        .allowsHitTesting(false)
+                }
+            #else
+                Rectangle().fill(.regularMaterial)
+                    .allowsHitTesting(false)
+            #endif
         }
     }
 
@@ -87,6 +95,32 @@ struct ConversationListHeader<Leading: View, Actions: View>: View {
 #if os(iOS)
     extension EnvironmentValues {
         @Entry var conversationListHeaderClearance: CGFloat? = nil
+        @Entry var conversationListHasScrolledBehindHeader = false
+    }
+
+    struct ConversationListScrolledBehindHeaderKey: PreferenceKey {
+        static let defaultValue = false
+
+        static func reduce(value: inout Bool, nextValue: () -> Bool) {
+            value = value || nextValue()
+        }
+    }
+
+    struct ConversationListRefreshSpinnerKey: PreferenceKey {
+        static let defaultValue = false
+
+        static func reduce(value: inout Bool, nextValue: () -> Bool) {
+            value = value || nextValue()
+        }
+    }
+
+    struct ConversationListRefreshSpinner: View {
+        static let height: CGFloat = 36
+
+        var body: some View {
+            ProgressView().frame(maxWidth: .infinity).frame(height: Self.height)
+                .allowsHitTesting(false)
+        }
     }
 
     /// Reserve space in scroll content, not in the viewport. Both the rows and
@@ -95,6 +129,9 @@ struct ConversationListHeader<Leading: View, Actions: View>: View {
         let isSearching: Bool
         @ViewBuilder let header: () -> Header
         @State private var height: CGFloat = 0
+        @State private var hasScrolledBehindHeader = false
+        @State private var showsRefreshSpinner = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         func body(content: Content) -> some View {
             GeometryReader { geometry in
@@ -103,17 +140,37 @@ struct ConversationListHeader<Leading: View, Actions: View>: View {
                         \.conversationListHeaderClearance,
                         isSearching ? nil : height + geometry.safeAreaInsets.top
                     )
+                    .onPreferenceChange(ConversationListScrolledBehindHeaderKey.self) {
+                        hasScrolledBehindHeader = $0
+                    }
+                    .onPreferenceChange(ConversationListRefreshSpinnerKey.self) {
+                        showsRefreshSpinner = $0
+                    }
                     .safeAreaInset(edge: .top, spacing: 0) {
                         if isSearching { header() }
                     }
                     .overlay(alignment: .top) {
                         if !isSearching {
                             header()
+                                .environment(
+                                    \.conversationListHasScrolledBehindHeader,
+                                    hasScrolledBehindHeader
+                                )
                                 .onGeometryChange(for: CGFloat.self) {
                                     $0.size.height
                                 } action: {
                                     height = $0
                                 }
+                                .overlay(alignment: .bottom) {
+                                    if showsRefreshSpinner {
+                                        ConversationListRefreshSpinner()
+                                            .offset(y: ConversationListRefreshSpinner.height)
+                                            .transition(.opacity)
+                                    }
+                                }
+                                .animation(
+                                    reduceMotion ? nil : .easeInOut(duration: 0.2),
+                                    value: showsRefreshSpinner)
                         }
                     }
             }

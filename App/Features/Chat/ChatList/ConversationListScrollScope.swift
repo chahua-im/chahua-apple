@@ -23,6 +23,9 @@ final class ConversationListPresentation: ObservableObject {
 /// marker observes only its enclosing List, without replacing either scroll delegate.
 @MainActor
 final class ConversationListScrollScope: ObservableObject {
+    #if os(iOS)
+        @Published var hasScrolledBehindHeader = false
+    #endif
     static let refreshDistance: CGFloat = 120
     var onRefresh: (() -> Void)?
     var isRefreshing = false

@@ -20,7 +20,7 @@ The sidebar title container remains the macOS default focus target, so opening o
 
 The macOS Friend Requests destination has a content-layer Back button, account avatar, and page title. It hides the automatic native Back item to keep controls clear of the traffic lights. iOS keeps native navigation for this destination.
 
-The macOS sidebar is full-height and defaults to 300pt wide, resizable to 340pt. It has no outer gaps, card corners, outline, or drop shadow: a tinted material and a 0.5pt trailing divider separate it from the conversation canvas.
+The macOS sidebar is full-height and defaults to 300pt wide, resizable to 400pt. It has no outer gaps, card corners, outline, or drop shadow: a tinted material and a 0.5pt trailing divider separate it from the conversation canvas.
 
 Its native List rows retain 8pt outer horizontal insets, 10pt inner horizontal padding, 40pt avatars, a 10pt avatar/text gap, a 60pt minimum height, and 2pt trailing vertical spacing. Native row insets supply spacing rather than the iOS-only `listRowSpacing` API; accessibility content may increase row height.
 
@@ -30,7 +30,7 @@ On iPhone and full-screen iPad, the account avatar, grouped filter tabs, and con
 
 The avatar opens Settings. The zoom-in icon opens conversation search directly. It does not change the conversation zoom.
 
-The chat-list header uses one full-width blurred material. On iOS it covers the status bar and the controls as one surface. The first row starts below the header; scrolling rows pass behind both parts of the blur.
+On iOS, the chat-list header leaves the sidebar surface unchanged at rest. Once rows scroll behind the header, one continuous blur covers the controls and status bar. Pulling down from the top does not turn on the blur. The first row starts below the header.
 
 The tabs share a glass capsule, with a smaller capsule for the current selection. Align unread and mention badges to the top trailing corner of each tab. Keep each badge within its own tab without reserving space beside the title or moving the title when the badge changes.
 
@@ -89,7 +89,7 @@ On macOS, the shell retains one message-search model for the selected chat, incl
 
 On iOS and iPadOS, the zoom-in button opens the existing search results and field. Pulling down on the list refreshes conversations without opening Search. Opening Search keeps the list mounted underneath the results.
 
-Refresh feedback stays inside the list. A pull uses the native spinner on iOS and iPadOS. Refresh from a shortcut or on return from the background reveals a spinner above the rows without moving the header.
+Refresh feedback stays inside the list. On iOS and iPadOS, a pull, shortcut or return from the background reveals the same spinner below the controls and above the rows. The scroll indicator starts below the header even though rows can pass behind it.
 
 ## Scrolling and input
 

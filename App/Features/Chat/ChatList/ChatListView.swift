@@ -38,7 +38,6 @@ struct ChatListView: View {
     let selectedConversationID: ConversationKey?
     let onSelectConversation: (ConversationListItem) -> Void
     @State private var isPullRefreshing = false
-    @State private var showsRefreshSpinner = false
     @State private var hasEnteredBackground = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -368,10 +367,13 @@ struct ChatListView: View {
             .contentMargins(.bottom, 0, for: .scrollContent)
         #else
             .contentMargins(
-                .top, (headerClearance ?? 0) + (showsRefreshSpinner && isActive ? 36 : 0),
+                .top,
+                (headerClearance ?? 0)
+                    + (isPullRefreshing && isActive ? ConversationListRefreshSpinner.height : 0),
                 for: .scrollContent
             )
             .contentMargins(.bottom, 0, for: .scrollContent)
+            .contentMargins(.top, headerClearance ?? 0, for: .scrollIndicators)
         #endif
         .contentMargins(.horizontal, 0, for: .scrollContent)
         .safeAreaPadding(.bottom, bottomInset)
@@ -384,7 +386,14 @@ struct ChatListView: View {
                     scrollScope: scrollScope, scrollerScope: overlayScrollers))
         #else
             .background(ConversationListScrollMarker(scope: scrollScope, keepsScopeAlive: true))
-            .refreshable { await performManualRefresh(showsSpinner: false) }
+            .refreshable { await performManualRefresh() }
+            .preference(
+                key: ConversationListScrolledBehindHeaderKey.self,
+                value: headerClearance != nil && isActive && scrollScope.hasScrolledBehindHeader
+            )
+            .preference(
+                key: ConversationListRefreshSpinnerKey.self,
+                value: headerClearance != nil && isPullRefreshing && isActive)
         #endif
         .clipped()
         #if os(iOS)
@@ -394,22 +403,20 @@ struct ChatListView: View {
         #endif
         #if os(iOS)
             .overlay(alignment: .top) {
-                if showsRefreshSpinner && isActive {
-                    ProgressView().frame(maxWidth: .infinity).frame(height: 36)
-                    .offset(y: headerClearance ?? 0)
-                    .allowsHitTesting(false)
+                if headerClearance == nil && isPullRefreshing && isActive {
+                    ConversationListRefreshSpinner()
                     .transition(.opacity)
                 }
             }
         #else
             .safeAreaInset(edge: .top, spacing: 0) {
-                if showsRefreshSpinner && isActive {
+                if isPullRefreshing && isActive {
                     ProgressView().frame(maxWidth: .infinity).frame(height: 36)
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
         #endif
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showsRefreshSpinner)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isPullRefreshing)
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { hasEnteredBackground = true }
             guard phase == .active, hasEnteredBackground else { return }
@@ -531,14 +538,12 @@ struct ChatListView: View {
         scrollScope.onRefresh = { Task { await performManualRefresh() } }
     }
 
-    private func performManualRefresh(showsSpinner: Bool = true) async {
+    private func performManualRefresh() async {
         guard isActive, !isPullRefreshing else { return }
         isPullRefreshing = true
-        showsRefreshSpinner = showsSpinner
         scrollScope.isRefreshing = true
         defer {
             isPullRefreshing = false
-            showsRefreshSpinner = false
             scrollScope.isRefreshing = false
         }
         await store.refreshConversations(
