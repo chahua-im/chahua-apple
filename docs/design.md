@@ -89,6 +89,8 @@ Conversation-list Search replaces the account and tabs with a native field, and 
 
 This surface uses local sample data for chats, people, threads, messages, and invitation previews. Result actions show a notice without opening a chat or changing the account. Recent searches are kept only during the current signed-in session. Social Directory and in-chat message search are separate live features.
 
+The From, In, Has, and Date chips sit in one horizontally scrolling row directly below the search field. Has opens a menu for one attachment type. Date opens a calendar with optional From and To dates. Confirm changes on iPhone and iPad; the Mac popover keeps selections as you pick them. The chips show which selections are active. From and In are still visual previews, and the picker selections do not yet change sample results.
+
 On macOS, the shell retains one message-search model for the selected chat, including when a result opens a thread. Search and Chat Info share one side-panel slot. Search uses the inspector's width when space permits and overlays the timeline when space is limited; closing it retains the query and results until the selected chat changes.
 
 The search category bar sits at the bottom of the sidebar, above the docked keyboard on iPhone and iPad. All, Messages, Chats, and People share a capsule. On systems with Liquid Glass, the selection lifts as it slides between tabs, then settles into the new tab. With Reduce Motion enabled, the selection moves without animation. Chats includes threads. The bar scrolls horizontally when the full labels do not fit. Pulling down on the conversation list still refreshes it without opening Search.

@@ -13,6 +13,8 @@ struct GlobalSearchView: View {
             GlobalSearchHeader(
                 query: $model.query, isFocused: $isQueryFocused, onSubmit: submit,
                 onClear: clear, onClose: onClose, isArchived: isArchived)
+            GlobalSearchFilterRow()
+                .padding(.bottom, 4)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Sample data")

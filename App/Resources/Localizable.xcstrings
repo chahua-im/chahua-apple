@@ -1,6 +1,140 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Search filters" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索筛选条件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "搜尋篩選條件" } }
+      }
+    },
+    "From" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "发送者" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "傳送者" } }
+      }
+    },
+    "In" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "所在聊天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "所在聊天" } }
+      }
+    },
+    "Has" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "包含" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "包含" } }
+      }
+    },
+    "Date" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "日期" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "日期" } }
+      }
+    },
+    "search-date.from" : {
+      "comment" : "Start of a date range. The separate From search chip refers to a sender.",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "From" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "起始日期" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "起始日期" } }
+      }
+    },
+    "Starting %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "从 %@ 起" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "從 %@ 起" } }
+      }
+    },
+    "To" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "截至" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "截至" } }
+      }
+    },
+    "File" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "文件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "檔案" } }
+      }
+    },
+    "No filter" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "不筛选" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "不篩選" } }
+      }
+    },
+    "Choose date" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择日期" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "選擇日期" } }
+      }
+    },
+    "Clear start date" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清除开始日期" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "清除開始日期" } }
+      }
+    },
+    "Clear end date" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清除结束日期" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "清除結束日期" } }
+      }
+    },
+    "Previous month" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "上个月" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "上個月" } }
+      }
+    },
+    "Next month" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "下个月" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "下個月" } }
+      }
+    },
+    "Choose month and year" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择年月" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "選擇年月" } }
+      }
+    },
+    "Previous year" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "上一年" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "上一年" } }
+      }
+    },
+    "Next year" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "下一年" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "下一年" } }
+      }
+    },
+    "Applies as you pick · Esc closes" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "点选即时生效 · 按 Esc 关闭" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "點選即時生效 · 按 Esc 關閉" } }
+      }
+    },
+    "Leave From or To empty to search before or after a date." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "起始或结束日期可留空，分别表示搜索某天之前或之后的消息。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "起始或結束日期可留空，分別表示搜尋某天之前或之後的訊息。" } }
+      }
+    },
+    "Through %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "截至 %@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "截至 %@" } }
+      }
+    },
+    "%@ – %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 至 %@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 至 %@" } }
+      }
+    },
     "Sample data" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "示例数据" } },

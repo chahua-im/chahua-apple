@@ -39,6 +39,49 @@ final class GlobalSearchModelTests: XCTestCase {
         XCTAssertEqual(model.query, "desk lamp")
     }
 
+    func testSearchDateRangeAllowsOpenEndsAndNormalizesCrossedBounds() {
+        let days = GlobalSearchSampleData.catalog.messages.map(\.date).sorted()
+        let (first, middle, last, future) = (days[0], days[1], days[2], days[3])
+        var range = GlobalSearchDateRange()
+
+        range.select(last, for: .to, through: last)
+        XCTAssertNil(range.from)
+        XCTAssertEqual(range.to, last)
+        XCTAssertFalse(range.containsInClosedRange(middle))
+        range.select(first, for: .from, through: last)
+        XCTAssertTrue(range.containsInClosedRange(middle))
+        XCTAssertTrue(range.containsInClosedRange(last))
+        XCTAssertFalse(range.containsInClosedRange(future))
+
+        // Future dates are rejected without disturbing the existing range.
+        range.select(future, for: .to, through: last)
+        XCTAssertEqual(range.from, first)
+        XCTAssertEqual(range.to, last)
+
+        // Picking from > to replaces from and clears the crossed to bound.
+        range.select(middle, for: .to, through: last)
+        XCTAssertEqual(range.to, middle)
+        range.select(last, for: .from, through: last)
+        XCTAssertEqual(range.from, last)
+        XCTAssertNil(range.to)
+
+        // Picking to < from replaces to and clears the crossed from bound.
+        range.select(first, for: .to, through: last)
+        XCTAssertNil(range.from)
+        XCTAssertEqual(range.to, first)
+
+        // Single-day range (from == to) and clearing bounds.
+        range.select(first, for: .from, through: last)
+        XCTAssertEqual(range.from, first)
+        XCTAssertEqual(range.to, first)
+        XCTAssertTrue(range.containsInClosedRange(first))
+        range.clear(.to)
+        XCTAssertEqual(range.from, first)
+        XCTAssertNil(range.to)
+        range.clear(.from)
+        XCTAssertTrue(range.isEmpty)
+    }
+
     func testMessageSortPersistsAcrossCategoriesAndQueries() {
         let model = GlobalSearchModel()
         model.query = "des"
