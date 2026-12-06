@@ -5,15 +5,18 @@ struct GlobalSearchView: View {
     let focusRequest: Int
     let onClose: () -> Void
     let isArchived: Bool
-    @FocusState private var isQueryFocused: Bool
+    @State private var isQueryFocused = false
+    @State private var filters = GlobalSearchFilters()
+    @State private var selectedToken: GlobalSearchFilter.Kind?
     @State private var showsSampleNotice = false
 
     var body: some View {
         VStack(spacing: 0) {
             GlobalSearchHeader(
-                query: $model.query, isFocused: $isQueryFocused, onSubmit: submit,
-                onClear: clear, onClose: onClose, isArchived: isArchived)
-            GlobalSearchFilterRow()
+                query: $model.query, isFocused: $isQueryFocused, filters: $filters,
+                selectedToken: $selectedToken, onSubmit: submit, onClear: clear, onClose: onClose,
+                isArchived: isArchived)
+            GlobalSearchFilterRow(attachment: $filters.attachment, dates: $filters.dates)
                 .padding(.bottom, 4)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -47,7 +50,11 @@ struct GlobalSearchView: View {
         .onChange(of: focusRequest, initial: true) { _, _ in isQueryFocused = true }
         #if os(macOS)
             .onExitCommand {
-                if !showsSampleNotice { onClose() }
+                if selectedToken != nil {
+                    selectedToken = nil
+                } else if !showsSampleNotice {
+                    onClose()
+                }
             }
         #endif
         .alert("Sample data", isPresented: $showsSampleNotice) {
@@ -64,6 +71,8 @@ struct GlobalSearchView: View {
     }
 
     private func clear() {
+        filters = GlobalSearchFilters()
+        selectedToken = nil
         model.clearQuery()
         isQueryFocused = true
     }

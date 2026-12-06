@@ -82,6 +82,30 @@ final class GlobalSearchModelTests: XCTestCase {
         XCTAssertTrue(range.isEmpty)
     }
 
+    func testFilterTokensKeepOrderAndReplaceOrRemoveTheMatchingFilter() {
+        var filters = GlobalSearchFilters()
+        let day = Date(timeIntervalSince1970: 0)
+        filters.dates.select(day, for: .from, through: day)
+        filters.attachment = .link
+        filters.dates.select(day, for: .to, through: day)
+        filters.attachment = .voice
+        XCTAssertEqual(filters.tokens.map(\.kind), [.date, .attachment])
+        XCTAssertEqual(filters.dates.from, day)
+        XCTAssertEqual(filters.dates.to, day)
+        XCTAssertEqual(filters.attachment, .voice)
+
+        filters.dates.clear(.from)
+        XCTAssertEqual(filters.tokens.map(\.kind), [.date, .attachment])
+        filters.dates.clear(.to)
+        XCTAssertEqual(filters.tokens.map(\.kind), [.attachment])
+
+        filters.dates.select(day, for: .to, through: day)
+        filters.remove(.attachment)
+        XCTAssertNil(filters.attachment)
+        XCTAssertEqual(filters.tokens.map(\.kind), [.date])
+        XCTAssertEqual(filters.dates.to, day)
+    }
+
     func testMessageSortPersistsAcrossCategoriesAndQueries() {
         let model = GlobalSearchModel()
         model.query = "des"

@@ -2,7 +2,9 @@ import SwiftUI
 
 struct GlobalSearchHeader: View {
     @Binding var query: String
-    let isFocused: FocusState<Bool>.Binding
+    @Binding var isFocused: Bool
+    @Binding var filters: GlobalSearchFilters
+    @Binding var selectedToken: GlobalSearchFilter.Kind?
     let onSubmit: () -> Void
     let onClear: () -> Void
     let onClose: () -> Void
@@ -21,18 +23,10 @@ struct GlobalSearchHeader: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Color.primary.opacity(0.60))
                 .accessibilityHidden(true)
-            // Let the native text field own its placeholder, marked text and Return key.
-            TextField("Search chats, people and messages", text: $query)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                #endif
-                .submitLabel(.search)
-                .focused(isFocused)
-                .accessibilityIdentifier("sidebar-search")
-                .onSubmit(onSubmit)
-            if !query.isEmpty {
+            GlobalSearchTokenField(
+                query: $query, isFocused: $isFocused, filters: $filters,
+                selectedToken: $selectedToken, onSubmit: onSubmit)
+            if !query.isEmpty || !filters.tokens.isEmpty {
                 Button(action: onClear) {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(Color.primary.opacity(0.60))

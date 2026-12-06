@@ -63,7 +63,7 @@ struct GlobalSearchDatePicker: View {
     @Binding var range: GlobalSearchDateRange
     let style: PresentationStyle
 
-    @State private var editing: GlobalSearchDateRange.Bound?
+    @State private var activeBound: GlobalSearchDateRange.Bound
     @State private var month: Date?
     @State private var showsMonthYearPicker = false
 
@@ -76,10 +76,9 @@ struct GlobalSearchDatePicker: View {
         self._range = range
         self.style = style
         let current = range.wrappedValue
-        let initialEditing: GlobalSearchDateRange.Bound =
-            (current.from != nil || current.to != nil) ? .to : .from
-        self._editing = State(initialValue: initialEditing)
-        self._month = State(initialValue: current[initialEditing] ?? current.from ?? current.to)
+        let initialBound: GlobalSearchDateRange.Bound = current.isEmpty ? .from : .to
+        self._activeBound = State(initialValue: initialBound)
+        self._month = State(initialValue: current[initialBound] ?? current[initialBound.opposite])
     }
 
     private var calendar: Calendar {
@@ -115,17 +114,15 @@ struct GlobalSearchDatePicker: View {
                     Divider()
                         .padding(.horizontal, horizontalInset)
                 }
-                boundRow(bound, today: today)
+                boundRow(bound)
                     .padding(.horizontal, horizontalInset)
-                if editing == bound,
-                    let interval = calendar.dateInterval(of: .month, for: month ?? today)
-                {
-                    Divider()
-                        .padding(.horizontal, horizontalInset)
-                    calendarSection(interval, for: bound, today: today, calendar: calendar)
-                        .padding(.horizontal, horizontalInset)
-                        .padding(.vertical, style == .sheet ? 12 : 10)
-                }
+            }
+            if let interval = calendar.dateInterval(of: .month, for: month ?? today) {
+                Divider()
+                    .padding(.horizontal, horizontalInset)
+                calendarSection(interval, for: activeBound, today: today, calendar: calendar)
+                    .padding(.horizontal, horizontalInset)
+                    .padding(.vertical, style == .sheet ? 12 : 10)
             }
         }
     }
@@ -166,21 +163,12 @@ struct GlobalSearchDatePicker: View {
         #endif
     }
 
-    private func boundRow(_ bound: GlobalSearchDateRange.Bound, today: Date) -> some View {
-        let isEditing = editing == bound
+    private func boundRow(_ bound: GlobalSearchDateRange.Bound) -> some View {
+        let isEditing = activeBound == bound
         let hasDate = range[bound] != nil
         return HStack(spacing: 6) {
             Button {
-                animateChange {
-                    if editing == bound {
-                        editing = nil
-                        showsMonthYearPicker = false
-                    } else {
-                        month = range[bound] ?? range[bound.opposite] ?? today
-                        editing = bound
-                        showsMonthYearPicker = false
-                    }
-                }
+                animateChange { activeBound = bound }
             } label: {
                 HStack {
                     Text(bound.title)
@@ -450,10 +438,7 @@ struct GlobalSearchDatePicker: View {
         return Button {
             animateChange {
                 range.select(day, for: bound, through: today)
-                if bound == .from {
-                    editing = .to
-                    showsMonthYearPicker = false
-                }
+                if bound == .from { activeBound = .to }
             }
         } label: {
             ZStack {

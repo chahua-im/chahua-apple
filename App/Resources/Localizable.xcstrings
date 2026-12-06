@@ -135,6 +135,38 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 至 %@" } }
       }
     },
+    "search-token.has" : {
+      "comment" : "Short prefix before the type of attachment in a search token",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "has:" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "包含：" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "包含：" } }
+      }
+    },
+    "Delete again to remove." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "再次按删除键即可移除。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "再按一次刪除鍵即可移除。" } }
+      }
+    },
+    "Remove filter" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移除筛选条件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "移除篩選條件" } }
+      }
+    },
+    "after %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "从 %@ 起" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "從 %@ 起" } }
+      }
+    },
+    "before %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "截至 %@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "截至 %@" } }
+      }
+    },
     "Sample data" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "示例数据" } },

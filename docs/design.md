@@ -89,7 +89,9 @@ Conversation-list Search replaces the account and tabs with a native field, and 
 
 This surface uses local sample data for chats, people, threads, messages, and invitation previews. Result actions show a notice without opening a chat or changing the account. Recent searches are kept only during the current signed-in session. Social Directory and in-chat message search are separate live features.
 
-The From, In, Has, and Date chips sit in one horizontally scrolling row directly below the search field. Has opens a menu for one attachment type. Date opens a calendar with optional From and To dates. Confirm changes on iPhone and iPad; the Mac popover keeps selections as you pick them. The chips show which selections are active. From and In are still visual previews, and the picker selections do not yet change sample results.
+The From, In, Has, and Date chips sit in one horizontally scrolling row directly below the search field. Has opens a menu for one attachment type. Date shows optional From and To dates above one shared calendar. Selecting From or To moves the highlight without moving the calendar or changing its displayed month. Confirm changes on iPhone and iPad; the Mac popover keeps selections as you pick them.
+
+Has and Date selections appear as compact blue tokens before the keyword text. Date uses one token for either bound or the full range. When the field is too narrow, the leading tokens scroll out of view to keep the text visible. Tap a token to select it and tap again to edit it. Backspace at the start of the text selects the last token; Backspace again removes it. The field’s Clear button removes both tokens and text. The picker chips below remain visible and show which filters are active. From and In are still visual previews, and the selections do not yet change sample results.
 
 On macOS, the shell retains one message-search model for the selected chat, including when a result opens a thread. Search and Chat Info share one side-panel slot. Search uses the inspector's width when space permits and overlays the timeline when space is limited; closing it retains the query and results until the selected chat changes.
 
