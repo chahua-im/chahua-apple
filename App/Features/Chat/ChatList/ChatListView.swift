@@ -249,6 +249,15 @@ struct ChatListView: View {
                         .background(ConversationListScrollMarker(scope: scrollScope))
                     #endif
             }
+            if includesFriendRequests {
+                FriendRequestInboxView(
+                    inbox: store.friendRequestInbox, currentUserID: currentUserID,
+                    canFetchHistory: store.canFetchHistory, content: .status
+                )
+                #if os(iOS)
+                    .background(ConversationListScrollMarker(scope: scrollScope))
+                #endif
+            }
             if !archivedMode, let onOpenArchived, hasArchivedConversations {
                 Button(action: onOpenArchived) { archivedEntry }
                     .buttonStyle(.plain)
@@ -285,7 +294,7 @@ struct ChatListView: View {
             if includesFriendRequests {
                 FriendRequestInboxView(
                     inbox: store.friendRequestInbox, currentUserID: currentUserID,
-                    canFetchHistory: store.canFetchHistory,
+                    canFetchHistory: store.canFetchHistory, content: .requests,
                     onOpenRequest: onOpenFriendRequest
                 )
                 #if os(iOS)

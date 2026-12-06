@@ -3,9 +3,12 @@ import SwiftUI
 
 /// Observe inbox changes here instead of republishing them through ChatStore.
 struct FriendRequestInboxView: View {
+    enum Content { case status, requests }
+
     @ObservedObject var inbox: FriendRequestInbox
     let currentUserID: Int32
     let canFetchHistory: Bool
+    let content: Content
     var onOpenRequest: ((FriendRequestProfileContext) -> Void)?
     @Environment(\.isWideChatLayout) private var isWideChatLayout
 
@@ -15,35 +18,19 @@ struct FriendRequestInboxView: View {
 
     var body: some View {
         Group {
-            if inbox.isLoading && inbox.requests.isEmpty {
-                ProgressView("Loading requests…")
-                    .controlSize(.small)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-            }
-            if let error = inbox.error {
-                HStack(spacing: 8) {
-                    Text(error)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    Spacer(minLength: 0)
-                    Button("Retry") {
-                        Task { await inbox.refresh() }
-                    }
-                    .disabled(!canFetchHistory || inbox.isLoading)
+            switch content {
+            case .status:
+                status
+            case .requests:
+                ForEach(inbox.requests) { request in
+                    FriendRequestInboxRow(
+                        request: request, currentUserID: currentUserID,
+                        canDecide: canFetchHistory && !inbox.busyIDs.contains(request.id),
+                        onOpenRequest: onOpenRequest,
+                        onDecide: { decision in
+                            Task { await inbox.decide(request, decision) }
+                        })
                 }
-                .font(.caption)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-            }
-            ForEach(inbox.requests) { request in
-                FriendRequestInboxRow(
-                    request: request, currentUserID: currentUserID,
-                    canDecide: canFetchHistory && !inbox.busyIDs.contains(request.id),
-                    onOpenRequest: onOpenRequest,
-                    onDecide: { decision in
-                        Task { await inbox.decide(request, decision) }
-                    })
             }
         }
         #if os(macOS)
@@ -54,6 +41,31 @@ struct FriendRequestInboxView: View {
         #endif
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if inbox.isLoading && inbox.requests.isEmpty {
+            ProgressView("Loading requests…")
+                .controlSize(.small)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+        }
+        if let error = inbox.error {
+            HStack(spacing: 8) {
+                Text(error)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Button("Retry") {
+                    Task { await inbox.refresh() }
+                }
+                .disabled(!canFetchHistory || inbox.isLoading)
+            }
+            .font(.caption)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
     }
 }
 

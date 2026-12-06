@@ -91,6 +91,8 @@ On iOS and iPadOS, the zoom-in button opens the existing search results and fiel
 
 Refresh feedback stays inside the list. On iOS and iPadOS, a pull, shortcut or return from the background reveals the same spinner below the controls and above the rows. The scroll indicator starts below the header even though rows can pass behind it.
 
+Conversation and friend request loading feedback appears above list rows, including Archived. The Archived shortcut stays in the list with the other rows.
+
 ## Scrolling and input
 
 The macOS chat timeline uses a small, auto-hiding native overlay scroller rather than a persistent scrollbar gutter. The sticker-pack strip suppresses its scrollbar with `.scrollIndicators(.never)`, including when macOS is set to always show scrollbars, so its 44pt tabs retain their full height. Over that strip only, discrete vertical mouse-wheel input scrolls horizontally; precise trackpad/Magic Mouse events and native horizontal wheel input retain AppKit handling. Input outside the strip is untouched.
