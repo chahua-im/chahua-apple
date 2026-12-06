@@ -135,6 +135,52 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 至 %@" } }
       }
     },
+    "search-token.from" : {
+      "comment" : "Prefix of a sender token in the search field",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "from:" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "发送者：" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "傳送者：" } }
+      }
+    },
+    "search-token.in" : {
+      "comment" : "Prefix of a conversation token in the search field",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "in:" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "所在聊天：" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "所在聊天：" } }
+      }
+    },
+    "Chats matching “%@”" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "匹配“%@”的聊天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "符合「%@」的聊天" } }
+      }
+    },
+    "No matching chats" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有匹配的聊天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "沒有符合的聊天" } }
+      }
+    },
+    "Thread in %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 中的话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 中的討論串" } }
+      }
+    },
+    "People matching “%@”" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "匹配“%@”的联系人" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "符合「%@」的聯絡人" } }
+      }
+    },
+    "No matching people" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有匹配的联系人" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "沒有符合的聯絡人" } }
+      }
+    },
     "search-token.has" : {
       "comment" : "Short prefix before the type of attachment in a search token",
       "localizations" : {

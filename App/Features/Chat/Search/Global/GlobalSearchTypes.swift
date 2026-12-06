@@ -40,6 +40,35 @@ struct GlobalSearchThread: Identifiable {
     let author: String
 }
 
+enum GlobalSearchSuggestion: Identifiable {
+    case person(GlobalSearchPerson)
+    case chat(GlobalSearchChat)
+    case thread(GlobalSearchThread)
+
+    var id: String {
+        switch self {
+        case .person(let person): person.id
+        case .chat(let chat): chat.id
+        case .thread(let thread): thread.id
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .person(let person): person.name
+        case .chat(let chat): chat.name
+        case .thread(let thread): thread.title
+        }
+    }
+
+    var draftKind: GlobalSearchFilterDraft.Kind {
+        switch self {
+        case .person: .sender
+        case .chat, .thread: .conversation
+        }
+    }
+}
+
 struct GlobalSearchMessage: Identifiable {
     let id: String
     let sender: String

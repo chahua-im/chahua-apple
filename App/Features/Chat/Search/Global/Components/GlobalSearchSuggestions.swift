@@ -1,0 +1,105 @@
+import SwiftUI
+
+struct GlobalSearchSuggestions: View {
+    let draft: GlobalSearchFilterDraft
+    let suggestions: [GlobalSearchSuggestion]
+    let selectedIndex: Int?
+    let onChoose: (GlobalSearchSuggestion) -> Void
+
+    var body: some View {
+        let selectedID = selectedIndex.flatMap {
+            suggestions.indices.contains($0) ? suggestions[$0].id : nil
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            heading
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+
+            if suggestions.isEmpty {
+                emptyMessage
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+            }
+            ForEach(suggestions) { suggestion in
+                let selected = selectedID == suggestion.id
+                Button {
+                    onChoose(suggestion)
+                } label: {
+                    HStack(spacing: 8) {
+                        RoundChipLayout(isCircular: true) {
+                            Text(String(suggestion.name.prefix(1)))
+                                .font(.caption.weight(.semibold))
+                                .padding(7)
+                        }
+                        .background(Color.accentColor.opacity(0.18), in: Circle())
+                        .accessibilityHidden(true)
+                        Text(suggestion.name).fontWeight(.semibold)
+                        subtitle(for: suggestion)
+                            .foregroundStyle(selected ? .white.opacity(0.85) : .secondary)
+                        Spacer(minLength: 4)
+                        if selected {
+                            Image(systemName: "return").accessibilityHidden(true)
+                        }
+                    }
+                    .font(.callout)
+                    .foregroundStyle(selected ? Color.white : .primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: rowHeight)
+                    .background(
+                        selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier(
+                    "global-search-\(suggestion.draftKind.tokenKind.rawValue)-\(suggestion.id)")
+            }
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(ChatGlassSurface(shape: RoundedRectangle(cornerRadius: 16)))
+    }
+
+    private var heading: Text {
+        switch (draft.kind, draft.name.isEmpty) {
+        case (.sender, true): Text("People")
+        case (.sender, false): Text("People matching “\(draft.name)”")
+        case (.conversation, true): Text("Chats")
+        case (.conversation, false): Text("Chats matching “\(draft.name)”")
+        }
+    }
+
+    private var emptyMessage: Text {
+        switch draft.kind {
+        case .sender: Text("No matching people")
+        case .conversation: Text("No matching chats")
+        }
+    }
+
+    private func subtitle(for suggestion: GlobalSearchSuggestion) -> Text {
+        switch suggestion {
+        case .person(let person):
+            Text(verbatim: "@\(person.handle)")
+        case .chat(let chat):
+            switch chat.kind {
+            case .group: Text("Group")
+            case .directMessage: Text("Direct message")
+            }
+        case .thread(let thread):
+            Text("Thread in \(thread.chat)")
+        }
+    }
+
+    private var rowHeight: CGFloat {
+        #if os(macOS)
+            30
+        #else
+            44
+        #endif
+    }
+}

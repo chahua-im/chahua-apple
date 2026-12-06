@@ -82,6 +82,57 @@ final class GlobalSearchModelTests: XCTestCase {
         XCTAssertTrue(range.isEmpty)
     }
 
+    func testSenderDraftKeepsKeywordsAroundUnicodeCaret() throws {
+        let original = "🔎 build"
+        let (text, offset) = GlobalSearchFilterDraft.inserting(
+            .sender, in: original, selection: NSRange(location: "🔎".utf16.count, length: 0))
+        XCTAssertEqual(text, "🔎 from:@ build")
+        let draft = try XCTUnwrap(
+            GlobalSearchFilterDraft(
+                query: "🔎 from:@mi build", selection: NSRange(location: offset + 2, length: 0)))
+        XCTAssertEqual(draft.name, "mi")
+        XCTAssertEqual(draft.committing(in: "🔎 from:@mi build").0, original)
+        XCTAssertNil(GlobalSearchFilterDraft(query: "🔎 from:@mi build", selection: nil))
+    }
+
+    func testSenderSuggestionsMatchNamesAndHandles() {
+        let model = GlobalSearchModel()
+        XCTAssertEqual(model.suggestions(for: .sender, matching: "").first?.id, "p-mika")
+        XCTAssertEqual(model.suggestions(for: .sender, matching: "MI").map(\.id), ["p-mika"])
+        XCTAssertEqual(model.suggestions(for: .sender, matching: "Park").map(\.id), ["p-desiree"])
+        XCTAssertTrue(model.suggestions(for: .sender, matching: "no-such-sender").isEmpty)
+    }
+
+    func testConversationSuggestionsIncludeChatsAndThreadsAndReplaceOnlyInToken() throws {
+        let model = GlobalSearchModel()
+        let suggestions = model.suggestions(for: .conversation, matching: "DES")
+        XCTAssertEqual(
+            suggestions.map(\.id), ["c-design", "c-desmond", "c-desk", "t-design", "t-desk"])
+        XCTAssertTrue(model.suggestions(for: .conversation, matching: "park").isEmpty)
+
+        let sender = try XCTUnwrap(model.suggestions(for: .sender, matching: "mi").first)
+        var filters = GlobalSearchFilters()
+        filters.setSuggestion(sender)
+        filters.setSuggestion(suggestions[0])
+        filters.setSuggestion(suggestions[3])
+        XCTAssertEqual(filters.tokens.map(\.kind), [.sender, .conversation])
+        guard case .suggestion(.thread(let thread)) = filters.tokens.last else {
+            return XCTFail("A thread replaces the chat in the In token")
+        }
+        XCTAssertEqual(thread.id, "t-design")
+    }
+
+    func testConversationDraftUsesThePrefixAtTheCaretAndKeepsOtherKeywords() throws {
+        let source = "from:@mi IN:#des build"
+        let offset = "from:@mi IN:#de".utf16.count
+        let draft = try XCTUnwrap(
+            GlobalSearchFilterDraft(query: source, selection: NSRange(location: offset, length: 0)))
+        XCTAssertEqual(draft.kind, .conversation)
+        XCTAssertEqual(draft.name, "de")
+        XCTAssertEqual(draft.committing(in: source).0, "from:@mi build")
+        XCTAssertNil(GlobalSearchFilterDraft(query: "joinin:#des", selection: nil))
+    }
+
     func testFilterTokensKeepOrderAndReplaceOrRemoveTheMatchingFilter() {
         var filters = GlobalSearchFilters()
         let day = Date(timeIntervalSince1970: 0)

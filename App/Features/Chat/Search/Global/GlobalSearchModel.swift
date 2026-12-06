@@ -36,6 +36,43 @@ final class GlobalSearchModel: ObservableObject {
         self.recentQueries = recentQueries
     }
 
+    func suggestions(
+        for kind: GlobalSearchFilterDraft.Kind, matching name: String
+    ) -> [GlobalSearchSuggestion] {
+        switch kind {
+        case .sender:
+            return suggestedSenders(matching: name).map(GlobalSearchSuggestion.person)
+        case .conversation:
+            func matches(_ text: String) -> Bool {
+                name.isEmpty || GlobalSearchMatch.range(in: text, for: name) != nil
+            }
+            var suggestions: [GlobalSearchSuggestion] = []
+            for chat in catalog.chats where matches(chat.name) {
+                suggestions.append(.chat(chat))
+            }
+            for thread in catalog.threads where matches(thread.title) {
+                suggestions.append(.thread(thread))
+            }
+            return suggestions
+        }
+    }
+
+    private func suggestedSenders(matching name: String) -> [GlobalSearchPerson] {
+        if !name.isEmpty {
+            return catalog.people.filter {
+                GlobalSearchMatch.range(in: $0.handle, for: name) != nil
+                    || GlobalSearchMatch.range(in: $0.name, for: name) != nil
+            }
+        }
+        let messagesBySender = Dictionary(grouping: catalog.messages, by: \.sender)
+        return catalog.people.sorted {
+            let lhs = messagesBySender[$0.name] ?? []
+            let rhs = messagesBySender[$1.name] ?? []
+            if lhs.count != rhs.count { return lhs.count > rhs.count }
+            return (lhs.map(\.date).max() ?? .distantPast) > (rhs.map(\.date).max() ?? .distantPast)
+        }
+    }
+
     func beginPresentation() {
         clearQuery()
         category = .all

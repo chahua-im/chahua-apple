@@ -3,6 +3,11 @@ import SwiftUI
 struct GlobalSearchFilters {
     private(set) var tokens: [GlobalSearchFilter] = []
 
+    mutating func setSuggestion(_ suggestion: GlobalSearchSuggestion) {
+        let token = GlobalSearchFilter.suggestion(suggestion)
+        set(token, for: token.kind)
+    }
+
     var attachment: GlobalSearchFilter.Attachment? {
         get {
             guard case .attachment(let value) = tokens.first(where: { $0.kind == .attachment })
@@ -35,7 +40,7 @@ struct GlobalSearchFilters {
 }
 
 enum GlobalSearchFilter: Identifiable {
-    enum Kind: String { case attachment, date }
+    enum Kind: String { case sender, conversation, attachment, date }
 
     enum Attachment: CaseIterable, Hashable {
         case link, image, video, file, voice
@@ -61,6 +66,7 @@ enum GlobalSearchFilter: Identifiable {
         }
     }
 
+    case suggestion(GlobalSearchSuggestion)
     case attachment(Attachment)
     case date(GlobalSearchDateRange)
 
@@ -68,8 +74,32 @@ enum GlobalSearchFilter: Identifiable {
 
     var kind: Kind {
         switch self {
+        case .suggestion(let suggestion): suggestion.draftKind.tokenKind
         case .attachment: .attachment
         case .date: .date
+        }
+    }
+}
+
+extension GlobalSearchFilterDraft.Kind {
+    var tokenKind: GlobalSearchFilter.Kind {
+        switch self {
+        case .sender: .sender
+        case .conversation: .conversation
+        }
+    }
+
+    var tokenTitle: LocalizedStringKey {
+        switch self {
+        case .sender: "search-token.from"
+        case .conversation: "search-token.in"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .sender: "person"
+        case .conversation: "bubble.left"
         }
     }
 }

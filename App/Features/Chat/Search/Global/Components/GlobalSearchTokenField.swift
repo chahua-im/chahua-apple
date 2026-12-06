@@ -5,10 +5,14 @@ struct GlobalSearchTokenField: View {
     @Binding var isFocused: Bool
     @Binding var filters: GlobalSearchFilters
     @Binding var selectedToken: GlobalSearchFilter.Kind?
+    let selection: GlobalSearchQuerySelection
     let onSubmit: () -> Void
+    let onEditSuggestion: (GlobalSearchFilterDraft.Kind) -> Void
+    let onSuggestionCommand: (GlobalSearchQueryInput.Command) -> Bool
 
     @State private var width: CGFloat = 0
     @State private var editingToken: GlobalSearchFilter.Kind?
+    @State private var datePickerFocus = GlobalSearchDatePickerFocus()
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -53,7 +57,8 @@ struct GlobalSearchTokenField: View {
             .frame(minHeight: 28)
             .overlay {
                 GlobalSearchQueryInput(
-                    text: $query, isFocused: $isFocused, hidesPrompt: !filters.tokens.isEmpty,
+                    text: $query, isFocused: $isFocused, selection: selection,
+                    hidesPrompt: !filters.tokens.isEmpty,
                     hidesCaret: selectedToken != nil, onSubmit: onSubmit,
                     onActivity: { selectedToken = nil }, onCommand: handle)
             }
@@ -63,7 +68,12 @@ struct GlobalSearchTokenField: View {
         let selected = selectedToken == token.kind
         return Button {
             if selected {
-                editingToken = token.kind
+                if case .suggestion(let suggestion) = token {
+                    onEditSuggestion(suggestion.draftKind)
+                } else {
+                    if token.kind == .date { datePickerFocus.suspend($isFocused) }
+                    editingToken = token.kind
+                }
             } else {
                 selectedToken = token.kind
                 isFocused = true
@@ -71,6 +81,11 @@ struct GlobalSearchTokenField: View {
         } label: {
             HStack(spacing: 4) {
                 switch token {
+                case .suggestion(let suggestion):
+                    let kind = suggestion.draftKind
+                    tokenIcon(kind.icon)
+                    Text(kind.tokenTitle)
+                    Text(suggestion.name).fontWeight(.semibold)
                 case .attachment(let option):
                     tokenIcon(option.icon)
                     Text("search-token.has")
@@ -104,10 +119,13 @@ struct GlobalSearchTokenField: View {
             arrowEdge: .top
         ) {
             switch token {
+            case .suggestion:
+                EmptyView()
             case .attachment:
                 attachmentOptions
             case .date:
                 GlobalSearchDateFilterPresentation(dates: $filters.dates) { editingToken = nil }
+                    .onDisappear { datePickerFocus.restore($isFocused) }
             }
         }
     }
@@ -158,6 +176,7 @@ struct GlobalSearchTokenField: View {
     }
 
     private func handle(_ command: GlobalSearchQueryInput.Command, atStart: Bool) -> Bool {
+        if onSuggestionCommand(command) { return true }
         switch command {
         case .backspace:
             if let selectedToken {
@@ -186,6 +205,8 @@ struct GlobalSearchTokenField: View {
             else { return false }
             self.selectedToken =
                 index + 1 < filters.tokens.count ? filters.tokens[index + 1].kind : nil
+        case .up, .down, .tab:
+            return false
         case .escape:
             guard selectedToken != nil else { return false }
             selectedToken = nil

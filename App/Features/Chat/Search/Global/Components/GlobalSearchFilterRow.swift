@@ -3,13 +3,17 @@ import SwiftUI
 struct GlobalSearchFilterRow: View {
     @Binding var attachment: GlobalSearchFilter.Attachment?
     @Binding var dates: GlobalSearchDateRange
+    @Binding var isQueryFocused: Bool
+    let isSuggestionActive: (GlobalSearchFilterDraft.Kind) -> Bool
+    let onChooseSuggestion: (GlobalSearchFilterDraft.Kind) -> Void
     @State private var showsDatePicker = false
+    @State private var datePickerFocus = GlobalSearchDatePickerFocus()
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                chip("From", icon: "person")
-                chip("In", icon: "bubble.left")
+                suggestionButton("From", for: .sender)
+                suggestionButton("In", for: .conversation)
                 attachmentMenu
                 dateButton
             }
@@ -18,6 +22,20 @@ struct GlobalSearchFilterRow: View {
         .scrollIndicators(.hidden)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Search filters")
+    }
+
+    private func suggestionButton(
+        _ title: LocalizedStringKey, for kind: GlobalSearchFilterDraft.Kind
+    ) -> some View {
+        let active = isSuggestionActive(kind)
+        return Button {
+            onChooseSuggestion(kind)
+        } label: {
+            chip(title, icon: kind.icon, active: active, chevron: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier(kind == .sender ? "global-search-from" : "global-search-in")
     }
 
     private var attachmentMenu: some View {
@@ -41,6 +59,7 @@ struct GlobalSearchFilterRow: View {
 
     private var dateButton: some View {
         Button {
+            datePickerFocus.suspend($isQueryFocused)
             showsDatePicker = true
         } label: {
             chip("Date", icon: "calendar", active: !dates.isEmpty)
@@ -50,18 +69,22 @@ struct GlobalSearchFilterRow: View {
         .accessibilityIdentifier("global-search-date")
         .popover(isPresented: $showsDatePicker, arrowEdge: .top) {
             GlobalSearchDateFilterPresentation(dates: $dates) { showsDatePicker = false }
+                .onDisappear { datePickerFocus.restore($isQueryFocused) }
         }
     }
 
-    private func chip(_ title: LocalizedStringKey, icon: String, active: Bool = false) -> some View
-    {
+    private func chip(
+        _ title: LocalizedStringKey, icon: String, active: Bool = false, chevron: Bool = true
+    ) -> some View {
         RoundChipLayout(isCircular: false) {
             HStack(spacing: 6) {
                 Image(systemName: icon).accessibilityHidden(true)
                 Text(title)
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .accessibilityHidden(true)
+                if chevron {
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
             }
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 13)
@@ -73,6 +96,22 @@ struct GlobalSearchFilterRow: View {
             in: Capsule(style: .circular)
         )
         .contentShape(Capsule(style: .circular))
+    }
+}
+
+struct GlobalSearchDatePickerFocus {
+    private var wasFocused = false
+
+    mutating func suspend(_ focus: Binding<Bool>) {
+        wasFocused = focus.wrappedValue
+        focus.wrappedValue = false
+    }
+
+    mutating func restore(_ focus: Binding<Bool>) {
+        if wasFocused {
+            wasFocused = false
+            focus.wrappedValue = true
+        }
     }
 }
 

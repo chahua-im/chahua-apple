@@ -31,11 +31,14 @@
             field.accessibilityLabel = input.prompt
             field.tintColor = input.hidesCaret ? .clear : nil
             if field.markedTextRange == nil, field.text != input.text { field.text = input.text }
+            coordinator.applySelection(to: field, request: input.selection.request)
             if field.isFirstResponder != input.isFocused {
                 Task { @MainActor [weak field, weak coordinator] in
                     guard let field, let coordinator, field.window != nil else { return }
                     if coordinator.input.isFocused, !field.isFirstResponder {
                         field.becomeFirstResponder()
+                        coordinator.applySelection(
+                            to: field, request: coordinator.input.selection.request)
                     } else if !coordinator.input.isFocused, field.isFirstResponder {
                         field.resignFirstResponder()
                     }
@@ -46,11 +49,26 @@
         final class Coordinator: NSObject, UITextFieldDelegate {
             var input: GlobalSearchQueryInput
 
+            private var appliedRequest: UUID?
+
+            func applySelection(to field: UITextField, request: GlobalSearchQuerySelection.Request?)
+            {
+                guard let request, appliedRequest != request.id, field.isFirstResponder,
+                    field.markedTextRange == nil,
+                    let position = field.position(
+                        from: field.beginningOfDocument, offset: request.offset)
+                else { return }
+                appliedRequest = request.id
+                field.selectedTextRange = field.textRange(from: position, to: position)
+            }
             init(_ input: GlobalSearchQueryInput) { self.input = input }
 
             @objc func textChanged(_ field: UITextField) {
                 input.onActivity()
-                if field.markedTextRange == nil { input.text = field.text ?? "" }
+                if field.markedTextRange == nil {
+                    input.text = field.text ?? ""
+                    textFieldDidChangeSelection(field)
+                }
             }
 
             func textFieldDidBeginEditing(_ textField: UITextField) { input.isFocused = true }
@@ -65,6 +83,13 @@
             }
 
             func textFieldDidChangeSelection(_ textField: UITextField) {
+                if textField.markedTextRange == nil, let range = textField.selectedTextRange {
+                    let start = textField.offset(
+                        from: textField.beginningOfDocument, to: range.start)
+                    let length = textField.offset(from: range.start, to: range.end)
+                    let selection = NSRange(location: start, length: length)
+                    if input.selection.range != selection { input.selection.range = selection }
+                }
                 // A tap in the query restores the caret even when its position is unchanged.
                 if (textField as? Field)?.isTracking == true { input.onActivity() }
             }
@@ -85,6 +110,9 @@
                         switch key.keyCode {
                         case .keyboardLeftArrow: .left
                         case .keyboardRightArrow: .right
+                        case .keyboardUpArrow: .up
+                        case .keyboardDownArrow: .down
+                        case .keyboardTab: .tab
                         case .keyboardEscape: .escape
                         case .keyboardDeleteForward: .deleteForward
                         default: nil

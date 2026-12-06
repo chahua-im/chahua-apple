@@ -4,10 +4,11 @@ import SwiftUI
 // or hide its caret while a separate token is selected. Keep native text editing
 // (including marked text) and handle only the commands that cross that boundary.
 struct GlobalSearchQueryInput: View {
-    enum Command { case backspace, deleteForward, left, right, escape }
+    enum Command { case backspace, deleteForward, left, right, up, down, tab, escape }
 
     @Binding var text: String
     @Binding var isFocused: Bool
+    let selection: GlobalSearchQuerySelection
     let hidesPrompt: Bool
     let hidesCaret: Bool
     let onSubmit: () -> Void
