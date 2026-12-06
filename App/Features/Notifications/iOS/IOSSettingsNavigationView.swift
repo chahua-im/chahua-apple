@@ -74,6 +74,13 @@
                     }
                     Section {
                         settings.signOutRow
+                    }
+                    Section {
+                        NavigationLink(value: SettingsPage.diagnostics) {
+                            SettingsPageLabel(page: .diagnostics)
+                        }
+                    } header: {
+                        Text("Diagnostics")
                     } footer: {
                         settings.appVersionFooter
                     }

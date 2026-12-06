@@ -10,6 +10,97 @@ final class ChahuaAPITests: XCTestCase {
         super.tearDown()
     }
 
+    func testHTTPDiagnosticsRedactSecretsAndCaptureAttemptOutcomes() async throws {
+        let events = Recorder<String>()
+        let chatID = "private-chat"
+        let threadID = "private-thread"
+        let messageID = MessageID(9_007_199_254_740_993)
+        let root = "/private-base/chats/\(chatID)"
+        let baseURL = URL(string: "https://private-host.example/private-base")!
+        let refreshedToken = "private-refreshed-token"
+        StubURLProtocol.responseHeaders = ["X-Private-Response": "private-response-header"]
+        StubURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/private-base/auth/refresh":
+                return (200, #"{"token":"\#(refreshedToken)"}"#)
+            case root + "/messages":
+                let authorization = request.value(forHTTPHeaderField: "Authorization")
+                return authorization == "Bearer \(refreshedToken)"
+                    ? (200, #"{"messages":[]}"#) : (401, "private-unauthorized-body")
+            case root + "/threads/\(threadID)/messages":
+                return (429, "private-rate-limit-body")
+            case root + "/threads/\(threadID)/read":
+                return (200, #"{"unreadCount":"private-invalid-value"}"#)
+            case root + "/read":
+                throw URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: "private-error"])
+            case root + "/threads/\(threadID)/read-state":
+                throw URLError(.cancelled)
+            default:
+                return (404, "")
+            }
+        }
+        let client = ChahuaClient(
+            configuration: .init(baseURL: baseURL, userAgent: "private-user-agent"),
+            token: "private-original-token", session: testSession(),
+            onHTTPEvent: { events.append($0) })
+
+        _ = try await client.listMessages(
+            chatID: chatID, query: .init(around: messageID, threadID: threadID))
+        _ = try await client.listMessages(chatID: chatID)
+        do {
+            _ = try await client.sendThreadMessage(
+                chatID: chatID, threadID: threadID,
+                body: .init(
+                    messageType: .text, clientGeneratedId: "private-client-id",
+                    message: "private-request-body"))
+            XCTFail("Expected an HTTP failure")
+        } catch APIError.http(let status, _) {
+            XCTAssertEqual(status, 429)
+        }
+        do {
+            _ = try await client.markThreadRead(
+                chatID: chatID, threadID: threadID, messageID: messageID)
+            XCTFail("Expected a decoding failure")
+        } catch APIError.decoding(let status, _) {
+            XCTAssertEqual(status, 200)
+        }
+        do {
+            _ = try await client.markChatRead(chatID: chatID, messageID: messageID)
+            XCTFail("Expected a transport failure")
+        } catch APIError.transport(let error) {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+        do {
+            _ = try await client.threadReadState(chatID: chatID, threadID: threadID)
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+
+        let captured = events.values
+        let text = captured.joined(separator: "\n")
+        for secret in ["private-", messageID.description, "around=", "threadId=", "unreadCount"] {
+            XCTAssertFalse(text.contains(secret), "HTTP diagnostics contained \(secret)")
+        }
+        XCTAssertEqual(captured.filter { $0.contains(" duration_ms=") }.count, 8)
+        let outcomes = captured.map { event in
+            guard let duration = event.range(of: " duration_ms=") else { return event }
+            XCTAssertGreaterThanOrEqual(Int64(event[duration.upperBound...]) ?? -1, 0)
+            return String(event[..<duration.lowerBound])
+        }
+        XCTAssertEqual(
+            outcomes,
+            [
+                "GET /chats/{chatID}/messages (thread page) status=401",
+                "POST /auth/refresh status=200",
+                "GET /chats/{chatID}/messages (thread page) status=200",
+                "GET /chats/{chatID}/messages status=200",
+                "POST /chats/{chatID}/threads/{threadID}/messages status=429",
+                "POST /chats/{chatID}/threads/{threadID}/read status=200",
+                "POST /chats/{chatID}/threads/{threadID}/read outcome=decode_failure status=200",
+                "POST /chats/{chatID}/read outcome=transport_error code=\(URLError.Code.timedOut.rawValue)",
+                "GET /chats/{chatID}/threads/{threadID}/read-state outcome=cancelled",
+            ])
+    }
+
     func testPinEndpointsKeepMainAndThreadCollectionsSeparate() async throws {
         let requests = RequestRecorder()
         let rootID = "9007199254740993"
@@ -1982,21 +2073,29 @@ private func requestBody(_ request: URLRequest) -> Data {
     return data
 }
 
-private final class RequestRecorder: @unchecked Sendable {
+private typealias RequestRecorder = Recorder<URLRequest>
+
+private final class Recorder<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var storage: [URLRequest] = []
-    var values: [URLRequest] { lock.withLock { storage } }
-    func append(_ request: URLRequest) { lock.withLock { storage.append(request) } }
+    private var storage: [Value] = []
+    var values: [Value] { lock.withLock { storage } }
+    func append(_ value: Value) { lock.withLock { storage.append(value) } }
 }
 
 private final class StubURLProtocol: URLProtocol {
-    nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, String))?
+    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (Int, String))?
     nonisolated(unsafe) static var responseHeaders: [String: String] = [:]
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let handler = Self.handler else { fatalError("Missing handler") }
-        let result = handler(request)
+        let result: (Int, String)
+        do {
+            result = try handler(request)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+            return
+        }
         let headers = ["Content-Type": "application/json"].merging(Self.responseHeaders) {
             _, value in
             value

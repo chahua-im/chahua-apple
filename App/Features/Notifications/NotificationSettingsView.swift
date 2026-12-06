@@ -4,7 +4,7 @@ import UserNotifications
 
 enum SettingsPage: String, Identifiable {
     case language, appearance, conversations, presencePrivacy, readReceiptPrivacy, storage,
-        reactions,
+        diagnostics, reactions,
         stickerPacks, notifications, friendRequestPermission, blockedUsers, savedMessages
 
     static let generalPages: [Self] = [
@@ -24,6 +24,7 @@ enum SettingsPage: String, Identifiable {
         case .presencePrivacy: "Last Seen & Online"
         case .readReceiptPrivacy: "Read Receipts"
         case .storage: "Storage"
+        case .diagnostics: "Diagnostics"
         case .reactions: "Quick Reaction"
         case .stickerPacks: "Manage Sticker Packs"
         case .notifications: "Push Notifications"
@@ -41,6 +42,7 @@ enum SettingsPage: String, Identifiable {
         case .presencePrivacy: "eye"
         case .readReceiptPrivacy: "checkmark.message"
         case .storage: "internaldrive"
+        case .diagnostics: "waveform.path.ecg"
         case .reactions: "face.smiling"
         case .stickerPacks: "square.stack"
         case .notifications: "bell"
@@ -55,7 +57,7 @@ enum SettingsPage: String, Identifiable {
         case .savedMessages, .language: .blue
         case .appearance, .friendRequestPermission: .purple
         case .conversations: .green
-        case .storage: .gray
+        case .storage, .diagnostics: .gray
         case .presencePrivacy: .cyan
         case .readReceiptPrivacy, .reactions: .orange
         case .blockedUsers: .red
@@ -468,6 +470,8 @@ struct NotificationSettingsView: View {
                 }
                 .disabled(isSigningOut)
             }
+        case .diagnostics:
+            DiagnosticsSettingsRows()
         }
     }
 

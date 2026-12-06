@@ -257,6 +257,8 @@ final class RealtimeCoordinator: ObservableObject {
                 }
             } catch {
                 guard generation == currentGeneration, !Task.isCancelled else { return }
+                AppDiagnostics.shared.record(
+                    .realtime, "connection ended opened=\(opened) \(AppDiagnostics.failure(error))")
                 if case APIError.invalidToken = error {
                     stop()
                     await onInvalidToken()
@@ -426,6 +428,7 @@ final class RealtimeCoordinator: ObservableObject {
                     try await socket.sendPing(state: self.appState)
                 }
             } catch {
+                AppDiagnostics.shared.record(.realtime, "send \(AppDiagnostics.failure(error))")
                 await socket.close()
             }
         }

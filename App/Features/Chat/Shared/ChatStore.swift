@@ -697,6 +697,9 @@ final class ChatStore: ObservableObject {
     }
 
     func setForegroundActive(_ active: Bool) {
+        if active != foregroundActive {
+            AppDiagnostics.shared.record(.app, "foreground active=\(active)")
+        }
         if active, !foregroundActive, syncMode == .active {
             syncPreviewGate = .waitingForList
         }
@@ -2997,6 +3000,7 @@ final class ChatStore: ObservableObject {
 
     func setRealtimeStatus(_ status: RealtimeConnectionStatus) {
         guard state.realtimeStatus != status else { return }
+        AppDiagnostics.shared.record(.realtime, "status=\(status)")
         state.realtimeStatus = status
         if status != .connected {
             clearPresence()
@@ -5235,7 +5239,14 @@ final class ChatStore: ObservableObject {
             version: pendingReadVersions[key, default: 0], networkVersion: readNetworkVersion)
         guard readIntentIsCurrent(key, write) else { throw CancellationError() }
         let base = confirmedReadCursors[key]
-        guard base.map({ target > $0 }) ?? true else { return }
+        guard base.map({ target > $0 }) ?? true else {
+            let scope = AppDiagnostics.scope(chatID: key.chatID, threadID: key.threadID)
+            AppDiagnostics.shared.record(
+                .timeline,
+                "\(scope) read skipped confirmed=\(AppDiagnostics.message(base)) target=\(AppDiagnostics.message(target))"
+            )
+            return
+        }
         // A freshly visible server row doesn't need cache IO or preflight GETs.
         // The existing sender serializes acknowledgements only within this scope.
         let current = generation
@@ -5270,6 +5281,9 @@ final class ChatStore: ObservableObject {
         let recording = try await save.value
         guard generation == current, readIntentIsCurrent(key, write)
         else { throw CancellationError() }
+        let scope = AppDiagnostics.scope(chatID: key.chatID, threadID: key.threadID)
+        AppDiagnostics.shared.record(
+            .timeline, "\(scope) read queued target=\(AppDiagnostics.message(target))")
         // A path transition may have started its sweep before this save landed.
         // On the same healthy path, leave transient failures for the next wake.
         if recording != .unchanged, canFetchHistory,
@@ -5568,6 +5582,9 @@ final class ChatStore: ObservableObject {
             else { throw CancellationError() }
             let settingsRevision = membershipSettingsRevision
             let policyRevision = membershipPolicyRevisions[key.chatID, default: 0]
+            let scope = AppDiagnostics.scope(chatID: key.chatID, threadID: key.threadID)
+            AppDiagnostics.shared.record(
+                .timeline, "\(scope) read request target=\(AppDiagnostics.message(messageID))")
             let response: ReadStateResponse
             if let threadID = key.threadID {
                 response = try await apiClient.markThreadRead(
@@ -5580,6 +5597,10 @@ final class ChatStore: ObservableObject {
                 readResetVersions[key, default: 0] == resetVersion,
                 automatic.map({ readIntentIsCurrent(key, $0) }) ?? true
             else { throw CancellationError() }
+            AppDiagnostics.shared.record(
+                .timeline,
+                "\(scope) read response cursor=\(AppDiagnostics.message(response.lastReadMessageId)) unread=\(response.unreadCount)"
+            )
             if let cursor = response.lastReadMessageId { clearPendingRead(key, through: cursor) }
             if key.threadID == nil,
                 membershipSettingsRevision != settingsRevision

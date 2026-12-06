@@ -22,7 +22,10 @@ final class AppCompositionRoot {
     private var lastPathStatus: ConnectivitySnapshot.Status = .unknown
 
     convenience init(apiConfiguration: ChahuaConfiguration) {
-        let client = ChahuaClient(configuration: apiConfiguration)
+        AppDiagnostics.shared.record(.app, "started")
+        let client = ChahuaClient(configuration: apiConfiguration) { event in
+            AppDiagnostics.shared.record(.http, event)
+        }
         self.init(
             apiClient: client,
             authenticationClient: client,
@@ -158,8 +161,10 @@ final class AppCompositionRoot {
         }
         sessionModel.willTransitionSession = { [weak self] state in
             guard let self else { return }
+            let previousUID = self.chatStore.currentUserProfile?.uid
             if case .authenticated(let me) = state {
-                if self.chatStore.currentUserProfile?.uid != me.uid {
+                if let previousUID, previousUID != me.uid { AppDiagnostics.shared.clear() }
+                if previousUID != me.uid {
                     self.mediaContext?.setNetworkAuthorized(false)
                     self.mediaContext?.clearMemoryCache()
                     self.mediaContext = AppMediaContext(
@@ -167,6 +172,7 @@ final class AppCompositionRoot {
                         connectivity: self.connectivity)
                 }
                 let verified = self.sessionModel.sessionValidation == .verified
+                AppDiagnostics.shared.record(.app, "session authenticated verified=\(verified)")
                 self.mediaContext?.setNetworkAuthorized(verified)
                 self.realtimeCoordinator.setSession(uid: me.uid, verified: verified)
                 self.chatStore.displayPreferences.activate(uid: me.uid)
@@ -174,6 +180,15 @@ final class AppCompositionRoot {
                 self.notifications.setSession(uid: verified ? me.uid : nil)
                 if verified { self.chatStore.replayPendingReads() }
             } else {
+                if previousUID != nil { AppDiagnostics.shared.clear() }
+                let label =
+                    switch state {
+                    case .bootstrapping: "bootstrapping"
+                    case .signedOut(let reason): "signedOut reason=\(reason)"
+                    case .restorationFailed(let reason): "restorationFailed reason=\(reason)"
+                    case .authenticated: "authenticated"
+                    }
+                AppDiagnostics.shared.record(.app, "session \(label)")
                 self.mediaContext?.setNetworkAuthorized(false)
                 self.mediaContext?.clearMemoryCache()
                 self.mediaContext = nil
@@ -185,6 +200,7 @@ final class AppCompositionRoot {
         }
         pathObservation = connectivity.$snapshot.sink { [weak self, weak outgoingQueue] path in
             guard let self, let outgoingQueue, path.status != self.lastPathStatus else { return }
+            AppDiagnostics.shared.record(.app, "network path=\(path.status)")
             let recoveryHint =
                 path.canAttempt
                 && (path.status == .satisfied || self.lastPathStatus == .unsatisfied)
@@ -208,6 +224,7 @@ final class AppCompositionRoot {
         else { return }
 
         chatStore.isResettingLocalDatabase = true
+        AppDiagnostics.shared.record(.storage, "local database reset started")
         chatStore.localDatabaseResetFailed = false
         defer { chatStore.isResettingLocalDatabase = false }
         let queue = chatStore.outgoingQueue
@@ -220,6 +237,8 @@ final class AppCompositionRoot {
             let directory = try localStoreDirectory(uid).standardizedFileURL
             try await queue.resetLocalDatabase(uid: uid, directory: directory)
         } catch {
+            AppDiagnostics.shared.record(
+                .storage, "local database reset \(AppDiagnostics.failure(error))")
             if case .authenticated(let current) = sessionModel.state, current.uid == uid {
                 await queue.resumeAfterUnregisterFailure()
                 if case .authenticated(let current) = sessionModel.state, current.uid == uid {
@@ -232,6 +251,7 @@ final class AppCompositionRoot {
             return
         }
 
+        AppDiagnostics.shared.record(.storage, "local database reset completed")
         resetLocalPreferences(uid: uid)
         guard case .authenticated(let current) = sessionModel.state, current.uid == uid else {
             return

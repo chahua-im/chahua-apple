@@ -60,6 +60,7 @@ struct SettingsSplitNavigationView: View {
                     categorySection("Privacy and Security", pages: SettingsPage.privacyPages)
                     categorySection("Stickers", pages: SettingsPage.stickerPages)
                     categorySection("Notifications", pages: [.notifications])
+                    categorySection("Diagnostics", pages: [.diagnostics])
                     #if os(macOS)
                         settings.appVersionFooter
                             .padding(.horizontal, 16)

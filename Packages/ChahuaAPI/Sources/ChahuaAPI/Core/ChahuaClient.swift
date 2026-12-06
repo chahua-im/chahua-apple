@@ -10,6 +10,7 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
     private static let logger = Logger(subsystem: "app.chahua.chat", category: "http")
     private let configuration: ChahuaConfiguration
     private let session: URLSession
+    private let onHTTPEvent: (@Sendable (String) -> Void)?
     private var token: String?
     private var storedToken: String?
     private var onRefresh: (@Sendable (String, String) async throws -> Void)?
@@ -21,12 +22,15 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
     ///
     /// Supply `session` only for deterministic transport tests. The default
     /// session disables URL caching and uses `configuration.requestTimeout`.
+    /// `onHTTPEvent` receives redacted transport and decoding diagnostics, if supplied.
     public init(
         configuration: ChahuaConfiguration,
         token: String? = nil,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        onHTTPEvent: (@Sendable (String) -> Void)? = nil
     ) {
         self.configuration = configuration
+        self.onHTTPEvent = onHTTPEvent
         self.token = token?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.storedToken = token
         if let session {
@@ -65,7 +69,7 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         let (data, status, _) = try await execute(spec, token: nil)
         try checkSession(generation)
         guard status == 200 else { throw APIError.invalidResponse(statusCode: status) }
-        let devSessionToken = try decodeAuthToken(data, status: status)
+        let devSessionToken = try decodeAuthToken(data, status: status, spec: spec)
         installSessionToken(devSessionToken)
         return devSessionToken
     }
@@ -268,10 +272,7 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
             let generation = sessionGeneration
             let (data, status) = try await perform(spec)
             try checkSession(generation)
-            do { return try JSONCoding.decoder.decode(Response.self, from: data) } catch {
-                throw APIError.decoding(
-                    statusCode: status, description: JSONCoding.decodingDescription(error))
-            }
+            return try decode(decoding, from: data, status: status, spec: spec)
         } catch {
             logFailure(spec, response: String(reflecting: Response.self), error: error)
             throw error
@@ -368,23 +369,25 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
     ) {
         let generation = sessionGeneration
         let request = try makeRequest(spec, token: token)
+        let started = onHTTPEvent == nil ? nil : ContinuousClock.now
+        let (data, response): (Data, URLResponse)
         do {
-            let (data, response) = try await session.data(for: request)
-            try checkSession(generation)
-            guard let response = response as? HTTPURLResponse else {
-                throw APIError.unexpectedResponse
-            }
-            let status = response.statusCode
-            let retryAfter: Date? =
-                if spec.capturesRetryAfter,
-                    status == 408 || status == 429 || (500...599).contains(status)
-                {
-                    APIError.retryDate(from: response.value(forHTTPHeaderField: "Retry-After"))
-                } else {
-                    nil
-                }
-            return (data, status, retryAfter)
+            (data, response) = try await session.data(for: request)
         } catch {
+            if let started, let onHTTPEvent {
+                let outcome: String
+                if error is CancellationError {
+                    outcome = "outcome=cancelled"
+                } else if let error = error as? URLError {
+                    outcome =
+                        error.code == .cancelled
+                        ? "outcome=cancelled"
+                        : "outcome=transport_error code=\(error.code.rawValue)"
+                } else {
+                    outcome = "outcome=transport_error"
+                }
+                Self.recordHTTPAttempt(spec, started: started, outcome: outcome, to: onHTTPEvent)
+            }
             try checkSession(generation)
             if error is CancellationError { throw CancellationError() }
             if let error = error as? URLError {
@@ -393,6 +396,38 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
             }
             throw error
         }
+
+        // Record the actual transport outcome before an invalidated session can discard it.
+        let httpResponse = response as? HTTPURLResponse
+        if let started, let onHTTPEvent {
+            let outcome =
+                httpResponse.map { "status=\($0.statusCode)" }
+                ?? "outcome=unexpected_response"
+            Self.recordHTTPAttempt(spec, started: started, outcome: outcome, to: onHTTPEvent)
+        }
+        try checkSession(generation)
+        guard let httpResponse else { throw APIError.unexpectedResponse }
+        let status = httpResponse.statusCode
+        let retryAfter: Date? =
+            if spec.capturesRetryAfter,
+                status == 408 || status == 429 || (500...599).contains(status)
+            {
+                APIError.retryDate(from: httpResponse.value(forHTTPHeaderField: "Retry-After"))
+            } else {
+                nil
+            }
+        return (data, status, retryAfter)
+    }
+
+    private static func recordHTTPAttempt(
+        _ spec: HTTPRequestSpec, started: ContinuousClock.Instant, outcome: String,
+        to sink: (String) -> Void
+    ) {
+        let elapsed = started.duration(to: .now).components
+        let milliseconds = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
+        sink(
+            "\(spec.method.rawValue) \(spec.diagnosticRoute) \(outcome) duration_ms=\(milliseconds)"
+        )
     }
 
     private func makeRequest(_ spec: HTTPRequestSpec, token: String?) throws -> URLRequest {
@@ -446,22 +481,27 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         guard (200..<300).contains(status) else {
             throw APIError.invalidResponse(statusCode: status)
         }
-        do { return try JSONCoding.decoder.decode(MeResponse.self, from: data) } catch {
+        return try decode(MeResponse.self, from: data, status: status, spec: spec)
+    }
+
+    private func decode<Response: Decodable>(
+        _ type: Response.Type, from data: Data, status: Int, spec: HTTPRequestSpec
+    ) throws -> Response {
+        do { return try JSONCoding.decoder.decode(type, from: data) } catch {
+            onHTTPEvent?(
+                "\(spec.method.rawValue) \(spec.diagnosticRoute) outcome=decode_failure status=\(status)"
+            )
             throw APIError.decoding(
                 statusCode: status, description: JSONCoding.decodingDescription(error))
         }
     }
 
-    private func decodeAuthToken(_ data: Data, status: Int) throws -> String {
-        do {
-            let token = try JSONCoding.decoder.decode(AuthTokenResponse.self, from: data).token
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !token.isEmpty else { throw APIError.invalidToken }
-            return token
-        } catch let error as APIError { throw error } catch {
-            throw APIError.decoding(
-                statusCode: status, description: JSONCoding.decodingDescription(error))
-        }
+    private func decodeAuthToken(_ data: Data, status: Int, spec: HTTPRequestSpec) throws -> String
+    {
+        let token = try decode(AuthTokenResponse.self, from: data, status: status, spec: spec).token
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { throw APIError.invalidToken }
+        return token
     }
 
     private func refreshedToken() async throws -> String {
@@ -504,7 +544,7 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         guard (200..<300).contains(response.status) else {
             throw APIError.invalidResponse(statusCode: response.status)
         }
-        let refreshed = try decodeAuthToken(response.data, status: response.status)
+        let refreshed = try decodeAuthToken(response.data, status: response.status, spec: spec)
         try await onRefresh?(storedToken, refreshed)
         try checkSession(generation)
         self.storedToken = refreshed

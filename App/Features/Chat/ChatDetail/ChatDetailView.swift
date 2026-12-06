@@ -231,13 +231,20 @@ struct ChatDetailView: View {
         if let requestedInitialPosition { return requestedInitialPosition }
         // Row read fields are deliberately outside the route equality boundary.
         // Resolve automatic positioning at open time, not from a captured list row.
+        let read: (count: Int64, cursor: MessageID?)?
         if threadID != nil {
-            guard let thread = latestThread else { return .liveEdge }
-            return thread.unreadCount > 0
-                ? .unread(after: thread.lastReadMessageId) : .liveEdge
+            read = latestThread.map { ($0.unreadCount, $0.lastReadMessageId) }
+        } else {
+            let current = latestChat
+            read = (current.unreadCount, current.lastReadMessageId)
         }
-        let current = latestChat
-        return current.unreadCount > 0 ? .unread(after: current.lastReadMessageId) : .liveEdge
+        let scope = AppDiagnostics.scope(chatID: chat.id, threadID: threadID)
+        let count = read.map { String($0.count) } ?? "unknown"
+        AppDiagnostics.shared.record(
+            .timeline,
+            "\(scope) entry list unread=\(count) cursor=\(AppDiagnostics.message(read?.cursor))")
+        guard let read, read.count > 0 else { return .liveEdge }
+        return .unread(after: read.cursor)
     }
 
     private var initialTimelineSurface: some View {

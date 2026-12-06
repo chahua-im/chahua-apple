@@ -95,6 +95,12 @@ This internal-testing feed contains only the latest release, without delta updat
 
 Sparkle owns automatic-check permission, scheduling, installation prompts, and relaunch. This integration does not force downloads or restarts. Users of releases without Sparkle must manually install an updater-enabled release once. A genuine signed/notarized A → B update remains required before release; a local ad-hoc build cannot establish distribution-signing or installation correctness.
 
+## Diagnostic reports
+
+To investigate an issue after it occurs, export **Settings → Diagnostics** before quitting the app. Diagnostics is the last settings section. The report keeps up to 15 minutes or 2 MiB of recent events, whichever limit is reached first. It runs on iOS and macOS, stores the rolling log only in memory, and never sends it automatically.
+
+Use `AppDiagnostics` for events that help distinguish application states. Log state changes and request outcomes, not every frame, scroll position, or socket message. Use fixed event labels, status codes, counts, and durations. Do not record message content, names, raw identifiers, credentials, URLs, headers, or request/response bodies. The report uses process-local references when events need to refer to the same conversation or message. HTTP (Hypertext Transfer Protocol) transport events use fixed route labels and do not replace the existing system logs.
+
 ## Profiling builds
 
 Select the shared **chahua-apple Profile** scheme and use **Product → Profile** (⌘I) with a physical iOS device or **My Mac**. Both Run and Profile use the `Profile` configuration: Swift `-O` with whole-module compilation, C/Objective-C `-Os`, and matching dSYMs. The app and iOS share extension use the existing `match Development` provisioning profiles and development signing; push entitlements use the development APNs environment. Signing assets must be installed locally. Archive still uses `Release` for distribution.

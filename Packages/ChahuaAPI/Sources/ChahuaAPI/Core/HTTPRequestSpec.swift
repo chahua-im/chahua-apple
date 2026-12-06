@@ -28,6 +28,62 @@ struct HTTPRequestSpec: Sendable {
             }.joined(separator: "/")
     }
 
+    // Always return a literal; no path segment or query content may reach the diagnostics sink.
+    var diagnosticRoute: StaticString {
+        switch path.first {
+        case "attachments": return "/attachments"
+        case "auth":
+            switch path.count == 2 ? path[1] : nil {
+            case "dev-session": return "/auth/dev-session"
+            case "refresh": return "/auth/refresh"
+            default: return "/auth"
+            }
+        case "blocks": return "/blocks"
+        case "chats": return chatDiagnosticRoute
+        case "friends": return "/friends"
+        case "group": return "/group"
+        case "invites": return "/invites"
+        case "me": return "/me"
+        case "push": return "/push"
+        case "saved-messages": return "/saved-messages"
+        case "stickers": return "/stickers"
+        case "threads": return "/threads"
+        case "users": return "/users"
+        default: return "other"
+        }
+    }
+
+    private var chatDiagnosticRoute: StaticString {
+        guard path.count > 2 else {
+            return path.count == 2 && path[1] == "difference" ? "/chats/difference" : "/chats"
+        }
+        switch path[2] {
+        case "messages":
+            if path.count == 3, query.contains(where: { $0.name == "threadId" }) {
+                return "/chats/{chatID}/messages (thread page)"
+            }
+            if path.count == 4, method == .get, path[3] == "search" {
+                return "/chats/{chatID}/messages/search"
+            }
+            return "/chats/{chatID}/messages"
+        case "read": return "/chats/{chatID}/read"
+        case "unread": return "/chats/{chatID}/unread"
+        case "read-receipt": return "/chats/{chatID}/read-receipt"
+        case "mentions": return "/chats/{chatID}/mentions"
+        case "reactions":
+            return path.count == 4 && path[3] == "read"
+                ? "/chats/{chatID}/reactions/read" : "/chats/{chatID}/reactions"
+        case "threads":
+            switch path.count == 5 ? path[4] : nil {
+            case "messages": return "/chats/{chatID}/threads/{threadID}/messages"
+            case "read": return "/chats/{chatID}/threads/{threadID}/read"
+            case "read-state": return "/chats/{chatID}/threads/{threadID}/read-state"
+            default: return "/chats/{chatID}/threads"
+            }
+        default: return "/chats"
+        }
+    }
+
     static func json<Body: Encodable>(
         _ method: HTTPMethod,
         _ path: [String],
