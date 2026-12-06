@@ -77,6 +77,11 @@ fastlane/test_output
 Config/Local.xcconfig
 *.mobileprovision
 
+# Agents
+.omp/
+*/mcp.json
+*/mcp.json.*
+
 # Misc
 *.log
 *.tmp

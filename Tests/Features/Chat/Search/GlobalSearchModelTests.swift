@@ -1,0 +1,157 @@
+import XCTest
+
+@testable import chahua_apple
+
+@MainActor
+final class GlobalSearchModelTests: XCTestCase {
+    func testGroupedPreviewsAndCategoryDrillDown() {
+        let model = GlobalSearchModel()
+        model.query = "des"
+        let categories: [GlobalSearchCategory] = [.chats, .people, .messages]
+        XCTAssertEqual(model.results.sections(for: .all), categories.map { .results($0) })
+        XCTAssertEqual(categories.map { model.results.count(in: $0) }, [5, 4, 4])
+        let (chats, threads) = model.results.visibleChats(for: .all)
+        XCTAssertEqual(chats.map(\.id), ["c-design", "c-desmond", "c-desk"])
+        XCTAssertEqual(threads.map(\.title), ["Design review notes", "Desk lamp recs"])
+        XCTAssertEqual(model.results.visiblePeople(for: .all).count, 3)
+        XCTAssertEqual(model.results.visibleMessages(for: .all).count, 2)
+
+        model.category = .people
+        XCTAssertEqual(model.query, "des")
+        XCTAssertEqual(model.results.sections(for: model.category), [.results(.people)])
+        XCTAssertEqual(model.results.visiblePeople(for: model.category).count, 4)
+        XCTAssertEqual(
+            model.results.people.map(\.id), ["p-desiree", "p-desm", "p-desmond", "p-desta"])
+        model.category = .all
+        XCTAssertEqual(model.results.sections(for: model.category), categories.map { .results($0) })
+    }
+
+    func testThreadOnlyMatchAppearsInChats() {
+        let model = GlobalSearchModel()
+        model.query = "desk lamp"
+        XCTAssertEqual(model.results.sections(for: .all), [.results(.chats)])
+        model.category = .chats
+        XCTAssertEqual(model.results.sections(for: model.category), [.results(.chats)])
+        let (chats, threads) = model.results.visibleChats(for: model.category)
+        XCTAssertTrue(chats.isEmpty)
+        XCTAssertEqual(threads.map(\.title), ["Desk lamp recs"])
+        XCTAssertEqual(model.results.count(in: model.category), 1)
+        XCTAssertEqual(model.query, "desk lamp")
+    }
+
+    func testMessageSortPersistsAcrossCategoriesAndQueries() {
+        let model = GlobalSearchModel()
+        model.query = "des"
+        let relevance = ["m-design", "m-desktop", "m-describe", "m-desk"]
+        let newest = ["m-desk", "m-design", "m-desktop", "m-describe"]
+        XCTAssertEqual(model.results.messages.map(\.id), relevance)
+        model.sort = .newest
+        XCTAssertEqual(model.results.messages.map(\.id), newest)
+        model.sort = .oldest
+        XCTAssertEqual(model.results.messages.map(\.id), Array(newest.reversed()))
+        model.category = .people
+        model.query = "DES"
+        model.category = .messages
+        XCTAssertEqual(model.sort, .oldest)
+        XCTAssertEqual(model.results.messages.map(\.id), Array(newest.reversed()))
+        model.sort = .relevance
+        XCTAssertEqual(model.results.messages.map(\.id), relevance)
+    }
+
+    func testEqualMessageDatesUseStableIdentifiers() {
+        let messages = GlobalSearchSampleData.catalog.messages
+        let date = messages[0].date
+        let tied = messages.prefix(2).reversed().map {
+            GlobalSearchMessage(
+                id: $0.id, sender: $0.sender, chat: $0.chat, text: $0.text, date: date)
+        }
+        XCTAssertEqual(GlobalSearchSort.newest.ordered(tied).map(\.id), ["m-design", "m-desktop"])
+        XCTAssertEqual(GlobalSearchSort.oldest.ordered(tied).map(\.id), ["m-design", "m-desktop"])
+    }
+
+    func testInviteAppearsFirstOnlyForExactCodeOrURLInAll() {
+        let model = GlobalSearchModel()
+        for code in ["7KQ2PX", "7kq2px"] {
+            model.query = code
+            XCTAssertEqual(model.results.sections(for: .all), [.invite, .results(.messages)])
+            XCTAssertEqual(model.results.messages.map(\.id), ["m-invite"])
+            XCTAssertEqual(model.results.sections(for: .messages), [.results(.messages)])
+            XCTAssertTrue(model.results.sections(for: .people).isEmpty)
+        }
+        model.query = "https://example.invalid/chats/join/7KQ2PX"
+        XCTAssertEqual(model.results.sections(for: .all), [.invite])
+        XCTAssertEqual(model.results.invite?.group, "Climbing Gym")
+        for query in ["7KQ2PY", "zz-no-match", "https://example.invalid/chats/join/7kq2px"] {
+            model.query = query
+            XCTAssertTrue(model.results.sections(for: .all).isEmpty, query)
+        }
+        model.query = "7KQ"
+        XCTAssertEqual(model.results.sections(for: .all), [.results(.messages)])
+    }
+
+    func testTrimmedQueriesAndUnicodeMatching() {
+        let model = GlobalSearchModel()
+        model.query = " \n\t "
+        XCTAssertTrue(model.trimmedQuery.isEmpty)
+        XCTAssertTrue(model.results.sections(for: .all).isEmpty)
+        model.query = " DES "
+        XCTAssertEqual(model.results.chats.map(\.id), ["c-design", "c-desmond", "c-desk"])
+        model.query = "desiree"
+        XCTAssertEqual(model.results.people.map(\.name), ["Desirée Park"])
+        model.query = "desm"
+        XCTAssertEqual(model.results.people.map(\.id), ["p-desm", "p-desmond"])
+        model.query = "周末"
+        XCTAssertEqual(model.results.chats.map(\.name), ["周末徒步队"])
+        XCTAssertEqual(model.results.messages.map(\.text), ["周末一起去徒步吗？🥾"])
+        model.query = "🥾"
+        XCTAssertEqual(model.results.messages.map(\.id), ["m-hike"])
+        model.query = "d"
+        XCTAssertFalse(model.results.threads.isEmpty)
+    }
+
+    func testRecentsRecordExplicitUseAndStayWithinSession() {
+        let model = GlobalSearchModel()
+        let seeds = model.recentQueries
+        model.query = " des "
+        XCTAssertEqual(model.recentQueries, seeds)
+        model.submitQuery()
+        model.query = "DES"
+        model.submitQuery()
+        XCTAssertEqual(model.recentQueries, ["DES"] + seeds)
+        model.query = "Dés"
+        model.submitQuery()
+        XCTAssertEqual(model.recentQueries, ["Dés"] + seeds)
+        model.category = .messages
+        model.sort = .oldest
+        model.useRecent("mika")
+        XCTAssertEqual(model.query, "mika")
+        XCTAssertEqual(model.category, .all)
+        XCTAssertEqual(model.sort, .oldest)
+        XCTAssertEqual(model.recentQueries.prefix(2), ["mika", "Dés"])
+        model.removeRecent("des")
+        XCTAssertFalse(model.recentQueries.contains("Dés"))
+        model.clearQuery()
+        model.submitQuery()
+        XCTAssertEqual(model.recentQueries.first, "mika")
+
+        for index in 1...12 {
+            model.query = "note \(index)"
+            model.submitQuery()
+        }
+        let capped = (3...12).reversed().map { "note \($0)" }
+        XCTAssertEqual(model.recentQueries, capped)
+        model.beginPresentation()
+        XCTAssertEqual(model.recentQueries, capped)
+        model.clearRecents()
+        model.query = "des"
+        model.category = .people
+        model.sort = .newest
+        model.beginPresentation()
+        XCTAssertTrue(model.query.isEmpty)
+        XCTAssertTrue(model.results.sections(for: .all).isEmpty)
+        XCTAssertEqual(model.category, .all)
+        XCTAssertEqual(model.sort, .relevance)
+        XCTAssertTrue(model.recentQueries.isEmpty)
+        XCTAssertEqual(GlobalSearchModel().recentQueries, GlobalSearchSampleData.recentQueries)
+    }
+}

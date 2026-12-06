@@ -36,6 +36,8 @@ The tabs share a glass capsule, with a smaller capsule for the current selection
 
 Dragging across the tabs moves a clear glass capsule over the labels. Change the list filter only on release. Dragging past a horizontal edge selects the end tab; dragging vertically away keeps the previous filter. Earlier system versions use a translucent capsule instead of Liquid Glass. Taps and keyboard selection remain available.
 
+When a tab is tapped, the flat selection expands into a glass lens as it slides, then settles back into a flat selection. It expands around its center without shifting up or down. With Reduce Motion enabled, tab selection moves without animation.
+
 ## Surfaces and materials
 
 Desktop floating controls use native Liquid Glass on macOS 26+, with shared SwiftUI surfaces and `NSGlassEffectView` for existing AppKit controls; earlier macOS releases retain material fallbacks. Do not layer custom opaque tint or an additional blurred backdrop beneath modern glass. Sidebar, inspector, and content-panel materials remain separate from floating-control glass. The existing conversation canvas color is retained.
@@ -67,6 +69,8 @@ Wide timelines cap bubbles at 620pt, use 24pt side padding, and retain the user'
 
 The macOS conversation header and pinned strip float over the native timeline. Their measured heights contribute scrollable top clearance, so messages can pass behind the controls without hiding the oldest accessible content. The floating composer likewise contributes a native bottom inset. Its 44pt attachment, editor/sticker field, and microphone surfaces use 10pt gaps, 16pt side/bottom margins, and separate columns; the attachment menu uses a plain button style with its native menu indicator hidden.
 
+On iPadOS 26 and later, a compact timeline in a window uses UIKit’s corner-aware margins to clear the system window controls. Back and the trailing controls keep their full touch targets, and the title is centered between them. The inset applies only to the header; full-screen iPad, iPhone, and split timelines retain their normal layout.
+
 ## Chat information and user profiles
 
 Chat information opens inward: a 340pt inspector and its gutters consume timeline space without changing the window size or minimum. When the detail area cannot retain a 440pt timeline alongside the inspector, information uses a fitted modal card. This also applies in compact-width iPad windows. Resizing between modal and sidebar retains the open-info intent; a sheet dismissal caused by widening is not a user Close action. Compact iPhone information keeps its existing navigation route.
@@ -81,13 +85,13 @@ Profile Close clears the selection owned by its presenter, including profiles la
 
 ## Search
 
-Conversation-list search discovers people and joined groups and matches active and archived conversation titles. It does not search message text across chats. In-chat message search remains a separate feature.
+Conversation-list Search replaces the account and tabs with a native field, and the search button with Close in the same position. The field occupies the same row as the account and tabs. In a window on iPad or Mac, Close stays in the action row clear of the window controls, with the field below. The existing list stays mounted and Close restores it. Command-K opens or refocuses Search on Mac; Escape closes it.
 
-On macOS, the zoom-in button or Command-K opens the existing search field in place of the filter row. The trailing close control cancels search, including an empty query, and restores the retained list.
+This surface uses local sample data for chats, people, threads, messages, and invitation previews. Result actions show a notice without opening a chat or changing the account. Recent searches are kept only during the current signed-in session. Social Directory and in-chat message search are separate live features.
 
 On macOS, the shell retains one message-search model for the selected chat, including when a result opens a thread. Search and Chat Info share one side-panel slot. Search uses the inspector's width when space permits and overlays the timeline when space is limited; closing it retains the query and results until the selected chat changes.
 
-On iOS and iPadOS, the zoom-in button opens the existing search results and field. Pulling down on the list refreshes conversations without opening Search. Opening Search keeps the list mounted underneath the results.
+The search category bar sits at the bottom of the sidebar, above the docked keyboard on iPhone and iPad. All, Messages, Chats, and People share a capsule. On systems with Liquid Glass, the selection lifts as it slides between tabs, then settles into the new tab. With Reduce Motion enabled, the selection moves without animation. Chats includes threads. The bar scrolls horizontally when the full labels do not fit. Pulling down on the conversation list still refreshes it without opening Search.
 
 Refresh feedback stays inside the list. On iOS and iPadOS, a pull, shortcut or return from the background reveals the same spinner below the controls and above the rows. The scroll indicator starts below the header even though rows can pass behind it.
 

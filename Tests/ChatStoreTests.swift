@@ -1472,20 +1472,16 @@ final class ChatStoreTests: XCTestCase {
         let api = FakeChatAPI()
         let store = try inviteStore(api)
         defer { store.reset() }
-        let model = ConversationSearchModel(currentUserID: 1, store: store)
-        model.query = "https://chahua.app/chats/join/abcdefgh"
+        let model = DirectorySearchModel(currentUserID: 1, store: store)
         model.start()
         defer { model.stop() }
+        model.search("https://chahua.app/chats/join/abcdefgh")
         await api.waitForInvitePreviewRequests(1)
         await api.finishInvitePreview(0, with: .success(try invitePreview(code: "abcdefgh")))
-        try await settleDirectory(model.directory)
-        XCTAssertTrue(model.resultIDs.contains(.invite("abcdefgh")))
-        var openedCode: String?
-        model.open(
-            .invite("abcdefgh"), onOpenChat: { _ in XCTFail("Search must not join") },
-            onOpenProfile: { _ in XCTFail("Wrong result") }, onOpenInvite: { openedCode = $0 })
-        XCTAssertEqual(openedCode, "abcdefgh")
-        let join = JoinGroupModel(store: store, initialCode: try XCTUnwrap(openedCode))
+        try await settleDirectory(model)
+        let code = try XCTUnwrap(model.invite?.invite.code)
+        XCTAssertTrue(model.canOpenInvite(code))
+        let join = JoinGroupModel(store: store, initialCode: code)
         XCTAssertEqual(join.parsedCode, "abcdefgh")
         XCTAssertFalse(join.canSubmit, "Joining still requires the existing join flow's preview")
         let writes = await api.recordedInviteRedeemCodes()

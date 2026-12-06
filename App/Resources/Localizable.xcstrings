@@ -1,6 +1,185 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Sample data" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "示例数据" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "範例資料" } }
+      }
+    },
+    "This search uses sample data. No chat will open and no account changes will be made." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此搜索使用示例数据。不会打开聊天，也不会更改账号。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此搜尋使用範例資料。不會開啟聊天，也不會變更帳號。" } }
+      }
+    },
+    "Search chats, people and messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索聊天、联系人和消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "搜尋聊天、聯絡人和訊息" } }
+      }
+    },
+    "Search categories" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索类别" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "搜尋類別" } }
+      }
+    },
+    "global-search.category.chats" : {
+      "comment" : "The Chats category in Search, distinct from the Messages category.",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Chats" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "聊天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "聊天" } }
+      }
+    },
+    "Messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "訊息" } }
+      }
+    },
+    "Create group" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "创建群组" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "建立群組" } }
+      }
+    },
+    "Join group" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "加入群组" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "加入群組" } }
+      }
+    },
+    "Recent searches" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最近搜索" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最近搜尋" } }
+      }
+    },
+    "Recent searches are kept only for this session." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最近搜索仅在本次登录期间保留。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最近搜尋僅在本次登入期間保留。" } }
+      }
+    },
+    "Clear" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清除" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "清除" } }
+      }
+    },
+    "Clear recent searches" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清除最近搜索" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "清除最近搜尋" } }
+      }
+    },
+    "Remove recent search %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移除最近搜索「%@」" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "移除最近搜尋「%@」" } }
+      }
+    },
+    "Message sort order" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "消息排序方式" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "訊息排序方式" } }
+      }
+    },
+    "Newest first" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最新优先" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最新優先" } }
+      }
+    },
+    "Oldest first" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最早优先" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最早優先" } }
+      }
+    },
+    "%lld chats" : {
+      "localizations" : {
+        "en" : { "variations" : { "plural" : { "one" : { "stringUnit" : { "state" : "translated", "value" : "%lld chat" } }, "other" : { "stringUnit" : { "state" : "translated", "value" : "%lld chats" } } } } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 个聊天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 個聊天" } }
+      }
+    },
+    "%lld people" : {
+      "localizations" : {
+        "en" : { "variations" : { "plural" : { "one" : { "stringUnit" : { "state" : "translated", "value" : "%lld person" } }, "other" : { "stringUnit" : { "state" : "translated", "value" : "%lld people" } } } } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 位联系人" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 位聯絡人" } }
+      }
+    },
+    "%lld threads" : {
+      "localizations" : {
+        "en" : { "variations" : { "plural" : { "one" : { "stringUnit" : { "state" : "translated", "value" : "%lld thread" } }, "other" : { "stringUnit" : { "state" : "translated", "value" : "%lld threads" } } } } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 个话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 個話題" } }
+      }
+    },
+    "Group · %lld members" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "群组 · %lld 位成员" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "群組 · %lld 位成員" } }
+      }
+    },
+    "Friend" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "好友" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "好友" } }
+      }
+    },
+    "Not a friend yet" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "尚未添加为好友" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "尚未加為好友" } }
+      }
+    },
+    "Request sent" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "好友请求已发送" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已傳送好友邀請" } }
+      }
+    },
+    "Requested" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已请求" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已邀請" } }
+      }
+    },
+    "Thread in %@ · %lld replies" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 中的话题 · %lld 条回复" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 中的話題 · %lld 則回覆" } }
+      }
+    },
+    "%@ in %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 在 %@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 在 %@" } }
+      }
+    },
+    "Invite" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請" } }
+      }
+    },
+    "Invited by %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "由 %@ 邀请" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "由 %@ 邀請" } }
+      }
+    },
+    "Invite expires %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请于 %@ 到期" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請於 %@ 到期" } }
+      }
+    },
     "Diagnostics" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "诊断" } },
@@ -1305,6 +1484,7 @@
     "%lld messages" : {
       "extractionState" : "manual",
       "localizations" : {
+        "en" : { "variations" : { "plural" : { "one" : { "stringUnit" : { "state" : "translated", "value" : "%lld message" } }, "other" : { "stringUnit" : { "state" : "translated", "value" : "%lld messages" } } } } },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3968,22 +4148,6 @@
         }
       }
     },
-    "Close search and reopen it for your current account." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请关闭搜索，再以当前账号重新打开。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請關閉搜尋，再以目前帳號重新開啟。"
-          }
-        }
-      }
-    },
     "Close stickers" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4422,22 +4586,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法加入群組，請再試一次。"
-          }
-        }
-      }
-    },
-    "Could not load archived chats" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法加载已归档聊天"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法載入已封存的聊天"
           }
         }
       }
@@ -9634,38 +9782,6 @@
         }
       }
     },
-    "Load more active chats" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "加载更多未归档聊天"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "載入更多未封存的聊天"
-          }
-        }
-      }
-    },
-    "Load more archived chats" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "加载更多已归档聊天"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "載入更多已封存的聊天"
-          }
-        }
-      }
-    },
     "Load more groups" : {
       "comment" : "A button that loads more groups when pressed.",
       "isCommentAutoGenerated" : true,
@@ -9815,22 +9931,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在載入已封鎖的使用者…"
-          }
-        }
-      }
-    },
-    "Loading chats…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在加载聊天…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在載入聊天…"
           }
         }
       }
@@ -16212,22 +16312,6 @@
         }
       }
     },
-    "Search (⌘K)" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜索 (⌘K)"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜尋 (⌘K)"
-          }
-        }
-      }
-    },
     "Search chats and threads" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16432,22 +16516,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜尋貼紙包"
-          }
-        }
-      }
-    },
-    "Search unavailable" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜索不可用"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜尋無法使用"
           }
         }
       }

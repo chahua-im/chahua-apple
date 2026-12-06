@@ -1,17 +1,8 @@
 import SwiftUI
 
 struct ConversationListHeader<Leading: View, Actions: View>: View {
-    @Environment(\.conversationWindowMode) private var windowMode
     #if os(iOS)
         @Environment(\.conversationListHasScrolledBehindHeader) private var hasScrolledBehindHeader
-    #endif
-
-    #if os(macOS)
-        private let inset: CGFloat = 10
-        private let spacing: CGFloat = 6
-    #else
-        private let inset: CGFloat = 16
-        private let spacing: CGFloat = 8
     #endif
 
     @Binding var selection: ConversationListScope
@@ -20,23 +11,19 @@ struct ConversationListHeader<Leading: View, Actions: View>: View {
     var archivedBadges: ConversationTabBadges? = nil
     var archiveProgress: CGFloat = 0
     var isArchived = false
-    var showsTabs = true
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
-        VStack(spacing: 0) {
-            if windowMode == .windowed {
-                titleBand
-            } else if showsTabs && isArchived {
-                archiveTitle
-                    .padding(.bottom, 6)
-            }
-            if showsTabs { tabs }
+        ConversationListHeaderLayout(isArchived: isArchived) {
+            leading()
+                .frame(width: CircularHeaderIcon.diameter, height: CircularHeaderIcon.diameter)
+            ConversationScopePicker(
+                selection: $selection, badges: badges, badgeColor: badgeColor,
+                archivedBadges: archivedBadges, archiveProgress: archiveProgress)
+        } actions: {
+            actions()
         }
-        #if os(macOS)
-            .padding(.top, windowMode == .fullScreen ? 8 : 0)
-        #endif
         .background {
             #if os(iOS)
                 if hasScrolledBehindHeader {
@@ -49,6 +36,42 @@ struct ConversationListHeader<Leading: View, Actions: View>: View {
                     .allowsHitTesting(false)
             #endif
         }
+    }
+}
+
+/// List and search controls occupy the same slots when the sidebar switches modes.
+struct ConversationListHeaderLayout<Controls: View, Actions: View>: View {
+    @Environment(\.conversationWindowMode) private var windowMode
+    var isArchived = false
+    var showsArchiveTitle = true
+    @ViewBuilder let controls: () -> Controls
+    @ViewBuilder let actions: () -> Actions
+
+    #if os(macOS)
+        private let inset: CGFloat = 10
+        private let spacing: CGFloat = 6
+    #else
+        private let inset: CGFloat = 16
+        private let spacing: CGFloat = 8
+    #endif
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if windowMode == .windowed {
+                titleBand
+            } else if isArchived {
+                archiveTitle.padding(.bottom, 6)
+            }
+            HStack(spacing: spacing) {
+                controls()
+                if windowMode != .windowed { actions() }
+            }
+            .padding(.horizontal, inset)
+            .padding(.bottom, 8)
+        }
+        #if os(macOS)
+            .padding(.top, windowMode == .fullScreen ? 8 : 0)
+        #endif
     }
 
     private var titleBand: some View {
@@ -66,9 +89,9 @@ struct ConversationListHeader<Leading: View, Actions: View>: View {
 
     @ViewBuilder
     private func titleBandContent() -> some View {
-        if showsTabs && isArchived { archiveTitle }
+        if isArchived { archiveTitle }
         Spacer(minLength: 0)
-        if showsTabs { actions() }
+        actions()
     }
 
     private var archiveTitle: some View {
@@ -76,19 +99,8 @@ struct ConversationListHeader<Leading: View, Actions: View>: View {
             .font(.headline)
             .lineLimit(1)
             .accessibilityAddTraits(.isHeader)
-    }
-
-    private var tabs: some View {
-        HStack(spacing: spacing) {
-            leading()
-                .frame(width: CircularHeaderIcon.diameter, height: CircularHeaderIcon.diameter)
-            ConversationScopePicker(
-                selection: $selection, badges: badges, badgeColor: badgeColor,
-                archivedBadges: archivedBadges, archiveProgress: archiveProgress)
-            if windowMode != .windowed { actions() }
-        }
-        .padding(.horizontal, inset)
-        .padding(.bottom, 8)
+            .opacity(showsArchiveTitle ? 1 : 0)
+            .accessibilityHidden(!showsArchiveTitle)
     }
 }
 

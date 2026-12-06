@@ -55,10 +55,8 @@ struct AuthenticatedShell: View {
     @State private var declinedNotificationIDs = Set<UUID>()
     @State private var retainedSplitPresentation: Bool?
     @State private var isSearchPresented = false
-    @State private var sidebarSearch: ConversationSearchModel?
-    #if os(macOS)
-        @State private var sidebarSearchFocusRequest = 0
-    #endif
+    @State private var sidebarSearch: GlobalSearchModel?
+    @State private var sidebarSearchFocusRequest = 0
     @State private var showsMessageSearch = false
 
     private enum FeatureDestination: Hashable, Identifiable {
@@ -397,6 +395,7 @@ struct AuthenticatedShell: View {
             VoicePlaybackController.stopAll()
             archivedScope = .messages
             closeSidebarSearch()
+            sidebarSearch = nil
         }
         .onChange(of: chatStore.sessionRevision) { _, _ in
             invalidateFormGuards()
@@ -406,6 +405,7 @@ struct AuthenticatedShell: View {
             showsInspector = false
             declinedNotificationIDs.removeAll()
             closeSidebarSearch()
+            sidebarSearch = nil
         }
         .onAppear {
             bindNavigationActions()
@@ -863,9 +863,11 @@ struct AuthenticatedShell: View {
             return searchableList(list)
                 .modifier(
                     ConversationListHeaderOverlay(isSearching: isSearchPresented) {
-                        VStack(spacing: 0) {
-                            header
-                            if showsVoiceHeader && !isSearchPresented { VoicePlaybackHeaderRow() }
+                        if !isSearchPresented {
+                            VStack(spacing: 0) {
+                                header
+                                if showsVoiceHeader { VoicePlaybackHeaderRow() }
+                            }
                         }
                     }
                 )
@@ -888,30 +890,26 @@ struct AuthenticatedShell: View {
     @ViewBuilder
     private var sidebarSearchContent: some View {
         if let sidebarSearch {
-            ConversationSearchView(
-                model: sidebarSearch,
-                onClose: closeSidebarSearch, onOpenChat: openChat,
-                onOpenProfile: openProfile, onOpenInvite: { setFeature(.joinGroup($0)) })
+            GlobalSearchView(
+                model: sidebarSearch, focusRequest: sidebarSearchFocusRequest,
+                onClose: closeSidebarSearch, isArchived: isBrowsingArchived)
         }
     }
 
     private func presentSidebarSearch() {
         guard !isSigningOut, feature == nil, !showsSettings else { return }
-        if sidebarSearch == nil {
-            sidebarSearch = ConversationSearchModel(currentUserID: me.uid, store: chatStore)
+        if !isSearchPresented {
+            let model = sidebarSearch ?? GlobalSearchModel()
+            model.beginPresentation()
+            sidebarSearch = model
         }
-        #if os(macOS)
-            sidebarSearchFocusRequest &+= 1
-        #endif
+        sidebarSearchFocusRequest &+= 1
         if isBrowsingFriendRequests { listPath = isBrowsingArchived ? [.archive] : [] }
         isSearchPresented = true
     }
 
     private func closeSidebarSearch() {
-        let search = sidebarSearch
-        sidebarSearch = nil
         isSearchPresented = false
-        search?.stop()
     }
 
     #if os(macOS)
@@ -933,19 +931,6 @@ struct AuthenticatedShell: View {
                 badgeColor: unreadBadgeColor,
                 selection: scopeBinding(archived: isBrowsingArchived),
                 onBack: closeArchived,
-                searchField: {
-                    MacSidebarSearchField(
-                        query: Binding(
-                            get: { sidebarSearch?.query ?? "" },
-                            set: { sidebarSearch?.query = $0 }),
-                        focusRequest: sidebarSearchFocusRequest, onClose: closeSidebarSearch,
-                        onSubmit: {
-                            sidebarSearch?.open(
-                                onOpenChat: openChat, onOpenProfile: openProfile,
-                                onOpenInvite: { setFeature(.joinGroup($0)) })
-                        },
-                        onMoveSelection: { sidebarSearch?.moveSelection(by: $0) })
-                },
                 account: { accountButton },
                 actions: { conversationSearchButton },
                 list: { archived in

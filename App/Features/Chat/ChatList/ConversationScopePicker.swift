@@ -34,7 +34,7 @@ struct ConversationScopePicker: View {
         }
         .padding(.horizontal, 3)
         .frame(minWidth: 0, maxWidth: .infinity)
-        .modifier(ChatGlassSurface(shape: Capsule(style: .circular)))
+        .modifier(ChatGlassSurface(shape: Capsule(style: .circular), clipsContent: false))
         .simultaneousGesture(selectionDrag(in: track))
         .overlay(alignment: .topLeading) {
             if let dragX, let frame = track.lensFrame(at: dragX) {
@@ -42,6 +42,8 @@ struct ConversationScopePicker: View {
                     .frame(width: frame.width + 8, height: frame.height + 6)
                     .position(x: frame.midX, y: frame.midY)
                     .transition(.opacity)
+            } else if let frame = tabFrames[selection], frame.height > 6, frame.width > 0 {
+                SlidingGlassSelection(selection: selection, frame: frame.insetBy(dx: 0, dy: 3))
             }
         }
         .coordinateSpace(.named(trackSpace))
@@ -96,13 +98,6 @@ struct ConversationScopePicker: View {
                     minWidth: 0, maxWidth: .infinity,
                     minHeight: CircularHeaderIcon.diameter, maxHeight: .infinity
                 )
-                .background {
-                    if isSelected && dragX == nil {
-                        Capsule(style: .circular)
-                            .fill(Color.primary.opacity(0.05))
-                            .padding(.vertical, 3)
-                    }
-                }
                 // A badge takes space inside its own tab, never in the title layout.
                 .overlay(alignment: .topTrailing) {
                     ZStack(alignment: .trailing) {

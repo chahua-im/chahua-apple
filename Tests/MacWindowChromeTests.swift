@@ -9,116 +9,6 @@ import ChahuaAPI
 
     @MainActor
     final class MacWindowChromeTests: XCTestCase {
-        func testConversationSearchIncludesArchivedAndContinuesPastNonmatchingPages() async throws {
-            let api = FakeChatAPI(
-                chatResults: [
-                    .success(
-                        .init(
-                            chats: [
-                                .init(
-                                    id: "main", name: "Product Crit", unreadCount: 0,
-                                    archived: false, kind: .group)
-                            ], nextCursor: "next")),
-                    .success(
-                        .init(chats: [
-                            .init(
-                                id: "dm", name: "Mika", unreadCount: 0, archived: false, kind: .dm)
-                        ])),
-                ],
-                archivedChatResults: [
-                    .success(
-                        .init(chats: [
-                            .init(
-                                id: "archive", name: "Mika project", unreadCount: 42,
-                                archived: true, kind: .group)
-                        ]))
-                ])
-            let store = ChatStore(
-                apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {}
-            )
-            defer { store.reset() }
-            store.currentUserProfile = try JSONDecoder().decode(
-                MeResponse.self,
-                from: Data(
-                    """
-                    {"uid":1,"username":"Account 1","gender":0,"stickerPackOrder":[],"permissions":[]}
-                    """.utf8))
-            let model = ConversationSearchModel(currentUserID: 1, store: store)
-            defer { model.stop() }
-            model.query = "mika"
-            model.start()
-            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-            while model.state(for: .active).isLoading || model.state(for: .archived).isLoading {
-                guard ContinuousClock.now < deadline else {
-                    return XCTFail("Search did not settle")
-                }
-                await Task.yield()
-            }
-            XCTAssertEqual(model.results(in: .archived).map(\.id), ["archive"])
-            XCTAssertTrue(model.results(in: .active).isEmpty)
-            XCTAssertTrue(model.state(for: .active).hasMore)
-            model.loadMore(in: .active)
-            while model.state(for: .active).isLoading {
-                guard ContinuousClock.now < deadline else {
-                    return XCTFail("Next page did not settle")
-                }
-                await Task.yield()
-            }
-            XCTAssertEqual(model.results(in: .active).map(\.id), ["dm"])
-            XCTAssertFalse(model.state(for: .active).hasMore)
-            model.reconcileSelection()
-            model.moveSelection(by: 1)
-            var openedChatID: String?
-            model.open(
-                onOpenChat: { openedChatID = $0.id },
-                onOpenProfile: { _ in XCTFail("A chat selection must not open a profile") },
-                onOpenInvite: { _ in XCTFail("A chat selection must not open an invite") })
-            XCTAssertEqual(openedChatID, "archive")
-            model.query = "product"
-            XCTAssertEqual(model.results(in: .active).map(\.id), ["main"])
-            XCTAssertTrue(model.results(in: .archived).isEmpty)
-            model.query = "mika"
-            store.currentUserProfile = nil
-            XCTAssertFalse(model.isAvailable)
-            XCTAssertTrue(model.results(in: .archived).isEmpty)
-        }
-
-        func testConversationSearchReusesLoadedChatsAndRejectsReplacedSession() async throws {
-            let api = FakeChatAPI(
-                chatResults: [
-                    .success(
-                        .init(chats: [
-                            .init(
-                                id: "main", name: "Product Crit", unreadCount: 0,
-                                archived: false, kind: .group)
-                        ]))
-                ])
-            let store = ChatStore(
-                apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {}
-            )
-            defer { store.reset() }
-            let profile = try JSONDecoder().decode(
-                MeResponse.self,
-                from: Data(
-                    """
-                    {"uid":1,"username":"Account 1","gender":0,"stickerPackOrder":[],"permissions":[]}
-                    """.utf8))
-            store.currentUserProfile = profile
-            await store.loadActiveChats()
-            let model = ConversationSearchModel(currentUserID: 1, store: store)
-            defer { model.stop() }
-            model.query = "product"
-            model.start()
-            XCTAssertEqual(model.results(in: .active).map(\.id), ["main"])
-            model.query = "mika"
-            XCTAssertTrue(model.results(in: .active).isEmpty)
-            store.reset()
-            store.currentUserProfile = profile
-            model.start()
-            XCTAssertFalse(model.isAvailable)
-            XCTAssertTrue(model.results(in: .active).isEmpty)
-        }
-
         func testArchiveSidebarKeepsWindowControlsInPlace() async throws {
             let api = FakeChatAPI(
                 chatResults: [
@@ -153,8 +43,6 @@ import ChahuaAPI
                     badgeColor: ConversationListPreferences.defaultUnreadBadgeColor,
                     selection: scopeBinding, onBack: {}
                 ) {
-                    EmptyView()
-                } account: {
                     Text("C")
                 } actions: {
                     ConversationListSearchButton {}

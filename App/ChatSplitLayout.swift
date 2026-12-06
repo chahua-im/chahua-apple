@@ -274,6 +274,11 @@ struct ChatFloatingHeader<Avatar: View>: View {
     @ScaledMetric(relativeTo: .body) private var avatarScale: CGFloat = 1
     @Environment(\.isWideChatLayout) private var isWideChatLayout
     @ViewBuilder var avatar: () -> Avatar
+    #if os(iOS)
+        @Environment(\.conversationWindowMode) private var windowMode
+        @Environment(\.layoutDirection) private var headerDirection
+        @State private var windowClearance = EdgeInsets()
+    #endif
 
     private var usesDesktopChrome: Bool {
         // macOS uses compact pointer targets in one action capsule. Keep the larger
@@ -308,24 +313,54 @@ struct ChatFloatingHeader<Avatar: View>: View {
             .frame(maxWidth: .infinity)
             .background { searchShortcut }
         } else {
-            ZStack {
-                // Symmetric edge slots keep the whole identity capsule centered on phones.
-                identity
-                    .padding(
-                        .horizontal,
-                        max(
-                            backBadgeCount > 0 ? 92 : 52,
-                            onForward != nil
-                                ? 104
-                                : trailingIsControl ? 52 : Self.avatarDiameter * avatarScale + 8))
-                HStack {
-                    navigationControl
-                    Spacer(minLength: 0)
-                    trailingControls
+            #if os(iOS)
+                if #available(iOS 26, *), windowMode == .windowed, onBack != nil {
+                    HStack(spacing: 8) {
+                        navigationControl.fixedSize(horizontal: true, vertical: false)
+                        identity
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                        trailingControls.fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(windowClearance)
+                    .background {
+                        IOSWindowControlClearance { left, right in
+                            let insets = EdgeInsets(
+                                top: 0, leading: headerDirection == .leftToRight ? left : right,
+                                bottom: 0, trailing: headerDirection == .leftToRight ? right : left)
+                            if windowClearance != insets { windowClearance = insets }
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                    .background { searchShortcut }
+                    .onDisappear { windowClearance = EdgeInsets() }
+                } else {
+                    compactHeader
                 }
-            }
-            .background { searchShortcut }
+            #else
+                compactHeader
+            #endif
         }
+    }
+
+    private var compactHeader: some View {
+        ZStack {
+            // Symmetric edge slots keep the whole identity capsule centered on phones.
+            identity
+                .padding(
+                    .horizontal,
+                    max(
+                        backBadgeCount > 0 ? 92 : 52,
+                        onForward != nil
+                            ? 104
+                            : trailingIsControl ? 52 : Self.avatarDiameter * avatarScale + 8))
+            HStack {
+                navigationControl
+                Spacer(minLength: 0)
+                trailingControls
+            }
+        }
+        .background { searchShortcut }
     }
 
     private var wideControls: some View {
