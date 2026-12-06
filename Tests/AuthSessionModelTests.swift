@@ -144,6 +144,38 @@ final class AuthSessionModelTests: XCTestCase {
         }
     }
 
+    func testSignOutAfterFailedRestorationClearsSavedSignInWithoutPurgingLocalWork() async throws {
+        let api = FakeChatAPI()
+        await api.setAuthenticationFailure(.transport(URLError(.notConnectedToInternet)))
+        let profile = try JSONDecoder().decode(
+            MeResponse.self,
+            from: Data(
+                #"{"uid":1,"username":"Ada","gender":2,"stickerPackOrder":[],"permissions":[]}"#
+                    .utf8))
+        let token = "isolated-recovery-token"
+        let storage = InMemorySessionTokenStorage(
+            token: token, binding: .init(baseURL: "previous-server", token: token, profile: profile)
+        )
+        let model = AuthSessionModel(
+            apiClient: api, credentialLoginClient: PrototypeCredentialLoginClient(),
+            tokenStorage: storage, baseURL: "new-server")
+        model.prepareForSignOut = { XCTFail("Recovery sign-out must not purge local work") }
+        await restore(model)
+        guard case .restorationFailed(.network) = model.state else {
+            return XCTFail("The connection error must leave recovery actions available")
+        }
+        let savedToken = await storage.loadToken()
+        XCTAssertEqual(savedToken, token)
+        await model.logout()
+        guard case .signedOut(.loggedOut) = model.state else {
+            return XCTFail("Sign out from recovery must return to the sign-in screen")
+        }
+        let removedToken = await storage.loadToken()
+        let removedBinding = await storage.loadOfflineBinding()
+        XCTAssertNil(removedToken)
+        XCTAssertNil(removedBinding)
+    }
+
     func testRejectedRestoredCredentialIsRemovedAndShowsExpiredSignIn() async throws {
         let api = FakeChatAPI()
         await api.setAuthenticationFailure(.invalidToken)

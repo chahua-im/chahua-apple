@@ -46,7 +46,10 @@ struct AppRootView: View {
                 ChahuaRecoverableErrorView(
                     title: failure.title,
                     message: failure.message,
-                    retryTitle: "Retry", onRetry: model.retry)
+                    retryTitle: "Retry", onRetry: model.retry,
+                    secondaryAction: ("Sign out", { Task { await model.logout() } })
+                )
+                .disabled(model.isSubmitting)
             }
         }
         #if os(macOS)

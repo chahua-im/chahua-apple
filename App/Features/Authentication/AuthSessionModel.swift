@@ -334,12 +334,19 @@ final class AuthSessionModel: ObservableObject {
     }
 
     func logout() async {
-        guard case .authenticated = state, !isSubmitting else { return }
+        guard !isSubmitting else { return }
+        let isAuthenticated: Bool
+        switch state {
+        case .authenticated: isAuthenticated = true
+        case .restorationFailed: isAuthenticated = false
+        case .bootstrapping, .signedOut: return
+        }
         signOutError = nil
         isSubmitting = true
         defer { isSubmitting = false }
         do {
-            try await prepareForSignOut?()
+            // Failed restoration has no active account to unregister or purge.
+            if isAuthenticated { try await prepareForSignOut?() }
             bootstrapTask?.cancel()
             bootstrapID = nil
             bootstrapTask = nil

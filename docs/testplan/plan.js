@@ -18,7 +18,7 @@ window.TEST_PLAN = {
       tests: [
         { id: 'auth-credential-sign-in', title: 'Sign in', platforms: ['iOS', 'macOS'], checks: ['Valid/invalid credentials, empty input and repeated submission.'] },
         { id: 'auth-online-restoration', title: 'Session restore', platforms: ['iOS', 'macOS'], checks: ['Relaunch stays signed in; account content and drafts return.'] },
-        { id: 'auth-expiry-and-transient-failure', title: 'Session errors', platforms: ['iOS', 'macOS'], checks: ['Expired session, temporary server failure and recovery without losing local work.'] },
+        { id: 'auth-expiry-and-transient-failure', title: 'Session errors', platforms: ['iOS', 'macOS'], checks: ['A rejected session returns to sign-in. After a temporary restore failure, Retry keeps the saved sign-in; Sign out clears it and returns to sign-in without deleting local work.'] },
         { id: 'auth-slow-attempt-fencing', title: 'Slow sign-in', platforms: ['iOS', 'macOS'], checks: ['Slow feedback, timeout and Retry; old attempts cannot replace the current session.'] },
         { id: 'auth-account-server-isolation', title: 'Account isolation', platforms: ['iOS', 'macOS'], checks: ['No messages, drafts or permissions leak between accounts or servers.'] }
       ]

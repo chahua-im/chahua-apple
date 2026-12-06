@@ -21,10 +21,11 @@ struct ChahuaRecoverableErrorView: View {
     let message: LocalizedStringKey
     let retryTitle: LocalizedStringKey
     let onRetry: () -> Void
+    var secondaryAction: (title: LocalizedStringKey, perform: () -> Void)? = nil
     var body: some View {
         StateMessage(
             title: title, message: message, systemImage: "exclamationmark.triangle",
-            action: (retryTitle, onRetry))
+            action: (retryTitle, onRetry), secondaryAction: secondaryAction)
     }
 }
 
@@ -33,6 +34,7 @@ private struct StateMessage: View {
     let message: LocalizedStringKey?
     let systemImage: String
     let action: (LocalizedStringKey, () -> Void)?
+    var secondaryAction: (title: LocalizedStringKey, perform: () -> Void)? = nil
 
     var body: some View {
         VStack(spacing: ChahuaTheme.Spacing.medium) {
@@ -43,6 +45,10 @@ private struct StateMessage: View {
                     .center)
             }
             if let action { Button(action.0, action: action.1).buttonStyle(.bordered) }
+            if let secondaryAction {
+                Button(secondaryAction.title, action: secondaryAction.perform)
+                    .buttonStyle(.borderless)
+            }
         }
         .padding(ChahuaTheme.Spacing.xLarge)
         .frame(maxWidth: .infinity)
