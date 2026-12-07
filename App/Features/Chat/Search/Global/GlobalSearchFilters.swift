@@ -43,25 +43,19 @@ enum GlobalSearchFilter: Identifiable {
     enum Kind: String { case sender, conversation, attachment, date }
 
     enum Attachment: CaseIterable, Hashable {
-        case link, image, video, file, voice
+        case link, attachment
 
         var title: LocalizedStringKey {
             switch self {
             case .link: "Link"
-            case .image: "Image"
-            case .video: "Video"
-            case .file: "File"
-            case .voice: "Voice message"
+            case .attachment: "Attachment"
             }
         }
 
         var icon: String {
             switch self {
             case .link: "link"
-            case .image: "photo"
-            case .video: "video"
-            case .file: "doc"
-            case .voice: "waveform"
+            case .attachment: "paperclip"
             }
         }
     }

@@ -110,6 +110,7 @@ struct ChahuaApp: App {
             AppRootView(
                 model: compositionRoot.sessionModel,
                 chatStore: compositionRoot.chatStore,
+                globalSearchHistory: compositionRoot.globalSearchHistory,
                 mediaContext: { compositionRoot.mediaContext },
                 realtimeCoordinator: compositionRoot.realtimeCoordinator,
                 notifications: compositionRoot.notifications

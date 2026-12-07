@@ -1,5 +1,16 @@
 import Foundation
 
+public struct SearchChatsResponse: Decodable, Sendable {
+    public struct Item: Decodable, Sendable {
+        public let chatId: String
+        public let kind: ChatKind
+        public let name: String?
+        public let archived: Bool
+    }
+
+    public let items: [Item]
+}
+
 /// Query fields accepted by `GET /chats`.
 ///
 /// `after` is the opaque cursor from `ListChatsResponse.nextCursor`. Set
@@ -163,6 +174,14 @@ extension ChahuaClient {
                 method: .get, path: ["chats"], query: query.queryItems, interactivePage: true),
             decoding: ListChatsResponse.self
         )
+    }
+
+    public func searchChats(query: String?) async throws -> SearchChatsResponse {
+        try await send(
+            HTTPRequestSpec(
+                method: .get, path: ["chats", "search"],
+                query: query.map { [URLQueryItem(name: "q", value: $0)] } ?? []),
+            decoding: SearchChatsResponse.self)
     }
 
     public func conversationDifference(cursor: String?) async throws -> ConversationDifference {

@@ -1104,6 +1104,60 @@ final class ChahuaAPITests: XCTestCase {
             ])
     }
 
+    func testFilteredMessageSearchEncodesFiltersAndDecodesOffsetPaging() async throws {
+        let requests = RequestRecorder()
+        StubURLProtocol.handler = { request in
+            requests.append(request)
+            return requests.values.count == 1
+                ? (200, #"{"messages":[],"nextOffset":40}"#)
+                : (200, #"{"messages":[],"nextOffset":null}"#)
+        }
+        let client: any ChahuaAPIClient = ChahuaClient(
+            configuration: ChahuaConfiguration(baseURL: URL(string: "https://api.example")!),
+            token: "candidate", session: testSession()
+        )
+
+        let page = try await client.searchFilteredMessages(
+            query: .init(
+                q: "早上 好&x+y", chatID: "9223372036854775807", threadID: "0", senderUID: 7,
+                after: Date(timeIntervalSince1970: 0.125),
+                before: Date(timeIntervalSince1970: 86400.875),
+                hasAttachment: true, hasLink: true, sort: .newest, limit: 20, offset: 20
+            ))
+        let filterOnly = try await client.searchFilteredMessages(query: .init(hasLink: true))
+
+        XCTAssertEqual(page.nextOffset, 40)
+        XCTAssertNil(filterOnly.nextOffset)
+        XCTAssertEqual(requests.values.map(\.httpMethod), ["GET", "GET"])
+        XCTAssertEqual(
+            requests.values.map { $0.url?.path }, ["/messages/search", "/messages/search"])
+        XCTAssertEqual(
+            requests.values.map { $0.value(forHTTPHeaderField: "Authorization") },
+            ["Bearer candidate", "Bearer candidate"])
+
+        let urls = try requests.values.map { try XCTUnwrap($0.url) }
+        let items = try XCTUnwrap(
+            URLComponents(url: urls[0], resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(
+            Set(items),
+            [
+                URLQueryItem(name: "q", value: "早上 好&x+y"),
+                URLQueryItem(name: "chatId", value: "9223372036854775807"),
+                URLQueryItem(name: "threadId", value: "0"),
+                URLQueryItem(name: "senderUid", value: "7"),
+                URLQueryItem(name: "after", value: "1970-01-01T00:00:00.125Z"),
+                URLQueryItem(name: "before", value: "1970-01-02T00:00:00.875Z"),
+                URLQueryItem(name: "hasAttachment", value: "true"),
+                URLQueryItem(name: "hasLink", value: "true"),
+                URLQueryItem(name: "sort", value: "newest"),
+                URLQueryItem(name: "limit", value: "20"),
+                URLQueryItem(name: "offset", value: "20"),
+            ])
+        XCTAssertEqual(
+            URLComponents(url: urls[1], resolvingAgainstBaseURL: false)?.queryItems,
+            [URLQueryItem(name: "hasLink", value: "true")])
+    }
+
     func testThreadSubscriptionUsesSubscribeRouteForStatusAndMutations() async throws {
         let requests = RequestRecorder()
         StubURLProtocol.handler = { request in

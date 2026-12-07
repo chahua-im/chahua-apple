@@ -5484,10 +5484,32 @@ final class ChatStore: ObservableObject {
     func searchMessages(chatID: String, query: SearchMessagesQuery) async throws
         -> SearchMessagesResponse
     {
-        try Task.checkCancellation()
+        try await performSearchRequest { _ in
+            try await apiClient.searchMessages(chatID: chatID, query: query)
+        }
+    }
+
+    func searchFilteredMessages(query: FilteredSearchMessagesQuery) async throws
+        -> SearchMessagesResponse
+    {
+        try await performSearchRequest { _ in
+            try await apiClient.searchFilteredMessages(query: query)
+        }
+    }
+
+    func searchChats(query: String?) async throws -> SearchChatsResponse {
+        try await performSearchRequest { _ in
+            try await apiClient.searchChats(query: query)
+        }
+    }
+
+    private func performSearchRequest<Result>(
+        _ operation: (Int) async throws -> Result
+    ) async throws -> Result {
         let requestGeneration = generation
+        try Task.checkCancellation()
         do {
-            let response = try await apiClient.searchMessages(chatID: chatID, query: query)
+            let response = try await operation(requestGeneration)
             try Task.checkCancellation()
             guard generation == requestGeneration else { throw CancellationError() }
             return response

@@ -44,6 +44,7 @@ struct HTTPRequestSpec: Sendable {
         case "group": return "/group"
         case "invites": return "/invites"
         case "me": return "/me"
+        case "messages": return "/messages/search"
         case "push": return "/push"
         case "saved-messages": return "/saved-messages"
         case "stickers": return "/stickers"

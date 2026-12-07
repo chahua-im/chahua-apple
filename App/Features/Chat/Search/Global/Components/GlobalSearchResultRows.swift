@@ -6,12 +6,15 @@ struct GlobalSearchChatRow: View {
     let onActivate: () -> Void
 
     var body: some View {
-        GlobalSearchRowButton(name: chat.name, onActivate: onActivate) {
+        GlobalSearchRowButton(name: chat.name, avatarURL: chat.avatarURL, onActivate: onActivate) {
             SearchMatchText(text: chat.name, query: query)
             switch chat.kind {
             case .group(let count):
-                Text("Group · \(count) members")
-                    .globalSearchMetadata()
+                if let count {
+                    Text("Group · \(count) members").globalSearchMetadata()
+                } else {
+                    Text("Group").globalSearchMetadata()
+                }
             case .directMessage:
                 Text("Direct message")
                     .globalSearchMetadata()
@@ -32,33 +35,38 @@ struct GlobalSearchPersonRow: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
             : AnyLayout(HStackLayout(spacing: 8))
         layout {
-            GlobalSearchRowButton(name: person.name, onActivate: onActivate) {
+            GlobalSearchRowButton(
+                name: person.name, avatarURL: person.avatarURL, onActivate: onActivate
+            ) {
                 SearchMatchText(text: person.name, query: query)
                 HStack(spacing: 4) {
-                    SearchMatchText(text: "@\(person.handle)", query: query)
-                    Text(verbatim: "·").accessibilityHidden(true)
-                    Text(relationship)
+                    if !person.handle.isEmpty {
+                        SearchMatchText(text: "@\(person.handle)", query: query)
+                    }
+                    if let value = person.relationship { Text(relationship(value)) }
                 }
                 .globalSearchMetadata()
             }
-            Button(action, action: onActivate)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(person.relationship == .requested)
+            if let value = person.relationship {
+                Button(action(value), action: onActivate)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(value == .requested)
+            }
         }
     }
 
-    private var relationship: LocalizedStringKey {
-        switch person.relationship {
+    private func relationship(_ value: GlobalSearchPerson.Relationship) -> LocalizedStringKey {
+        switch value {
         case .notFriend: LocalizedStringKey("Not a friend yet")
         case .requested: LocalizedStringKey("Request sent")
         case .friend: LocalizedStringKey("Friend")
         }
     }
 
-    private var action: LocalizedStringKey {
-        switch person.relationship {
+    private func action(_ value: GlobalSearchPerson.Relationship) -> LocalizedStringKey {
+        switch value {
         case .notFriend: LocalizedStringKey("Add")
         case .requested: LocalizedStringKey("Requested")
         case .friend: LocalizedStringKey("Message")
@@ -72,7 +80,10 @@ struct GlobalSearchThreadRow: View {
     let onActivate: () -> Void
 
     var body: some View {
-        GlobalSearchRowButton(name: thread.chat, author: thread.author, onActivate: onActivate) {
+        GlobalSearchRowButton(
+            name: thread.chat, avatarURL: thread.avatarURL, author: thread.author,
+            onActivate: onActivate
+        ) {
             SearchMatchText(text: thread.title, query: query)
             Text("Thread in \(thread.chat) · \(thread.replyCount) replies")
                 .globalSearchMetadata()
@@ -86,7 +97,9 @@ struct GlobalSearchMessageRow: View {
     let onActivate: () -> Void
 
     var body: some View {
-        GlobalSearchRowButton(name: message.sender, diameter: 28, onActivate: onActivate) {
+        GlobalSearchRowButton(
+            name: message.sender, avatarURL: message.avatarURL, diameter: 28, onActivate: onActivate
+        ) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
                     source.fixedSize()
@@ -114,37 +127,9 @@ struct GlobalSearchMessageRow: View {
     }
 }
 
-struct GlobalSearchInviteCard: View {
-    let invite: GlobalSearchInvite
-    let onActivate: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            GlobalSearchRowButton(name: invite.group, onActivate: onActivate) {
-                Text(verbatim: invite.group).font(.headline)
-                Text("Group · \(invite.memberCount) members").globalSearchMetadata()
-                Text("Invited by \(invite.inviter)").globalSearchMetadata()
-            }
-            Text(verbatim: invite.description)
-            Button(action: onActivate) {
-                Text("Join group")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Color.accentColor)
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
-            Text("Invite expires \(invite.expiry, format: .dateTime.month(.abbreviated).day())")
-                .globalSearchMetadata()
-                .frame(maxWidth: .infinity)
-        }
-        .padding(14)
-        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
-    }
-}
-
 private struct GlobalSearchRowButton<Content: View>: View {
     let name: String
+    var avatarURL: String? = nil
     var diameter: CGFloat = 38
     var author: String? = nil
     let onActivate: () -> Void
@@ -153,14 +138,16 @@ private struct GlobalSearchRowButton<Content: View>: View {
     var body: some View {
         Button(action: onActivate) {
             HStack(alignment: .top, spacing: 10) {
-                AvatarView(url: nil, displayName: name, diameter: diameter)
-                    .overlay(alignment: .topTrailing) {
-                        if let author {
-                            AvatarView(url: nil, displayName: author, diameter: 17)
-                                .offset(x: 3, y: -3)
-                        }
+                AvatarView(
+                    url: avatarURL.flatMap(URL.init(string:)), displayName: name, diameter: diameter
+                )
+                .overlay(alignment: .topTrailing) {
+                    if let author {
+                        AvatarView(url: nil, displayName: author, diameter: 17)
+                            .offset(x: 3, y: -3)
                     }
-                    .accessibilityHidden(true)
+                }
+                .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3, content: content)
                     .fixedSize(horizontal: false, vertical: true)
             }

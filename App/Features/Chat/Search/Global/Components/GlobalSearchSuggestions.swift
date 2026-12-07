@@ -5,6 +5,9 @@ struct GlobalSearchSuggestions: View {
     let suggestions: [GlobalSearchSuggestion]
     let selectedIndex: Int?
     let onChoose: (GlobalSearchSuggestion) -> Void
+    let isLoading: Bool
+    let failed: Bool
+    let onRetry: () -> Void
 
     var body: some View {
         let selectedID = selectedIndex.flatMap {
@@ -17,7 +20,11 @@ struct GlobalSearchSuggestions: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
 
-            if suggestions.isEmpty {
+            if isLoading && suggestions.isEmpty {
+                ProgressView("Searching…").padding(8)
+            } else if failed {
+                Button("Retry", action: onRetry).padding(8)
+            } else if suggestions.isEmpty {
                 emptyMessage
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -84,7 +91,11 @@ struct GlobalSearchSuggestions: View {
     private func subtitle(for suggestion: GlobalSearchSuggestion) -> Text {
         switch suggestion {
         case .person(let person):
-            Text(verbatim: "@\(person.handle)")
+            if !person.handle.isEmpty {
+                Text(verbatim: "@\(person.handle)")
+            } else {
+                Text(verbatim: "")
+            }
         case .chat(let chat):
             switch chat.kind {
             case .group: Text("Group")

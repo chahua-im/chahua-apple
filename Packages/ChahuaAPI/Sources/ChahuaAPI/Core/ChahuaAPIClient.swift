@@ -102,6 +102,7 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
     /// the result is the input for a later page; this protocol does not merge or
     /// reorder pages.
     func listChats(query: ListChatsQuery) async throws -> ListChatsResponse
+    func searchChats(query: String?) async throws -> SearchChatsResponse
 
     /// Account list baseline and catch-up; the cursor is opaque.
     func conversationDifference(cursor: String?) async throws -> ConversationDifference
@@ -202,6 +203,10 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
     /// identifies thread replies. Page with `SearchMessagesResponse.nextOffset`.
     /// Servers without message search configured respond with HTTP 503.
     func searchMessages(chatID: String, query: SearchMessagesQuery) async throws
+        -> SearchMessagesResponse
+
+    /// Searches across the user's chats with optional keyword and filters. Page with `nextOffset`.
+    func searchFilteredMessages(query: FilteredSearchMessagesQuery) async throws
         -> SearchMessagesResponse
 
     /// Replaces text and the complete ordered attachment selection with `PATCH /chats/{chatID}/messages/{messageID}`.
@@ -507,6 +512,16 @@ extension ChahuaAPIClient {
     public func searchMessages(chatID: String, query: SearchMessagesQuery) async throws
         -> SearchMessagesResponse
     {
+        throw APIError.unavailable
+    }
+
+    public func searchFilteredMessages(query: FilteredSearchMessagesQuery) async throws
+        -> SearchMessagesResponse
+    {
+        throw APIError.unavailable
+    }
+
+    public func searchChats(query: String?) async throws -> SearchChatsResponse {
         throw APIError.unavailable
     }
 

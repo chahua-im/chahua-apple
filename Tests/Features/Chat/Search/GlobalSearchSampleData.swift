@@ -1,5 +1,7 @@
 import Foundation
 
+@testable import chahua_apple
+
 nonisolated enum GlobalSearchSampleData {
     static let recentQueries = [
         "Design Club", "mika", "Climbing Gym", "7KQ2PX", "leo.chen", "周末徒步队",
@@ -48,11 +50,7 @@ nonisolated enum GlobalSearchSampleData {
             .init(
                 id: "m-hike", sender: "Jun", chat: "周末徒步队",
                 text: "周末一起去徒步吗？🥾", date: date(11, 27)),
-        ],
-        invite: .init(
-            code: "7KQ2PX", link: "https://example.invalid/chats/join/7KQ2PX",
-            group: "Climbing Gym", memberCount: 31, inviter: "Sam",
-            description: "Weekly bouldering meetups and gear swaps.", expiry: date(12, 12))
+        ]
     )
 
     private static func date(_ month: Int, _ day: Int) -> Date {
@@ -60,47 +58,5 @@ nonisolated enum GlobalSearchSampleData {
             calendar: Calendar(identifier: .gregorian), timeZone: .gmt,
             year: 2026, month: month, day: day, hour: 12
         ).date!
-    }
-}
-
-/// The same comparison drives catalog matching and the bold ranges in result rows.
-enum GlobalSearchMatch {
-    static let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-
-    static func range(in text: String, for query: String, from start: String.Index? = nil) -> Range<
-        String.Index
-    >? {
-        guard !query.isEmpty else { return nil }
-        return text.range(
-            of: query, options: options, range: (start ?? text.startIndex)..<text.endIndex)
-    }
-}
-
-extension GlobalSearchCatalog {
-    func matching(_ query: String) -> GlobalSearchSnapshot {
-        guard !query.isEmpty else { return GlobalSearchSnapshot() }
-        func matches(_ text: String) -> Bool {
-            GlobalSearchMatch.range(in: text, for: query) != nil
-        }
-        let matchesInvite =
-            query.compare(invite.code, options: .caseInsensitive) == .orderedSame
-            || query == invite.link
-        return GlobalSearchSnapshot(
-            chats: chats.filter { matches($0.name) },
-            people: people.filter { matches($0.name) || matches($0.handle) },
-            threads: threads.filter { matches($0.title) },
-            messages: messages.filter { matches($0.text) },
-            invite: matchesInvite ? invite : nil
-        )
-    }
-}
-
-extension GlobalSearchSort {
-    func ordered(_ messages: [GlobalSearchMessage]) -> [GlobalSearchMessage] {
-        guard self != .relevance else { return messages }
-        return messages.sorted { left, right in
-            if left.date == right.date { return left.id < right.id }
-            return self == .newest ? left.date > right.date : left.date < right.date
-        }
     }
 }

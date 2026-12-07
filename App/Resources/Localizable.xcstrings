@@ -51,12 +51,6 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "截至" } }
       }
     },
-    "File" : {
-      "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "文件" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "檔案" } }
-      }
-    },
     "No filter" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "不筛选" } },
@@ -213,16 +207,22 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "截至 %@" } }
       }
     },
-    "Sample data" : {
+    "Attachment" : {
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "示例数据" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "範例資料" } }
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "附件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "附件" } }
       }
     },
-    "This search uses sample data. No chat will open and no account changes will be made." : {
+    "Chat" : {
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此搜索使用示例数据。不会打开聊天，也不会更改账号。" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此搜尋使用範例資料。不會開啟聊天，也不會變更帳號。" } }
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "聊天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "聊天" } }
+      }
+    },
+    "Search unavailable" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索暂不可用" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "搜尋暫不可用" } }
       }
     },
     "Search chats, people and messages" : {
@@ -269,10 +269,10 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最近搜尋" } }
       }
     },
-    "Recent searches are kept only for this session." : {
+    "Recent searches are saved on this device for this account." : {
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最近搜索仅在本次登录期间保留。" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最近搜尋僅在本次登入期間保留。" } }
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最近搜索仅保存在此设备上，且仅供当前账号查看。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最近搜尋僅儲存在此裝置上，且僅供目前帳號查看。" } }
       }
     },
     "Clear" : {
@@ -305,10 +305,22 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最新優先" } }
       }
     },
-    "Oldest first" : {
+    "See all chats" : {
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最早优先" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最早優先" } }
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看所有聊天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "查看所有聊天" } }
+      }
+    },
+    "See all people" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看所有联系人" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "查看所有聯絡人" } }
+      }
+    },
+    "See all messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看所有消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "查看所有訊息" } }
       }
     },
     "%lld chats" : {
@@ -372,24 +384,6 @@
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 在 %@" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 在 %@" } }
-      }
-    },
-    "Invite" : {
-      "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請" } }
-      }
-    },
-    "Invited by %@" : {
-      "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "由 %@ 邀请" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "由 %@ 邀請" } }
-      }
-    },
-    "Invite expires %@" : {
-      "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请于 %@ 到期" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請於 %@ 到期" } }
       }
     },
     "Diagnostics" : {

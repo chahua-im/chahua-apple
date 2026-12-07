@@ -469,7 +469,9 @@
             let window = UIWindow(windowScene: scene)
             window.frame = CGRect(origin: .zero, size: layout.size)
             let shell = AuthenticatedShell(
-                chatStore: store, notifications: notifications, notificationSceneID: UUID(),
+                chatStore: store,
+                globalSearchHistory: GlobalSearchHistoryStore(defaults: defaults, namespace: suite),
+                notifications: notifications, notificationSceneID: UUID(),
                 me: me, isSigningOut: false, onSignOut: {},
                 pendingURL: Binding(get: { pendingURL }, set: { pendingURL = $0 })
             )

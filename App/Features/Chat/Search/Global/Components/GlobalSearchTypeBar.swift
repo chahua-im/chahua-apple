@@ -2,6 +2,7 @@ import SwiftUI
 
 struct GlobalSearchTypeBar: View {
     @Binding var selection: GlobalSearchCategory
+    let locksToMessages: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -10,7 +11,7 @@ struct GlobalSearchTypeBar: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) { tabs }
                     .scrollIndicators(.hidden)
-                    .onChange(of: selection, initial: true) { old, new in
+                    .onChange(of: activeCategory, initial: true) { old, new in
                         withAnimation(old == new ? nil : selectionAnimation) {
                             proxy.scrollTo(new)
                         }
@@ -22,31 +23,37 @@ struct GlobalSearchTypeBar: View {
         .accessibilityLabel("Search categories")
         .accessibilityIdentifier("global-search-category-picker")
     }
+    private var activeCategory: GlobalSearchCategory { locksToMessages ? .messages : selection }
 
     private var selectionAnimation: Animation? {
         reduceMotion ? nil : .snappy(duration: 0.32)
     }
 
     private var tabs: some View {
-        HStack(spacing: 0) {
+        let segmentHeight = CircularHeaderIcon.diameter - 4
+        return HStack(spacing: 0) {
             ForEach(GlobalSearchCategory.allCases) { category in
-                let isSelected = category == selection
+                let isSelected = category == activeCategory
                 Button {
                     selection = category
                 } label: {
                     Text(category.title)
                         .font(.subheadline.weight(.semibold))
                         .fixedSize()
-                        .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.76))
+                        .foregroundStyle(
+                            Color.primary.opacity(
+                                isSelected ? 1 : locksToMessages ? 0.38 : 0.76)
+                        )
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .frame(minHeight: CircularHeaderIcon.diameter - 4)
+                        .frame(minWidth: segmentHeight * 1.5, minHeight: segmentHeight)
                         .anchorPreference(key: SelectedTabBounds.self, value: .bounds) {
                             isSelected ? $0 : nil
                         }
                         .contentShape(Capsule(style: .circular))
                 }
                 .buttonStyle(.plain)
+                .disabled(locksToMessages && category != .messages)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .id(category)
             }
@@ -55,7 +62,7 @@ struct GlobalSearchTypeBar: View {
         .overlayPreferenceValue(SelectedTabBounds.self) { bounds in
             GeometryReader { geometry in
                 if let bounds {
-                    SlidingGlassSelection(selection: selection, frame: geometry[bounds])
+                    SlidingGlassSelection(selection: activeCategory, frame: geometry[bounds])
                 }
             }
             .allowsHitTesting(false)

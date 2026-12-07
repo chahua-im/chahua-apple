@@ -7,6 +7,7 @@ import os
 final class AppCompositionRoot {
     let sessionModel: AuthSessionModel
     let chatStore: ChatStore
+    let globalSearchHistory: GlobalSearchHistoryStore
     private(set) var mediaContext: AppMediaContext?
     let connectivity: ConnectivityMonitor
     let realtimeCoordinator: RealtimeCoordinator
@@ -57,6 +58,8 @@ final class AppCompositionRoot {
     ) {
         self.localStoreDirectory = localStoreDirectory
         self.preferenceDefaults = preferenceDefaults
+        globalSearchHistory = GlobalSearchHistoryStore(
+            defaults: preferenceDefaults, namespace: mediaNamespace)
         let connectivity = ConnectivityMonitor(monitorNetwork: productionLifecycle)
         self.connectivity = connectivity
         let sessionModel = AuthSessionModel(
@@ -280,6 +283,7 @@ final class AppCompositionRoot {
         }
         MessageTextSizePreference.reset(in: preferenceDefaults)
         chatStore.displayPreferences.reset(uid: uid)
+        globalSearchHistory.account(uid).replace(with: [])
         StickerPreferences.reset(for: uid, in: preferenceDefaults)
         VoicePlaybackSession.shared.resetSpeed(in: preferenceDefaults)
     }

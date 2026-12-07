@@ -73,7 +73,7 @@ public struct ListMessagesQuery: Sendable, Equatable {
     }
 }
 
-/// Result ordering accepted by `GET /chats/{chatID}/messages/search`.
+/// Result ordering accepted by the message search endpoints.
 public enum MessageSearchSort: String, Sendable, Equatable, CaseIterable {
     /// Search-engine relevance, newest first among equal matches. The server default.
     case relevance
@@ -104,6 +104,61 @@ public struct SearchMessagesQuery: Sendable, Equatable {
         [
             URLQueryItem(name: "q", value: q),
             URLQueryItem(name: "sort", value: sort.rawValue),
+            limit.map { URLQueryItem(name: "limit", value: String($0)) },
+            offset.map { URLQueryItem(name: "offset", value: String($0)) },
+        ].compactMap { $0 }
+    }
+}
+
+/// Query fields accepted by `GET /messages/search` across the current user's chats.
+public struct FilteredSearchMessagesQuery: Sendable, Equatable {
+    /// Omit for a filter-only search.
+    public var q: String?
+    public var chatID: String?
+    /// Use "0" for the main timeline. A thread root ID requires `chatID`.
+    public var threadID: String?
+    public var senderUID: Int32?
+    /// Inclusive lower bound on the message timestamp.
+    public var after: Date?
+    /// Exclusive upper bound on the message timestamp.
+    public var before: Date?
+    public var hasAttachment: Bool
+    public var hasLink: Bool
+    public var sort: MessageSearchSort?
+    public var limit: Int?
+    public var offset: Int?
+
+    public init(
+        q: String? = nil, chatID: String? = nil, threadID: String? = nil,
+        senderUID: Int32? = nil, after: Date? = nil, before: Date? = nil,
+        hasAttachment: Bool = false, hasLink: Bool = false, sort: MessageSearchSort? = nil,
+        limit: Int? = nil, offset: Int? = nil
+    ) {
+        self.q = q
+        self.chatID = chatID
+        self.threadID = threadID
+        self.senderUID = senderUID
+        self.after = after
+        self.before = before
+        self.hasAttachment = hasAttachment
+        self.hasLink = hasLink
+        self.sort = sort
+        self.limit = limit
+        self.offset = offset
+    }
+
+    var queryItems: [URLQueryItem] {
+        let timestamp = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return [
+            q.map { URLQueryItem(name: "q", value: $0) },
+            chatID.map { URLQueryItem(name: "chatId", value: $0) },
+            threadID.map { URLQueryItem(name: "threadId", value: $0) },
+            senderUID.map { URLQueryItem(name: "senderUid", value: String($0)) },
+            after.map { URLQueryItem(name: "after", value: timestamp.format($0)) },
+            before.map { URLQueryItem(name: "before", value: timestamp.format($0)) },
+            hasAttachment ? URLQueryItem(name: "hasAttachment", value: "true") : nil,
+            hasLink ? URLQueryItem(name: "hasLink", value: "true") : nil,
+            sort.map { URLQueryItem(name: "sort", value: $0.rawValue) },
             limit.map { URLQueryItem(name: "limit", value: String($0)) },
             offset.map { URLQueryItem(name: "offset", value: String($0)) },
         ].compactMap { $0 }
@@ -147,6 +202,16 @@ extension ChahuaClient {
                 path: ["chats", chatID, "messages", "search"],
                 query: query.queryItems
             ),
+            decoding: SearchMessagesResponse.self
+        )
+    }
+
+    /// Searches the current user's chats with authenticated `GET /messages/search`.
+    public func searchFilteredMessages(query: FilteredSearchMessagesQuery) async throws
+        -> SearchMessagesResponse
+    {
+        try await send(
+            HTTPRequestSpec(method: .get, path: ["messages", "search"], query: query.queryItems),
             decoding: SearchMessagesResponse.self
         )
     }

@@ -4,6 +4,7 @@ import SwiftUI
 struct AppRootView: View {
     @ObservedObject var model: AuthSessionModel
     @ObservedObject var chatStore: ChatStore
+    let globalSearchHistory: GlobalSearchHistoryStore
     let mediaContext: @MainActor () -> AppMediaContext?
     let realtimeCoordinator: RealtimeCoordinator
     let notifications: PushNotificationCoordinator
@@ -31,6 +32,7 @@ struct AppRootView: View {
                     ConversationDisplayPreferenceScope(preferences: chatStore.displayPreferences) {
                         AuthenticatedShell(
                             chatStore: chatStore,
+                            globalSearchHistory: globalSearchHistory,
                             notifications: notifications,
                             notificationSceneID: sceneID,
                             me: me,

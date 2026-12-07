@@ -10,6 +10,7 @@ import SwiftUI
 /// This view owns signed-in navigation state; feature stores own server data.
 struct AuthenticatedShell: View {
     @ObservedObject var chatStore: ChatStore
+    let globalSearchHistory: GlobalSearchHistoryStore
     @ObservedObject var notifications: PushNotificationCoordinator
     let notificationSceneID: UUID
     let me: MeResponse
@@ -56,10 +57,12 @@ struct AuthenticatedShell: View {
     @State private var retainedSplitPresentation: Bool?
     @State private var isSearchPresented = false
     @State private var sidebarSearch: GlobalSearchModel?
+    @State private var sidebarSearchActivation: SidebarSearchActivation?
     @State private var sidebarSearchFocusRequest = 0
     @State private var showsMessageSearch = false
 
     private enum FeatureDestination: Hashable, Identifiable {
+        case createGroup
         case joinGroup(String)
         case profile(Int32)
         case requestProfile(FriendRequestProfileContext)
@@ -181,6 +184,11 @@ struct AuthenticatedShell: View {
     private struct MessageSearchSession {
         let chat: ChatListItem
         let model: MessageSearchModel
+    }
+
+    private struct SidebarSearchActivation {
+        let id = UUID()
+        let destination: GlobalSearchDestination
     }
 
     @State private var openedThread: ThreadNavigation?
@@ -351,6 +359,10 @@ struct AuthenticatedShell: View {
         .task(id: pendingURL.wrappedValue) {
             guard let url = pendingURL.wrappedValue else { return }
             requestIncomingURL(url)
+        }
+        .task(id: sidebarSearchActivation?.id) {
+            guard let activation = sidebarSearchActivation else { return }
+            await openSidebarSearchResult(activation)
         }
         .alert(
             "Unable to open",
@@ -892,14 +904,18 @@ struct AuthenticatedShell: View {
         if let sidebarSearch {
             GlobalSearchView(
                 model: sidebarSearch, focusRequest: sidebarSearchFocusRequest,
-                onClose: closeSidebarSearch, isArchived: isBrowsingArchived)
+                onClose: closeSidebarSearch, isArchived: isBrowsingArchived,
+                onActivate: activateSidebarSearch)
         }
     }
 
     private func presentSidebarSearch() {
         guard !isSigningOut, feature == nil, !showsSettings else { return }
         if !isSearchPresented {
-            let model = sidebarSearch ?? GlobalSearchModel()
+            let model =
+                sidebarSearch
+                ?? GlobalSearchModel(
+                    store: chatStore, history: globalSearchHistory.account(me.uid))
             model.beginPresentation()
             sidebarSearch = model
         }
@@ -909,7 +925,88 @@ struct AuthenticatedShell: View {
     }
 
     private func closeSidebarSearch() {
+        sidebarSearchActivation = nil
         isSearchPresented = false
+    }
+
+    private func activateSidebarSearch(_ destination: GlobalSearchDestination) {
+        sidebarSearchActivation = SidebarSearchActivation(destination: destination)
+    }
+
+    private func openSidebarSearchResult(_ activation: SidebarSearchActivation) async {
+        let revision = chatStore.sessionRevision
+        let isCurrent = {
+            sidebarSearchActivation?.id == activation.id && isSearchPresented
+                && chatStore.sessionRevision == revision && !isSigningOut
+                && feature == nil && !showsSettings
+        }
+        guard isCurrent() else { return }
+
+        switch activation.destination {
+        case .chat(let chatID):
+            await resolveSidebarSearchRoute(
+                isCurrent: isCurrent, unavailable: "This conversation is no longer available."
+            ) {
+                let chat: ChatListItem
+                if let existing = chatStore.chat(id: chatID) {
+                    chat = existing
+                } else {
+                    let info = try await chatStore.groupInfo(chatID: chatID)
+                    chat = chatStore.groupChatSnapshot(info)
+                }
+                return { performOpenChat(chat) }
+            }
+        case .thread(let chatID, let rootID):
+            await resolveSidebarSearchRoute(
+                isCurrent: isCurrent, unavailable: "This thread is no longer available."
+            ) {
+                let (root, chat) = try await chatStore.resolveMessageLink(
+                    chatID: chatID, messageID: rootID)
+                guard !root.isDeleted, root.replyRootId == nil else {
+                    throw APIError.unexpectedResponse
+                }
+                return {
+                    performOpenChat(chat)
+                    performPushThread(threadNavigation(for: root, in: chat))
+                }
+            }
+        case .message(let result):
+            await resolveSidebarSearchRoute(
+                isCurrent: isCurrent,
+                unavailable: "This message is unavailable or you do not have access."
+            ) {
+                let (message, chat) = try await chatStore.resolveMessageLink(
+                    chatID: result.chatId, messageID: result.id)
+                guard !message.isDeleted else { throw APIError.unexpectedResponse }
+                return {
+                    performOpenChat(chat)
+                    performOpenMessageTarget(message, in: chat)
+                }
+            }
+        case .person(let uid):
+            closeSidebarSearch()
+            openProfile(uid)
+        case .createGroup:
+            setFeature(.createGroup, isCurrent: isCurrent, onPresent: closeSidebarSearch)
+        case .joinGroup:
+            setFeature(.joinGroup(""), isCurrent: isCurrent, onPresent: closeSidebarSearch)
+        }
+    }
+
+    private func resolveSidebarSearchRoute(
+        isCurrent: @escaping () -> Bool, unavailable: String.LocalizationValue,
+        _ resolve: () async throws -> () -> Void
+    ) async {
+        do {
+            let navigate = try await resolve()
+            try Task.checkCancellation()
+            guard isCurrent() else { return }
+            requestNavigation(isCurrent: isCurrent, navigate)
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            navigationError = AppLanguage.localized(unavailable)
+        }
     }
 
     #if os(macOS)
@@ -1076,13 +1173,17 @@ struct AuthenticatedShell: View {
 
     private func openThread(_ message: MessageResponse, in chat: ChatListItem) {
         guard !isSigningOut, !message.isDeleted, message.chatId == chat.id else { return }
-        let chat = currentChatForRouting(chat)
-        let preview = messagePreview(message.replyPreview)
-        pushThread(
-            ThreadNavigation(
-                chat: chat, rootID: message.id.description,
-                title: preview.isEmpty ? AppLanguage.localized("Thread") : preview,
-                root: message))
+        pushThread(threadNavigation(for: message, in: currentChatForRouting(chat)))
+    }
+
+    private func threadNavigation(for root: MessageResponse, in chat: ChatListItem)
+        -> ThreadNavigation
+    {
+        let preview = messagePreview(root.replyPreview)
+        return ThreadNavigation(
+            chat: chat, rootID: root.id.description,
+            title: preview.isEmpty ? AppLanguage.localized("Thread") : preview,
+            root: root)
     }
 
     private func currentChatForRouting(_ chat: ChatListItem) -> ChatListItem {
@@ -1183,15 +1284,18 @@ struct AuthenticatedShell: View {
         #endif
     }
 
-    private func setFeature(_ destination: FeatureDestination?) {
+    private func setFeature(
+        _ destination: FeatureDestination?, isCurrent: @escaping () -> Bool = { true },
+        onPresent: (() -> Void)? = nil
+    ) {
         let removesGroupForm: Bool
         switch destination {
-        case .joinGroup?: removesGroupForm = true
+        case .createGroup?, .joinGroup?: removesGroupForm = true
         default: removesGroupForm = false
         }
         requestNavigation(
             leavesGroup: removesGroupForm,
-            leavesMessageEdit: removesGroupForm
+            leavesMessageEdit: removesGroupForm, isCurrent: isCurrent
         ) {
             if removesGroupForm {
                 showsInspector = false
@@ -1199,6 +1303,7 @@ struct AuthenticatedShell: View {
             }
             profilePath.removeAll()
             nestedProfileUID = nil
+            onPresent?()
             feature = destination
         }
     }
@@ -1463,6 +1568,9 @@ struct AuthenticatedShell: View {
     @ViewBuilder
     private func featureDestination(_ destination: FeatureDestination) -> some View {
         switch destination {
+        case .createGroup:
+            CreateGroupView(
+                store: chatStore, exitGuard: featureExitGuard, onOpenChat: completeGroupForm)
         case .joinGroup(let code):
             JoinGroupView(
                 store: chatStore, exitGuard: featureExitGuard, initialCode: code,

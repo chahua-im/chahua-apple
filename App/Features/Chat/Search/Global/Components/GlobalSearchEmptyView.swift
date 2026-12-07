@@ -5,7 +5,7 @@ struct GlobalSearchEmptyView: View {
     let onUseRecent: (String) -> Void
     let onRemoveRecent: (String) -> Void
     let onClearRecents: () -> Void
-    let onSampleAction: () -> Void
+    let onActivate: (GlobalSearchDestination) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body: some View {
@@ -15,8 +15,8 @@ struct GlobalSearchEmptyView: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
                 : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
             shortcuts {
-                shortcut("Create group", systemImage: "person.2")
-                shortcut("Join group", systemImage: "link")
+                shortcut("Create group", systemImage: "person.2", destination: .createGroup)
+                shortcut("Join group", systemImage: "link", destination: .joinGroup)
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -65,14 +65,18 @@ struct GlobalSearchEmptyView: View {
                     }
                 }
             }
-            Text("Recent searches are kept only for this session.")
+            Text("Recent searches are saved on this device for this account.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
     }
 
-    private func shortcut(_ title: LocalizedStringKey, systemImage: String) -> some View {
-        Button(action: onSampleAction) {
+    private func shortcut(
+        _ title: LocalizedStringKey, systemImage: String, destination: GlobalSearchDestination
+    ) -> some View {
+        Button {
+            onActivate(destination)
+        } label: {
             VStack(spacing: 6) {
                 CircularHeaderIcon(systemImage: systemImage)
                     .foregroundStyle(Color.accentColor)

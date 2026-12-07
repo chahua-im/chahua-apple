@@ -144,7 +144,10 @@
                 authorizationStatusProvider: { .denied })
             let sceneID = UUID()
             let root = AuthenticatedShell(
-                chatStore: store, notifications: notifications, notificationSceneID: sceneID,
+                chatStore: store,
+                globalSearchHistory: GlobalSearchHistoryStore(
+                    defaults: defaults, namespace: namespace),
+                notifications: notifications, notificationSceneID: sceneID,
                 me: profile, isSigningOut: false, onSignOut: {},
                 pendingURL: Binding(get: { pendingURL }, set: { pendingURL = $0 })
             )
