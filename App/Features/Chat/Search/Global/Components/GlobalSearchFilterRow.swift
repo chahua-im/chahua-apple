@@ -8,6 +8,9 @@ struct GlobalSearchFilterRow: View {
     let onChooseSuggestion: (GlobalSearchFilterDraft.Kind) -> Void
     @State private var showsDatePicker = false
     @State private var datePickerFocus = GlobalSearchDatePickerFocus()
+    #if os(macOS)
+        @State private var showsAttachmentPicker = false
+    #endif
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -39,22 +42,42 @@ struct GlobalSearchFilterRow: View {
     }
 
     private var attachmentMenu: some View {
-        Menu {
-            Picker("Has", selection: $attachment) {
-                ForEach(GlobalSearchFilter.Attachment.allCases, id: \.self) { option in
-                    Label(option.title, systemImage: option.icon).tag(Optional(option))
-                }
-                Text("No filter").tag(Optional<GlobalSearchFilter.Attachment>.none)
+        attachmentControl
+            .accessibilityValue(Text(attachment?.title ?? "No filter"))
+            .accessibilityIdentifier("global-search-has")
+    }
+
+    @ViewBuilder
+    private var attachmentControl: some View {
+        #if os(macOS)
+            // The native menu label drops the capsule and disclosure icon on Mac.
+            Button {
+                showsAttachmentPicker = true
+            } label: {
+                chip("Has", icon: "link", active: attachment != nil)
             }
-            .pickerStyle(.inline)
-        } label: {
-            chip("Has", icon: "link", active: attachment != nil)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .accessibilityValue(Text(attachment?.title ?? "No filter"))
-        .accessibilityIdentifier("global-search-has")
+            .buttonStyle(.plain)
+            .popover(isPresented: $showsAttachmentPicker, arrowEdge: .top) {
+                GlobalSearchAttachmentOptions(selection: $attachment) {
+                    showsAttachmentPicker = false
+                }
+            }
+        #else
+            Menu {
+                Picker("Has", selection: $attachment) {
+                    ForEach(GlobalSearchFilter.Attachment.allCases, id: \.self) { option in
+                        Label(option.title, systemImage: option.icon).tag(Optional(option))
+                    }
+                    Text("No filter").tag(Optional<GlobalSearchFilter.Attachment>.none)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                chip("Has", icon: "link", active: attachment != nil)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+        #endif
     }
 
     private var dateButton: some View {
@@ -96,6 +119,45 @@ struct GlobalSearchFilterRow: View {
             in: Capsule(style: .circular)
         )
         .contentShape(Capsule(style: .circular))
+    }
+}
+
+struct GlobalSearchAttachmentOptions: View {
+    @Binding var selection: GlobalSearchFilter.Attachment?
+    let onChoose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(GlobalSearchFilter.Attachment.allCases, id: \.self) { option in
+                row(option.title, icon: option.icon, value: option)
+            }
+            Divider()
+            row("No filter", icon: "xmark", value: nil)
+        }
+        .padding(8)
+        .frame(minWidth: 180)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func row(
+        _ title: LocalizedStringKey, icon: String, value: GlobalSearchFilter.Attachment?
+    ) -> some View {
+        let selected = selection == value
+        return Button {
+            selection = value
+            onChoose()
+        } label: {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer(minLength: 12)
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

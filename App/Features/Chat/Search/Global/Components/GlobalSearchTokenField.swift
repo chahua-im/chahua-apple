@@ -122,7 +122,7 @@ struct GlobalSearchTokenField: View {
             case .suggestion:
                 EmptyView()
             case .attachment:
-                attachmentOptions
+                GlobalSearchAttachmentOptions(selection: $filters.attachment) { editingToken = nil }
             case .date:
                 GlobalSearchDateFilterPresentation(dates: $filters.dates) { editingToken = nil }
                     .onDisappear { datePickerFocus.restore($isFocused) }
@@ -134,40 +134,6 @@ struct GlobalSearchTokenField: View {
         Image(systemName: symbol)
             .imageScale(.small)
             .accessibilityHidden(true)
-    }
-
-    private var attachmentOptions: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(GlobalSearchFilter.Attachment.allCases, id: \.self) { option in
-                attachmentOption(option.title, icon: option.icon, value: option)
-            }
-            Divider()
-            attachmentOption("No filter", icon: "xmark", value: nil)
-        }
-        .padding(8)
-        .frame(minWidth: 180)
-        .presentationCompactAdaptation(.popover)
-    }
-
-    private func attachmentOption(
-        _ title: LocalizedStringKey, icon: String, value: GlobalSearchFilter.Attachment?
-    ) -> some View {
-        let selected = filters.attachment == value
-        return Button {
-            filters.attachment = value
-            editingToken = nil
-        } label: {
-            HStack {
-                Label(title, systemImage: icon)
-                Spacer(minLength: 12)
-                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     private func remove(_ kind: GlobalSearchFilter.Kind) {

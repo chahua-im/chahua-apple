@@ -36,12 +36,10 @@ struct GlobalSearchSuggestions: View {
                     onChoose(suggestion)
                 } label: {
                     HStack(spacing: 8) {
-                        RoundChipLayout(isCircular: true) {
-                            Text(String(suggestion.name.prefix(1)))
-                                .font(.caption.weight(.semibold))
-                                .padding(7)
-                        }
-                        .background(Color.accentColor.opacity(0.18), in: Circle())
+                        AvatarView(
+                            url: avatarURL(for: suggestion), displayName: suggestion.name,
+                            diameter: min(rowHeight - 8, 28)
+                        )
                         .accessibilityHidden(true)
                         Text(suggestion.name).fontWeight(.semibold)
                         subtitle(for: suggestion)
@@ -86,6 +84,16 @@ struct GlobalSearchSuggestions: View {
         case .sender: Text("No matching people")
         case .conversation: Text("No matching chats")
         }
+    }
+
+    private func avatarURL(for suggestion: GlobalSearchSuggestion) -> URL? {
+        let url =
+            switch suggestion {
+            case .person(let person): person.avatarURL
+            case .chat(let chat): chat.avatarURL
+            case .thread(let thread): thread.avatarURL
+            }
+        return url.flatMap(URL.init(string:))
     }
 
     private func subtitle(for suggestion: GlobalSearchSuggestion) -> Text {
