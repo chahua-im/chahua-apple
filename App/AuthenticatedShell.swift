@@ -275,6 +275,7 @@ struct AuthenticatedShell: View {
                         if !protected { updateSplitPresentation(wantsSplit) }
                     }
                 }
+                .modifier(ChatComposerKeyboardLayout())
             #endif
         }
         .voicePlaybackCovered(isShellVoiceCovered)

@@ -71,6 +71,8 @@ The macOS conversation header and pinned strip float over the native timeline. T
 
 On iPadOS 26 and later, a compact timeline in a window uses UIKit’s corner-aware margins to clear the system window controls. Back and the trailing controls keep their full touch targets, and the title is centered between them. The inset applies only to the header; full-screen iPad, iPhone, and split timelines retain their normal layout.
 
+On iPad, the chat composer and timeline move up for a docked keyboard. A floating keyboard can cover the composer or messages, but it does not reserve space or move the chat. The composer stays above the home indicator and can still grow with the draft.
+
 ## Chat information and user profiles
 
 Chat information opens inward: a 340pt inspector and its gutters consume timeline space without changing the window size or minimum. When the detail area cannot retain a 440pt timeline alongside the inspector, information uses a fitted modal card. This also applies in compact-width iPad windows. Resizing between modal and sidebar retains the open-info intent; a sheet dismissal caused by widening is not a user Close action. Compact iPhone information keeps its existing navigation route.

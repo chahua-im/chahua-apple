@@ -28,6 +28,17 @@
         @State private var reactionDetailsMessage: MessageResponse?
 
         var body: some View {
+            #if os(iOS)
+                // Match the authenticated shell's flexible root before keyboard avoidance.
+                GeometryReader { _ in layout }
+                    .modifier(ChatComposerKeyboardLayout())
+            #else
+                layout
+            #endif
+        }
+
+        @ViewBuilder
+        private var layout: some View {
             if ProcessInfo.processInfo.arguments.contains("-fixture-split") {
                 ChatSplitLayout(hasSelection: hasSelection) { _ in
                     VStack(alignment: .leading, spacing: 0) {

@@ -480,6 +480,7 @@ struct MessageComposerView: View {
                     isInputFocused = false
                 }
             }
+            .preference(key: ChatComposerFocusPreference.self, value: isInputFocused)
         #endif
         .preference(
             key: VoicePlaybackCoverPreference.self,
