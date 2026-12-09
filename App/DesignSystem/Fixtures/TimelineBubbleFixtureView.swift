@@ -26,6 +26,9 @@
         @State private var hasSelection = true
         @State private var showsInspector = false
         @State private var reactionDetailsMessage: MessageResponse?
+        #if os(iOS)
+            @State private var compactPath = [true]
+        #endif
 
         var body: some View {
             #if os(iOS)
@@ -41,60 +44,26 @@
         private var layout: some View {
             if ProcessInfo.processInfo.arguments.contains("-fixture-split") {
                 ChatSplitLayout(hasSelection: hasSelection) { _ in
-                    VStack(alignment: .leading, spacing: 0) {
-                        ConversationListHeader(selection: $listScope) {
-                            account
-                        } actions: {
-                            ConversationListSearchButton { event = "Search" }
+                    #if os(iOS)
+                        NavigationStack {
+                            splitSidebar
+                                .modifier(ChatKeyboardSafeArea())
+                                .toolbar(.hidden, for: .navigationBar)
                         }
-                        VStack(alignment: .leading, spacing: 16) {
-                            Button {
-                                hasSelection = true
-                            } label: {
-                                Label {
-                                    Text(verbatim: "Native bubble timeline")
-                                } icon: {
-                                    Image(systemName: "bubble.left.and.bubble.right")
-                                }
-                            }
-                            Text(verbatim: "Drag the divider to resize the sidebar.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Button("Chat information") { showsInspector.toggle() }
-                            Spacer()
-                        }
-                        .padding(16)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    #else
+                        splitSidebar
+                    #endif
                 } detail: { _ in
                     ChatInspectorLayout(isPresented: $showsInspector) {
-                        Group {
-                            if hasSelection {
-                                timelineContent
-                            } else {
-                                Text("Select a conversation")
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        #if os(iOS)
+                            NavigationStack {
+                                splitTimeline
+                                    .modifier(ChatKeyboardSafeArea())
+                                    .toolbar(.hidden, for: .navigationBar)
                             }
-                        }
-                        .modifier(
-                            ChatHeaderOverlay(isVisible: hasSelection) {
-                                ChatFloatingHeader(
-                                    title: "Native bubble timeline",
-                                    onClose: { hasSelection = false },
-                                    onOpenInfo: { showsInspector.toggle() },
-                                    isInspectorPresented: showsInspector
-                                ) {
-                                    AvatarView(
-                                        url: nil, displayName: "Native bubble timeline",
-                                        diameter: ChatFloatingHeader<EmptyView>.avatarDiameter)
-                                }
-                                #if os(macOS)
-                                    .padding(.horizontal, 16)
-                                #else
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, ChatSplitMetrics.outerInset)
-                                #endif
-                            })
+                        #else
+                            splitTimeline
+                        #endif
                     } inspector: {
                         VStack(alignment: .leading, spacing: 16) {
                             HStack {
@@ -111,8 +80,78 @@
                 .frame(minWidth: 900, minHeight: 600)
                 .preferredColorScheme(dark ? .dark : .light)
             } else {
-                timelineContent
+                #if os(iOS)
+                    NavigationStack(path: $compactPath) {
+                        Color.clear
+                            .navigationDestination(for: Bool.self) { _ in
+                                timelineContent
+                                    .modifier(ChatKeyboardSafeArea())
+                                    .toolbar(.hidden, for: .navigationBar)
+                            }
+                    }
+                #else
+                    timelineContent
+                #endif
             }
+        }
+
+        @ViewBuilder
+        private var splitTimeline: some View {
+            Group {
+                if hasSelection {
+                    timelineContent
+                } else {
+                    Text("Select a conversation")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .modifier(
+                ChatHeaderOverlay(isVisible: hasSelection) {
+                    ChatFloatingHeader(
+                        title: "Native bubble timeline",
+                        onClose: { hasSelection = false },
+                        onOpenInfo: { showsInspector.toggle() },
+                        isInspectorPresented: showsInspector
+                    ) {
+                        AvatarView(
+                            url: nil, displayName: "Native bubble timeline",
+                            diameter: ChatFloatingHeader<EmptyView>.avatarDiameter)
+                    }
+                    #if os(macOS)
+                        .padding(.horizontal, 16)
+                    #else
+                        .padding(.horizontal, 12)
+                        .padding(.top, ChatSplitMetrics.outerInset)
+                    #endif
+                })
+        }
+
+        private var splitSidebar: some View {
+            VStack(alignment: .leading, spacing: 0) {
+                ConversationListHeader(selection: $listScope) {
+                    account
+                } actions: {
+                    ConversationListSearchButton { event = "Search" }
+                }
+                VStack(alignment: .leading, spacing: 16) {
+                    Button {
+                        hasSelection = true
+                    } label: {
+                        Label {
+                            Text(verbatim: "Native bubble timeline")
+                        } icon: {
+                            Image(systemName: "bubble.left.and.bubble.right")
+                        }
+                    }
+                    Text(verbatim: "Drag the divider to resize the sidebar.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Chat information") { showsInspector.toggle() }
+                    Spacer()
+                }
+                .padding(16)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
 
         private var account: some View {

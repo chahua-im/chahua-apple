@@ -552,9 +552,15 @@ struct AuthenticatedShell: View {
             ) {
                 NavigationStack(path: detailPath) {
                     splitConversationSurface(thread: nil, isSplit: isSplit)
+                        #if os(iOS)
+                            .modifier(ChatKeyboardSafeArea())
+                        #endif
                         .environment(\.pushSplitDetail, splitDetailPush(from: nil))
                         .navigationDestination(for: DetailRoute.self) { route in
                             splitDetailPage(route, isSplit: isSplit)
+                                #if os(iOS)
+                                    .modifier(ChatKeyboardSafeArea())
+                                #endif
                                 .environment(\.pushSplitDetail, splitDetailPush(from: route))
                         }
                 }
@@ -699,10 +705,12 @@ struct AuthenticatedShell: View {
             NavigationStack(path: includesDetail ? phonePath : $listPath) {
                 // The active root stays active underneath the pushed archive list.
                 chatList(archived: false, showsVoiceHeader: includesDetail)
+                    .modifier(ChatKeyboardSafeArea())
                     .navigationDestination(for: NavigationRoute.self) { route in
                         switch route {
                         case .archive:
                             chatList(archived: true, showsVoiceHeader: includesDetail)
+                                .modifier(ChatKeyboardSafeArea())
                                 .background(ConversationSwipeBack(allowsContentSwipeBack: false))
                         case .friendRequests(let route):
                             if includesDetail {
@@ -759,6 +767,7 @@ struct AuthenticatedShell: View {
                             )
                             .toolbar(.hidden, for: .navigationBar)
                             .background(ConversationSwipeBack())
+                            .modifier(ChatKeyboardSafeArea())
                         case .group(let route):
                             groupDestination(route)
                         }

@@ -10,6 +10,20 @@
         }
     }
 
+    extension EnvironmentValues {
+        @Entry fileprivate var ignoresFloatingChatKeyboard = false
+    }
+
+    /// NavigationStack hosts its content separately and adds its own keyboard
+    /// safe area. Apply the shell's policy inside each navigation destination too.
+    struct ChatKeyboardSafeArea: ViewModifier {
+        @Environment(\.ignoresFloatingChatKeyboard) private var ignoresKeyboard
+
+        func body(content: Content) -> some View {
+            content.ignoresSafeArea(.keyboard, edges: ignoresKeyboard ? .all : [])
+        }
+    }
+
     /// Apply above the shell's first geometry reader so a floating keyboard cannot
     /// shrink the proposal before it reaches the conversation.
     struct ChatComposerKeyboardLayout: ViewModifier {
@@ -21,8 +35,9 @@
                 content
                     // Let SwiftUI keep its layout and dismissal animation for a docked
                     // keyboard. Only opt out while the chat composer owns focus.
-                    .ignoresSafeArea(
-                        .keyboard, edges: composerFocused && !hasDockedKeyboard ? .all : []
+                    .modifier(ChatKeyboardSafeArea())
+                    .environment(
+                        \.ignoresFloatingChatKeyboard, composerFocused && !hasDockedKeyboard
                     )
                     .background {
                         DockedKeyboardProbe { hasDockedKeyboard = $0 }
