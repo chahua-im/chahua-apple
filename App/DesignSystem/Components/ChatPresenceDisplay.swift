@@ -14,12 +14,14 @@ enum ChatPresenceDisplay {
         }
     }
 
-    static func isOnline(_ chat: ChatListItem, in state: ChatState) -> Bool {
+    static func isOnline(_ chat: ChatListItem, in state: ChatPresenceSnapshot) -> Bool {
         guard chat.kind == .dm, let uid = chat.peer?.uid else { return false }
         return state.userPresence[uid]?.online == true
     }
 
-    static func subtitle(for chat: ChatListItem?, in state: ChatState, now: Date = Date())
+    static func subtitle(
+        for chat: ChatListItem?, in state: ChatPresenceSnapshot, now: Date = Date()
+    )
         -> String?
     {
         guard let chat else { return nil }
@@ -36,6 +38,13 @@ enum ChatPresenceDisplay {
         }
     }
 
+}
+
+struct ChatPresenceContent<Content: View>: View {
+    @ObservedObject var presence: ChatPresenceStore
+    @ViewBuilder let content: (ChatPresenceSnapshot) -> Content
+
+    var body: some View { content(presence.snapshot) }
 }
 
 private struct PresenceScopeModifier: ViewModifier {

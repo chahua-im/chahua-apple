@@ -23,8 +23,6 @@ enum ChatListAvailability: Equatable {
 
 struct ChatState: Equatable {
     var realtimeStatus: RealtimeConnectionStatus = .idle
-    var userPresence: [Int32: UserPresenceResponse] = [:]
-    var groupPresence: [String: GroupPresenceResponse] = [:]
     var conversationUnreadSummaries: [ConversationUnreadSummary] = []
     var appBadgeCount: Int64?
     var mainUnread: MainUnreadSnapshot?
@@ -80,6 +78,7 @@ enum MessageSyncMode {
 final class ChatStore: ObservableObject {
     private static let logger = Logger(subsystem: "app.chahua.chat", category: "conversations")
     @Published private(set) var state = ChatState()
+    let presence = ChatPresenceStore()
     @Published private(set) var groupInfoByChatID: [String: GroupInfoResponse] = [:]
     @Published private(set) var memberSpeakingModesByChatID:
         [String: [Int32: MemberSpeakingModeResponse]] = [:]
@@ -883,7 +882,11 @@ final class ChatStore: ObservableObject {
         // Appearance and cursor changes can retrigger the footer. Only explicit
         // Retry may repeat a failed cursor; concurrent requests share the task above.
         guard !nextPage || retry || state.savedListPagePhases[scope] != .failed else { return }
-        if nextPage { state.savedListPagePhases[scope] = .loading }
+        // The footer already shows progress for a pending cursor. Only a retry
+        // needs a separate transition to remove the error while the read runs.
+        if nextPage, state.savedListPagePhases[scope] == .failed {
+            state.savedListPagePhases[scope] = .loading
+        }
 
         let requestGeneration = generation
         let cacheRevision = historyCache.revision
@@ -913,18 +916,22 @@ final class ChatStore: ObservableObject {
                         !Task.isCancelled
                     else { return }
                     guard listRevision == listStateRevision else { continue }
+                    let install = ScrollPerformanceTrace.begin("List.SavedPageInstall")
+                    defer { ScrollPerformanceTrace.end("List.SavedPageInstall", install) }
+                    var snapshot = state
                     savedListsRead.insert(list)
                     if let page {
                         guard !nextPage || page.next != cursor else {
                             state.savedListPagePhases[scope] = .failed
                             return
                         }
-                        installSavedListPage(page, list: list)
+                        installSavedListPage(page, list: list, into: &snapshot)
                     } else if nextPage {
-                        state.savedListCursors[scope] = nil
-                        state.savedListHasMore.remove(scope)
+                        snapshot.savedListCursors[scope] = nil
+                        snapshot.savedListHasMore.remove(scope)
                     }
-                    state.savedListPagePhases[scope] = .loaded
+                    snapshot.savedListPagePhases[scope] = .loaded
+                    state = snapshot
                 } catch {
                     // Initial cache failure must not block HTTP. A later-page
                     // failure retains visible rows and waits for explicit Retry.
@@ -941,20 +948,31 @@ final class ChatStore: ObservableObject {
         await task.value
     }
 
-    private func installSavedListPage(_ page: CachedListPage, list: ListKind) {
+    private func installSavedListPage(
+        _ page: CachedListPage, list: ListKind, into snapshot: inout ChatState
+    ) {
         let scope = list.cacheScope
-        var snapshot = state
-        let chats = Set(snapshot.chats.lazy.map(\.id)).union(snapshot.archivedChats.lazy.map(\.id))
-        let threads = Set(snapshot.threads.lazy.map(\.conversationKey))
-            .union(snapshot.archivedThreads.lazy.map(\.conversationKey))
+        ScrollPerformanceTrace.event("List.SavedPageRows", count: page.items.count)
+        listReadReceipts.acceptCached(
+            page.items.lazy.compactMap { item -> (ConversationKey, MessageID?)? in
+                switch item {
+                case .chat(let chat) where chat.kind == .dm:
+                    return (item.key, chat.peerLastReadMessageId)
+                case .thread(let thread) where thread.chatKind == .dm:
+                    return (item.key, thread.peerLastReadMessageId)
+                default: return nil
+                }
+            })
+        let loadsChats = list == .chats || list == .archivedChats
+        let chats =
+            loadsChats
+            ? Set(snapshot.chats.lazy.map(\.id)).union(snapshot.archivedChats.lazy.map(\.id)) : []
+        let threads =
+            loadsChats
+            ? []
+            : Set(snapshot.threads.lazy.map(\.conversationKey))
+                .union(snapshot.archivedThreads.lazy.map(\.conversationKey))
         for item in page.items {
-            switch item {
-            case .chat(let chat) where chat.kind == .dm:
-                listReadReceipts.acceptCached(chat.peerLastReadMessageId, for: item.key)
-            case .thread(let thread) where thread.chatKind == .dm:
-                listReadReceipts.acceptCached(thread.peerLastReadMessageId, for: item.key)
-            default: break
-            }
             switch item {
             case .chat(let saved) where !chats.contains(saved.id):
                 var row = saved
@@ -989,7 +1007,6 @@ final class ChatStore: ObservableObject {
         } else {
             snapshot.savedListHasMore.remove(scope)
         }
-        state = snapshot
     }
 
     private struct NativeListFence: Equatable {
@@ -1269,7 +1286,9 @@ final class ChatStore: ObservableObject {
         {
             acceptChatSettings(settings, coveredByList: true)
         }
-        if let defaults = saved.stagedNotificationSettings ?? saved.installedNotificationSettings {
+        if let defaults = saved.stagedNotificationSettings ?? saved.installedNotificationSettings,
+            defaults != state.notificationDefaults
+        {
             state.notificationDefaults = defaults
         }
     }
@@ -2766,12 +2785,10 @@ final class ChatStore: ObservableObject {
             else { return }
             // Snapshots are absolute: missing/unauthorized entities must not retain
             // a previous online dot or member count.
-            var updated = state
-            updated.userPresence.removeAll(keepingCapacity: true)
-            updated.groupPresence.removeAll(keepingCapacity: true)
+            var updated = ChatPresenceSnapshot()
             for user in snapshot.users { updated.userPresence[user.uid] = user }
             for group in snapshot.groups { updated.groupPresence[group.chatId] = group }
-            state = updated
+            presence.replace(with: updated)
         case .pong, .presenceUpdate, .pinAdded, .threadPinAdded,
             .pinRemoved, .threadPinRemoved:
             break
@@ -3293,10 +3310,10 @@ final class ChatStore: ObservableObject {
     private func invalidateIndividualPresence() {
         // Fence old snapshots immediately; the new watch keeps group counts visible.
         presenceRequestID = nil
-        if !state.userPresence.isEmpty {
-            var updated = state
+        if !presence.snapshot.userPresence.isEmpty {
+            var updated = presence.snapshot
             updated.userPresence.removeAll()
-            state = updated
+            presence.replace(with: updated)
         }
         presencePrivacyInvalidations.send(())
     }
@@ -3310,17 +3327,18 @@ final class ChatStore: ObservableObject {
         // while loading, but remove data whose UI consumer left the scope.
         let users = Set(scope.userIDs)
         let groups = Set(scope.chatIDs)
-        var updated = state
-        for uid in state.userPresence.keys where !users.contains(uid) {
+        let current = presence.snapshot
+        var updated = current
+        for uid in current.userPresence.keys where !users.contains(uid) {
             updated.userPresence.removeValue(forKey: uid)
         }
-        for chatID in state.groupPresence.keys where !groups.contains(chatID) {
+        for chatID in current.groupPresence.keys where !groups.contains(chatID) {
             updated.groupPresence.removeValue(forKey: chatID)
         }
-        if updated.userPresence.count != state.userPresence.count
-            || updated.groupPresence.count != state.groupPresence.count
+        if updated.userPresence.count != current.userPresence.count
+            || updated.groupPresence.count != current.groupPresence.count
         {
-            state = updated
+            presence.replace(with: updated)
         }
     }
 
@@ -3330,11 +3348,7 @@ final class ChatStore: ObservableObject {
 
     func clearPresence() {
         presenceRequestID = nil
-        guard !state.userPresence.isEmpty || !state.groupPresence.isEmpty else { return }
-        var updated = state
-        updated.userPresence.removeAll()
-        updated.groupPresence.removeAll()
-        state = updated
+        presence.replace(with: ChatPresenceSnapshot())
     }
 
     func registerTimeline(_ model: ConversationTimelineModel) {

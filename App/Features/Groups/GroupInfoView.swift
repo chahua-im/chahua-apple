@@ -327,20 +327,22 @@ struct GroupInfoView: View {
 
     private var hero: some View {
         VStack(spacing: usesDesignedPresentation ? 3 : 6) {
-            AvatarView(
-                url: avatarURL, displayName: displayName,
-                diameter: usesDesignedPresentation ? (isDense ? 68 : 84) : 104,
-                isOnline: ChatPresenceDisplay.isOnline(chat, in: store.state)
-            )
-            .padding(.bottom, usesDesignedPresentation ? 4 : 8)
-            Text(displayName)
-                .font(usesDesignedPresentation ? .headline : .title2.weight(.bold))
-                .multilineTextAlignment(.center)
-                .textSelection(.enabled)
-            if let subtitle = ChatPresenceDisplay.subtitle(for: chat, in: store.state) {
-                Text(subtitle)
-                    .font(usesDesignedPresentation ? .caption : .subheadline)
-                    .foregroundStyle(.secondary)
+            ChatPresenceContent(presence: store.presence) { presence in
+                AvatarView(
+                    url: avatarURL, displayName: displayName,
+                    diameter: usesDesignedPresentation ? (isDense ? 68 : 84) : 104,
+                    isOnline: ChatPresenceDisplay.isOnline(chat, in: presence)
+                )
+                .padding(.bottom, usesDesignedPresentation ? 4 : 8)
+                Text(displayName)
+                    .font(usesDesignedPresentation ? .headline : .title2.weight(.bold))
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                if let subtitle = ChatPresenceDisplay.subtitle(for: chat, in: presence) {
+                    Text(subtitle)
+                        .font(usesDesignedPresentation ? .caption : .subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
             if !isInspector, isCurrentSession, !isDM, groupInfo != nil {
                 permissionRows

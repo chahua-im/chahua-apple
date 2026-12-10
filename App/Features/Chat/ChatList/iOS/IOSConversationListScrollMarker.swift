@@ -103,8 +103,15 @@
             self.scope = scope
             super.init()
             offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) {
-                [weak self] _, _ in
-                MainActor.assumeIsolated { self?.updateHeaderScrollState() }
+                [weak self] scrollView, _ in
+                MainActor.assumeIsolated {
+                    if ScrollPerformanceTrace.isRequested,
+                        scrollView.isDragging || scrollView.isDecelerating
+                    {
+                        ScrollPerformanceTrace.event("List.ScrollOffset")
+                    }
+                    self?.updateHeaderScrollState()
+                }
             }
             updateHeaderScrollState()
         }

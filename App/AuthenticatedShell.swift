@@ -640,37 +640,41 @@ struct AuthenticatedShell: View {
         }
         .modifier(
             ChatHeaderOverlay(isVisible: selectedConversationID != nil) {
-                ChatFloatingHeader(
-                    title: thread == nil
-                        ? selectedTitle
-                        : openedThread?.title ?? AppLanguage.localized("Thread"),
-                    subtitle: thread == nil ? headerSubtitle : nil,
-                    onBack: thread != nil
-                        ? popThread : isSplit ? nil : { selectConversation(nil) },
-                    onClose: nil,
-                    onOpenInfo: isSplit && selectedInfoChat != nil
-                        ? {
-                            setInspectorPresented(!showsInspector)
-                        }
-                        : infoAction,
-                    onSearch: searchAction,
-                    isSearchPresented: showsMessageSearch,
-                    notificationChat: headerNotificationChat,
-                    notificationDefaults: chatStore.state.notificationDefaults,
-                    onUpdateNotifications: { chat, request in
-                        Task { await updateHeaderNotifications(chat, request: request) }
-                    },
-                    isUpdatingMute: isUpdatingHeaderMute,
-                    isInspectorPresented: showsInspector,
-                    onForward: forwardThreadAction?.conversation == headerThreadKey
-                        ? forwardThreadAction?.perform : nil,
-                    trailingIsControl: headerThreadKey != nil,
-                    backBadgeCount: backBadgeCount,
-                    backBadgeShowsMessageCount:
-                        chatStore.state.mainUnread?.showUnreadMessageCount ?? false,
-                    leadingAvatar: headerLeading(for: headerThreadKey)
-                ) {
-                    headerTrailing(for: headerThreadKey)
+                ChatPresenceContent(presence: chatStore.presence) { presence in
+                    ChatFloatingHeader(
+                        title: thread == nil
+                            ? selectedTitle
+                            : openedThread?.title ?? AppLanguage.localized("Thread"),
+                        subtitle: thread == nil
+                            ? ChatPresenceDisplay.subtitle(for: selectedInfoChat, in: presence)
+                            : nil,
+                        onBack: thread != nil
+                            ? popThread : isSplit ? nil : { selectConversation(nil) },
+                        onClose: nil,
+                        onOpenInfo: isSplit && selectedInfoChat != nil
+                            ? {
+                                setInspectorPresented(!showsInspector)
+                            }
+                            : infoAction,
+                        onSearch: searchAction,
+                        isSearchPresented: showsMessageSearch,
+                        notificationChat: headerNotificationChat,
+                        notificationDefaults: chatStore.state.notificationDefaults,
+                        onUpdateNotifications: { chat, request in
+                            Task { await updateHeaderNotifications(chat, request: request) }
+                        },
+                        isUpdatingMute: isUpdatingHeaderMute,
+                        isInspectorPresented: showsInspector,
+                        onForward: forwardThreadAction?.conversation == headerThreadKey
+                            ? forwardThreadAction?.perform : nil,
+                        trailingIsControl: headerThreadKey != nil,
+                        backBadgeCount: backBadgeCount,
+                        backBadgeShowsMessageCount:
+                            chatStore.state.mainUnread?.showUnreadMessageCount ?? false,
+                        leadingAvatar: headerLeading(for: headerThreadKey)
+                    ) {
+                        headerTrailing(for: headerThreadKey)
+                    }
                 }
                 .presenceScope(
                     ChatPresenceDisplay.scope(for: thread == nil ? selectedInfoChat : nil),
@@ -733,26 +737,30 @@ struct AuthenticatedShell: View {
                             // swipe-back working with the bar hidden.
                             .modifier(
                                 ChatHeaderOverlay {
-                                    ChatFloatingHeader(
-                                        title: openedThread?.key == key
-                                            ? openedThread?.title
-                                                ?? AppLanguage.localized("Thread")
-                                            : selectedTitle,
-                                        subtitle: key.threadID == nil ? headerSubtitle : nil,
-                                        onBack: { popPhoneConversation(key) },
-                                        onOpenInfo: infoAction,
-                                        onSearch: searchAction,
-                                        onForward: forwardThreadAction?.conversation == key
-                                            ? forwardThreadAction?.perform : nil,
-                                        trailingIsControl: key.threadID != nil,
-                                        backBadgeCount: chatStore.backBadgeCount(
-                                            excludingChatID: key.chatID),
-                                        backBadgeShowsMessageCount:
-                                            chatStore.state.mainUnread?.showUnreadMessageCount
-                                            ?? false,
-                                        leadingAvatar: headerLeading(for: key)
-                                    ) {
-                                        headerTrailing(for: key)
+                                    ChatPresenceContent(presence: chatStore.presence) { presence in
+                                        ChatFloatingHeader(
+                                            title: openedThread?.key == key
+                                                ? openedThread?.title
+                                                    ?? AppLanguage.localized("Thread")
+                                                : selectedTitle,
+                                            subtitle: key.threadID == nil
+                                                ? ChatPresenceDisplay.subtitle(
+                                                    for: selectedInfoChat, in: presence) : nil,
+                                            onBack: { popPhoneConversation(key) },
+                                            onOpenInfo: infoAction,
+                                            onSearch: searchAction,
+                                            onForward: forwardThreadAction?.conversation == key
+                                                ? forwardThreadAction?.perform : nil,
+                                            trailingIsControl: key.threadID != nil,
+                                            backBadgeCount: chatStore.backBadgeCount(
+                                                excludingChatID: key.chatID),
+                                            backBadgeShowsMessageCount:
+                                                chatStore.state.mainUnread?.showUnreadMessageCount
+                                                ?? false,
+                                            leadingAvatar: headerLeading(for: key)
+                                        ) {
+                                            headerTrailing(for: key)
+                                        }
                                     }
                                     .presenceScope(
                                         ChatPresenceDisplay.scope(
@@ -1822,10 +1830,12 @@ struct AuthenticatedShell: View {
                 item: conversation, store: chatStore,
                 diameter: ChatFloatingHeader<EmptyView>.avatarDiameter)
         } else if let chat = messageNavigation?.chat {
-            AvatarView(
-                url: chat.chatAvatarURL, displayName: chat.chatDisplayName,
-                diameter: ChatFloatingHeader<EmptyView>.avatarDiameter,
-                isOnline: ChatPresenceDisplay.isOnline(chat, in: chatStore.state))
+            ChatPresenceContent(presence: chatStore.presence) { presence in
+                AvatarView(
+                    url: chat.chatAvatarURL, displayName: chat.chatDisplayName,
+                    diameter: ChatFloatingHeader<EmptyView>.avatarDiameter,
+                    isOnline: ChatPresenceDisplay.isOnline(chat, in: presence))
+            }
         }
     }
 
@@ -1838,10 +1848,6 @@ struct AuthenticatedShell: View {
         threadPath.last?.chatID
             ?? messageNavigation?.conversation.chatID
             ?? selectedConversationID?.chatID
-    }
-
-    private var headerSubtitle: String? {
-        ChatPresenceDisplay.subtitle(for: selectedInfoChat, in: chatStore.state)
     }
 
     private var headerNotificationChat: ChatListItem? {

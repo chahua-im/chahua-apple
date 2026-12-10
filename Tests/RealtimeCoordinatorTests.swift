@@ -263,7 +263,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
         XCTAssertEqual(model.visibility, .friends)
         XCTAssertNotNil(model.saveError)
         XCTAssertFalse(model.isSaving)
-        XCTAssertEqual(store.state.userPresence[2]?.online, true)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2]?.online, true)
 
         await api.setPresenceUpdateError(nil)
         let saved = await model.save()
@@ -272,7 +272,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
         XCTAssertEqual(model.visibility, .friends)
         XCTAssertNil(model.saveError)
         XCTAssertFalse(model.isSaving)
-        XCTAssertNil(store.state.userPresence[2])
+        XCTAssertNil(store.presence.snapshot.userPresence[2])
     }
 
     func testPresenceRevertClearsFailedDraftWithoutWriting() async {
@@ -472,13 +472,13 @@ final class RealtimeCoordinatorTests: XCTestCase {
                 PresenceSnapshotPayload(requestId: initialID, users: [user], groups: [group])),
             currentUserID: 1)
         var groupCounts: [UInt32?] = []
-        let observation = store.$state.sink {
+        let observation = store.presence.$snapshot.sink {
             groupCounts.append($0.groupPresence["7"]?.onlineCount)
         }
         let saved = try await store.updatePresenceSettings(visibility: .nobody)
         XCTAssertEqual(saved.visibility, .nobody)
-        XCTAssertNil(store.state.userPresence[2])
-        XCTAssertEqual(store.state.groupPresence["7"], group)
+        XCTAssertNil(store.presence.snapshot.userPresence[2])
+        XCTAssertEqual(store.presence.snapshot.groupPresence["7"], group)
         await eventually { await socket.latestWatch.map { $0.requestID > initialID } == true }
         let refreshedWatch = await socket.latestWatch
         let refreshedID = try XCTUnwrap(refreshedWatch?.requestID)
@@ -487,13 +487,13 @@ final class RealtimeCoordinatorTests: XCTestCase {
                 PresenceSnapshotPayload(requestId: initialID, users: [user], groups: [group])),
             currentUserID: 1)
         XCTAssertNil(
-            store.state.userPresence[2],
+            store.presence.snapshot.userPresence[2],
             "An old snapshot must not restore privacy-invalidated status.")
         await store.applyRealtimeEvent(
             .presenceSnapshot(
                 PresenceSnapshotPayload(requestId: refreshedID, users: [], groups: [group])),
             currentUserID: 1)
-        XCTAssertNil(store.state.userPresence[2])
+        XCTAssertNil(store.presence.snapshot.userPresence[2])
         XCTAssertTrue(
             groupCounts.allSatisfy { $0 == 3 }, "Privacy changes must not hide group counts.")
         withExtendedLifetime(observation) {}
@@ -516,7 +516,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
             _ = try await store.updatePresenceSettings(visibility: .nobody)
             XCTFail("Rejected settings must not be reported as saved.")
         } catch APIError.unavailable {}
-        XCTAssertEqual(store.state.userPresence[2]?.online, true)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2]?.online, true)
         let lastSeen = Date(timeIntervalSince1970: 1_800_000_000)
         await store.applyRealtimeEvent(
             .presenceSnapshot(
@@ -525,7 +525,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
                     users: [UserPresenceResponse(uid: 2, online: false, lastSeenAt: lastSeen)],
                     groups: [])),
             currentUserID: 1)
-        XCTAssertEqual(store.state.userPresence[2]?.lastSeenAt, lastSeen)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2]?.lastSeenAt, lastSeen)
     }
 
     func testOldAccountPrivacySaveCannotInvalidateNewAccountPresence() async throws {
@@ -549,11 +549,12 @@ final class RealtimeCoordinatorTests: XCTestCase {
             _ = try await saving.value
             XCTFail("An old account's save must not publish into the new session.")
         } catch is CancellationError {}
-        XCTAssertEqual(store.state.userPresence[3]?.online, true)
+        XCTAssertEqual(store.presence.snapshot.userPresence[3]?.online, true)
         await store.applyRealtimeEvent(
             .presenceSnapshot(PresenceSnapshotPayload(requestId: 2, users: [], groups: [])),
             currentUserID: 2)
-        XCTAssertNil(store.state.userPresence[3], "The new account's watch must remain usable.")
+        XCTAssertNil(
+            store.presence.snapshot.userPresence[3], "The new account's watch must remain usable.")
     }
 
     func testPresenceRefreshKeepsOverlappingStatusVisibleUntilReplacement() async {
@@ -573,7 +574,9 @@ final class RealtimeCoordinatorTests: XCTestCase {
 
         var onlineStates: [Bool?] = []
         var onlineCounts: [UInt32?] = []
-        let observation = store.$state.sink { state in
+        var listStatePublications = 0
+        let listObservation = store.$state.dropFirst().sink { _ in listStatePublications += 1 }
+        let observation = store.presence.$snapshot.sink { state in
             onlineStates.append(state.userPresence[2]?.online)
             onlineCounts.append(state.groupPresence["7"]?.onlineCount)
         }
@@ -585,10 +588,11 @@ final class RealtimeCoordinatorTests: XCTestCase {
         await store.applyRealtimeEvent(
             .presenceSnapshot(PresenceSnapshotPayload(requestId: 1, users: [], groups: [])),
             currentUserID: 1)
-        XCTAssertEqual(store.state.userPresence[2]?.online, true)
-        XCTAssertEqual(store.state.groupPresence["7"]?.onlineCount, 3)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2]?.online, true)
+        XCTAssertEqual(store.presence.snapshot.groupPresence["7"]?.onlineCount, 3)
         XCTAssertNil(
-            store.state.userPresence[3], "New peers stay unknown until the snapshot arrives.")
+            store.presence.snapshot.userPresence[3],
+            "New peers stay unknown until the snapshot arrives.")
 
         let lastSeen = Date(timeIntervalSince1970: 1_800_000_000)
         await store.applyRealtimeEvent(
@@ -601,9 +605,9 @@ final class RealtimeCoordinatorTests: XCTestCase {
                     ],
                     groups: [GroupPresenceResponse(chatId: "7", memberCount: 8, onlineCount: 4)])),
             currentUserID: 1)
-        XCTAssertEqual(store.state.userPresence[2]?.online, false)
-        XCTAssertEqual(store.state.userPresence[2]?.lastSeenAt, lastSeen)
-        XCTAssertEqual(store.state.groupPresence["7"]?.onlineCount, 4)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2]?.online, false)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2]?.lastSeenAt, lastSeen)
+        XCTAssertEqual(store.presence.snapshot.groupPresence["7"]?.onlineCount, 4)
         XCTAssertTrue(
             onlineStates.allSatisfy { $0 != nil }, "Refresh must not publish a hidden dot.")
         XCTAssertTrue(onlineCounts.allSatisfy { $0 != nil }, "Refresh must not hide group counts.")
@@ -611,9 +615,11 @@ final class RealtimeCoordinatorTests: XCTestCase {
 
         store.setPresenceScope(PresenceScope(userIDs: [3]), for: consumer)
         store.beginPresenceRequest(3)
-        XCTAssertNil(store.state.userPresence[2])
-        XCTAssertTrue(store.state.groupPresence.isEmpty)
-        XCTAssertEqual(store.state.userPresence[3]?.online, true)
+        XCTAssertNil(store.presence.snapshot.userPresence[2])
+        XCTAssertTrue(store.presence.snapshot.groupPresence.isEmpty)
+        XCTAssertEqual(store.presence.snapshot.userPresence[3]?.online, true)
+        XCTAssertEqual(listStatePublications, 0, "The visible list must not rebuild for presence.")
+        withExtendedLifetime(listObservation) {}
     }
 
     func testPresenceSnapshotsRejectOldScopesAndReplaceMissingUsers() async {
@@ -630,8 +636,8 @@ final class RealtimeCoordinatorTests: XCTestCase {
             .presenceSnapshot(
                 PresenceSnapshotPayload(requestId: 1, users: [user], groups: [group])),
             currentUserID: 1)
-        XCTAssertEqual(store.state.userPresence[2]?.online, true)
-        XCTAssertEqual(store.state.groupPresence["7"]?.onlineCount, 3)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2]?.online, true)
+        XCTAssertEqual(store.presence.snapshot.groupPresence["7"]?.onlineCount, 3)
 
         store.setPresenceScope(PresenceScope(userIDs: [3]), for: consumer)
         store.beginPresenceRequest(2)
@@ -639,8 +645,8 @@ final class RealtimeCoordinatorTests: XCTestCase {
             .presenceSnapshot(
                 PresenceSnapshotPayload(requestId: 1, users: [user], groups: [group])),
             currentUserID: 1)
-        XCTAssertTrue(store.state.userPresence.isEmpty)
-        XCTAssertTrue(store.state.groupPresence.isEmpty)
+        XCTAssertTrue(store.presence.snapshot.userPresence.isEmpty)
+        XCTAssertTrue(store.presence.snapshot.groupPresence.isEmpty)
         await store.applyRealtimeEvent(
             .presenceSnapshot(
                 PresenceSnapshotPayload(
@@ -652,15 +658,16 @@ final class RealtimeCoordinatorTests: XCTestCase {
             .presenceSnapshot(PresenceSnapshotPayload(requestId: 2, users: [], groups: [])),
             currentUserID: 1)
         XCTAssertNil(
-            store.state.userPresence[3], "An omitted user must lose its previous online dot.")
+            store.presence.snapshot.userPresence[3],
+            "An omitted user must lose its previous online dot.")
         store.setForegroundActive(false)
         await store.applyRealtimeEvent(
             .presenceSnapshot(
                 PresenceSnapshotPayload(
                     requestId: 2, users: [.init(uid: 3, online: true)], groups: [])),
             currentUserID: 1)
-        XCTAssertEqual(store.state.userPresence[3]?.online, true)
-        XCTAssertTrue(store.state.groupPresence.isEmpty)
+        XCTAssertEqual(store.presence.snapshot.userPresence[3]?.online, true)
+        XCTAssertTrue(store.presence.snapshot.groupPresence.isEmpty)
     }
 
     func testPresenceWatchResubscribesAfterReconnectAndForeground() async throws {
@@ -688,10 +695,10 @@ final class RealtimeCoordinatorTests: XCTestCase {
                     requestId: firstID,
                     users: [UserPresenceResponse(uid: 2, online: true, lastSeenAt: nil)], groups: []
                 )))
-        await eventually { store.state.userPresence[2]?.online == true }
+        await eventually { store.presence.snapshot.userPresence[2]?.online == true }
         await first.close()
         await eventually { await clock.hasSleep(seconds: 1) }
-        XCTAssertTrue(store.state.userPresence.isEmpty)
+        XCTAssertTrue(store.presence.snapshot.userPresence.isEmpty)
         await clock.advance(seconds: 1)
         await eventually { await second.latestWatch?.userIDs == [2] }
         let secondWatch = await second.latestWatch
@@ -702,34 +709,35 @@ final class RealtimeCoordinatorTests: XCTestCase {
         await second.emit(
             .presenceSnapshot(
                 .init(requestId: secondID, users: [user], groups: [group])))
-        await eventually { store.state.groupPresence["7"]?.onlineCount == 3 }
+        await eventually { store.presence.snapshot.groupPresence["7"]?.onlineCount == 3 }
 
         coordinator.setSceneActive(id: scene, active: false)
         await eventually { await second.frames.last == .appState(.inactive) }
-        XCTAssertEqual(store.state.userPresence[2], user)
-        XCTAssertEqual(store.state.groupPresence["7"], group)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2], user)
+        XCTAssertEqual(store.presence.snapshot.groupPresence["7"], group)
         await second.emit(
             .presenceSnapshot(
                 .init(
                     requestId: secondID, users: [.init(uid: 2, online: false)],
                     groups: [.init(chatId: "7", memberCount: 8, onlineCount: 2)])))
-        await eventually { store.state.userPresence[2]?.online == false }
-        XCTAssertEqual(store.state.groupPresence["7"]?.onlineCount, 2)
+        await eventually { store.presence.snapshot.userPresence[2]?.online == false }
+        XCTAssertEqual(store.presence.snapshot.groupPresence["7"]?.onlineCount, 2)
         coordinator.setSceneActive(id: scene, active: true)
         await eventually { await second.latestWatch.map { $0.requestID > secondID } == true }
         let resumed = await second.latestWatch
         XCTAssertGreaterThan(try XCTUnwrap(resumed?.requestID), secondID)
-        XCTAssertEqual(store.state.userPresence[2]?.online, false)
-        XCTAssertEqual(store.state.groupPresence["7"]?.onlineCount, 2)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2]?.online, false)
+        XCTAssertEqual(store.presence.snapshot.groupPresence["7"]?.onlineCount, 2)
         await second.emit(
             .presenceSnapshot(
                 .init(requestId: try XCTUnwrap(resumed?.requestID), users: [], groups: [])))
         await eventually {
-            store.state.userPresence.isEmpty && store.state.groupPresence.isEmpty
+            store.presence.snapshot.userPresence.isEmpty
+                && store.presence.snapshot.groupPresence.isEmpty
         }
         coordinator.setSession(uid: nil)
         XCTAssertTrue(store.presenceScope.isEmpty)
-        XCTAssertTrue(store.state.userPresence.isEmpty)
+        XCTAssertTrue(store.presence.snapshot.userPresence.isEmpty)
     }
 
     func testPresenceScopesDeduplicateAndRetainOtherConsumersWithinServerLimits() {
@@ -1186,7 +1194,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
                 PresenceSnapshotPayload(
                     requestId: presenceID, users: [UserPresenceResponse(uid: 2, online: true)],
                     groups: [])))
-        await eventually { store.state.userPresence[2]?.online == true }
+        await eventually { store.presence.snapshot.userPresence[2]?.online == true }
         await eventually { await clock.hasSleep(seconds: 10) }
         await clock.advance(seconds: 10)
         await eventually { await socket.frames.last == .ping(.inactive) }
@@ -1752,8 +1760,8 @@ final class RealtimeCoordinatorTests: XCTestCase {
             await socket.emit(.pong)
             await eventually { await clock.sleepCount(seconds: 10) == 1 }
         }
-        XCTAssertEqual(store.state.userPresence[2]?.online, true)
-        XCTAssertEqual(store.state.groupPresence["7"]?.onlineCount, 3)
+        XCTAssertEqual(store.presence.snapshot.userPresence[2]?.online, true)
+        XCTAssertEqual(store.presence.snapshot.groupPresence["7"]?.onlineCount, 3)
         XCTAssertEqual(store.state.conversationUnreadSummaries, [summary])
         await socket.emit(
             .conversationUnread(
@@ -1778,7 +1786,10 @@ final class RealtimeCoordinatorTests: XCTestCase {
             ).archiveEntryLabel(for: .messages), "2")
         await socket.emit(
             .presenceSnapshot(.init(requestId: presenceID, users: [], groups: [])))
-        await eventually { store.state.userPresence.isEmpty && store.state.groupPresence.isEmpty }
+        await eventually {
+            store.presence.snapshot.userPresence.isEmpty
+                && store.presence.snapshot.groupPresence.isEmpty
+        }
         await socket.emit(
             .conversationUnread(
                 .init(requestId: backgroundID, full: true, summaries: [], appBadgeCount: 0)))
