@@ -49,6 +49,8 @@ struct ChatSplitLayout<Sidebar: View, Detail: View>: View {
     @State private var isSplit = false
     #if os(macOS)
         @GestureState private var isResizing = false
+    #else
+        @Environment(\.chatSurfaceSafeArea) private var sidebarSafeArea
     #endif
 
     init(
@@ -118,14 +120,14 @@ struct ChatSplitLayout<Sidebar: View, Detail: View>: View {
                 .background {
                     Rectangle().fill(.regularMaterial)
                         .ignoresSafeArea(
-                            .container, edges: isSplit ? [.top, .bottom, .leading] : [])
+                            sidebarSafeArea, edges: isSplit ? [.top, .bottom, .leading] : [])
                 }
                 .overlay(alignment: .trailing) {
                     if isSplit {
                         Rectangle()
                             .fill(Color.primary.opacity(0.16))
                             .frame(width: 0.5)
-                            .ignoresSafeArea(.container, edges: .vertical)
+                            .ignoresSafeArea(sidebarSafeArea, edges: .vertical)
                             .allowsHitTesting(false)
                     }
                 }

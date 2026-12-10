@@ -12,6 +12,13 @@
 
     extension EnvironmentValues {
         @Entry fileprivate var ignoresFloatingChatKeyboard = false
+
+        /// Edge-to-edge chat surfaces must expand into both regions when the shell
+        /// ignores the floating keyboard. Expanding into only the container region
+        /// then stops at the home-indicator boundary.
+        var chatSurfaceSafeArea: SafeAreaRegions {
+            ignoresFloatingChatKeyboard ? .all : .container
+        }
     }
 
     /// NavigationStack hosts its content separately and adds its own keyboard

@@ -1133,6 +1133,9 @@ struct ChatComposerOverlay<Composer: View>: ViewModifier {
     @ViewBuilder let composer: () -> Composer
     /// Composer top and the viewport bottom, in window coordinates. The viewport
     /// extends under the home indicator on iOS, beyond its own safe-area frame.
+    #if os(iOS)
+        @Environment(\.chatSurfaceSafeArea) private var viewportSafeArea
+    #endif
     @State private var composerTop: CGFloat = 0
     @State private var viewportBottom: CGFloat = 0
 
@@ -1140,7 +1143,7 @@ struct ChatComposerOverlay<Composer: View>: ViewModifier {
         content
             .environment(\.chatComposerInset, max(0, viewportBottom - composerTop))
             #if os(iOS)
-                .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea(viewportSafeArea, edges: .bottom)
             #endif
             .background {
                 GeometryReader { geometry in
@@ -1153,7 +1156,7 @@ struct ChatComposerOverlay<Composer: View>: ViewModifier {
                         }
                 }
                 #if os(iOS)
-                    .ignoresSafeArea(.container, edges: .bottom)
+                    .ignoresSafeArea(viewportSafeArea, edges: .bottom)
                 #endif
             }
             .overlay(alignment: .bottom) {
