@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ConversationAvatarView: View {
     let item: ConversationListItem
-    @ObservedObject var store: ChatStore
+    let store: ChatStore
     var diameter: CGFloat = 40
     var isSelected = false
 
@@ -11,10 +11,12 @@ struct ConversationAvatarView: View {
         Group {
             switch item {
             case .chat(let chat):
-                AvatarView(
-                    url: chat.chatAvatarURL, displayName: chat.chatDisplayName, diameter: diameter,
-                    isOnline: ChatPresenceDisplay.isOnline(chat, in: store.state)
-                )
+                ChatPresenceContent(presence: store.presence) { presence in
+                    AvatarView(
+                        url: chat.chatAvatarURL, displayName: chat.chatDisplayName,
+                        diameter: diameter,
+                        isOnline: ChatPresenceDisplay.isOnline(chat, in: presence))
+                }
                 .presenceScope(
                     chat.kind == .dm ? ChatPresenceDisplay.scope(for: chat) : PresenceScope(),
                     store: store)

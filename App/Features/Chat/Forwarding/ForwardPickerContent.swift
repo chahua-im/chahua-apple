@@ -613,16 +613,18 @@ struct ForwardPickerContent: View {
                     Text(chat.chatDisplayName)
                         .font(.headline)
                         .lineLimit(2)
-                    if let subtitle = ChatPresenceDisplay.subtitle(for: chat, in: store.state) {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else if let preview = chat.lastMessage {
-                        MessageSummaryText(preview, fontSize: 13, color: .secondary)
-                    } else {
-                        Text(chat.kind == .dm ? LocalizedStringKey("Direct message") : "Group")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    ChatPresenceContent(presence: store.presence) { presence in
+                        if let subtitle = ChatPresenceDisplay.subtitle(for: chat, in: presence) {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else if let preview = chat.lastMessage {
+                            MessageSummaryText(preview, fontSize: 13, color: .secondary)
+                        } else {
+                            Text(chat.kind == .dm ? LocalizedStringKey("Direct message") : "Group")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 case .thread(let thread):
                     MessageSummaryText(

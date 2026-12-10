@@ -54,12 +54,18 @@ final class ConversationListReadReceipts: ObservableObject {
         return accept(value, for: key, version: version)
     }
 
-    func acceptCached(_ value: MessageID?, for key: ConversationKey) {
-        guard knownScopes.insert(key).inserted, privacyVersion == 0,
-            privacyVersions[key.chatID, default: 0] == 0
-        else { return }
+    func acceptCached(_ receipts: some Sequence<(ConversationKey, MessageID?)>) {
         // Hydration restores the installed projection, not a new accepted mutation.
-        if values[key] != value { values[key] = value }
+        // Publish one receipt snapshot for the page, not one per direct message.
+        var next: [ConversationKey: MessageID]?
+        for (key, value) in receipts {
+            guard knownScopes.insert(key).inserted, privacyVersion == 0,
+                privacyVersions[key.chatID, default: 0] == 0, let value
+            else { continue }
+            if next == nil { next = values }
+            next?[key] = value
+        }
+        if let next { values = next }
     }
 
     func refresh(

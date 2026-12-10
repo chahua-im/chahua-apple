@@ -2201,13 +2201,13 @@ final class ChatStoreTests: XCTestCase {
     func testReceiptAcceptedDuringHeldListFencesItsOlderProjection() {
         let receipts = ConversationListReadReceipts()
         let key = ConversationKey(chatID: "1")
-        receipts.acceptCached(nil, for: key)
+        receipts.acceptCached([(key, nil)])
         let receiptRequest = receipts.snapshot()
         let heldList = receipts.snapshot()
         XCTAssertTrue(receipts.accept(MessageID(9), for: key, version: receiptRequest))
         XCTAssertFalse(receipts.accept(MessageID(8), for: key, version: heldList))
         XCTAssertEqual(receipts.values[key], MessageID(9))
-        receipts.acceptCached(MessageID(1), for: key)
+        receipts.acceptCached([(key, MessageID(1))])
         XCTAssertEqual(receipts.values[key], MessageID(9))
     }
 
@@ -3439,6 +3439,10 @@ final class ChatStoreTests: XCTestCase {
             try? FileManager.default.removeItem(at: directory)
         }
         store.setNetworkAuthorized(false)
+        var receiptPageCounts: [Int] = []
+        let receipts = store.listReadReceipts.$values.dropFirst().sink {
+            receiptPageCounts.append($0.count)
+        }
         await store.loadActiveChats()
         await store.loadArchivedChats()
 
@@ -3458,9 +3462,19 @@ final class ChatStoreTests: XCTestCase {
         let offlineRequests = await api.recordedChatQueries()
         XCTAssertTrue(offlineRequests.isEmpty)
 
+        var firstPublicationWithLastRow: ChatState?
+        let publications = store.$state.dropFirst().sink {
+            if $0.chats.last?.id == "saved-51", firstPublicationWithLastRow == nil {
+                firstPublicationWithLastRow = $0
+            }
+        }
         await store.loadMoreSavedConversations(chats: true, threads: false, archived: false)
         XCTAssertEqual(store.state.chats.last?.id, "saved-51")
         XCTAssertFalse(store.state.savedListHasMore.contains(.activeChats))
+        XCTAssertEqual(firstPublicationWithLastRow?.savedListPagePhases[.activeChats], .loaded)
+        XCTAssertNil(firstPublicationWithLastRow?.savedListCursors[.activeChats])
+        XCTAssertEqual(receiptPageCounts, [50, 51], "Each cache page publishes its receipts once")
+        withExtendedLifetime((receipts, publications)) {}
 
         store.setNetworkAuthorized(true)
         let refresh = Task { await store.refreshActiveChats() }
