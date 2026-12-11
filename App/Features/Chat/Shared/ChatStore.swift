@@ -1,4 +1,5 @@
 import ChahuaAPI
+import ChahuaMarkdown
 import Combine
 import Foundation
 import os
@@ -683,7 +684,10 @@ final class ChatStore: ObservableObject {
                     redactingDeletedPreview($0, chatID: message.chatID)
                 },
                 attachments: message.attachments, sticker: message.sticker,
-                forwardRequest: message.forwardRequest
+                forwardRequest: message.forwardRequest,
+                localEveryoneMention: message.messageType == .text
+                    && canMentionEveryone(chatID: chatID, threadID: threadID)
+                    && !EveryoneMention.ranges(in: message.text).isEmpty
             )
         }
     }
@@ -2918,7 +2922,13 @@ final class ChatStore: ObservableObject {
             try await requireSpeakingPermission(
                 chatID: message.chatId, threadID: message.replyRootId?.description)
             guard generation == requestGeneration else { return false }
-            var optimistic = message.replacingMessageText(text)
+            let mentionsEveryone =
+                message.messageType == .text
+                && (message.metadata?.mentionsEveryone == true
+                    || canMentionEveryone(
+                        chatID: message.chatId, threadID: message.replyRootId?.description))
+                && !EveryoneMention.ranges(in: text).isEmpty
+            var optimistic = message.replacingMessageText(text, mentionsEveryone: mentionsEveryone)
             if attachmentIDs != nil { optimistic = optimistic.replacingAttachments(attachments) }
             conversationMessages.apply(.messageUpdated(optimistic), persistent: false)
             pins.applyRealtimeEvent(.messageUpdated(optimistic))
@@ -3185,6 +3195,14 @@ final class ChatStore: ObservableObject {
     }
 
     let socialInvalidations = PassthroughSubject<Void, Never>()
+
+    func userProfile(uid: Int32) async throws -> MemberSummary {
+        let profile = try await performGroupRequest(generation: generation) {
+            try await apiClient.userProfile(uid: uid)
+        }
+        guard profile.uid == uid else { throw APIError.unexpectedResponse }
+        return profile
+    }
 
     func searchUsers(query: String) async throws -> SearchUsersResponse {
         try await performGroupRequest(generation: generation) {
@@ -3978,6 +3996,13 @@ final class ChatStore: ObservableObject {
 
     func speakingMode(chatID: String) -> SpeakingMode? {
         groupInfoByChatID[chatID]?.effectiveSpeakingMode
+    }
+
+    func canMentionEveryone(chatID: String, threadID: String?) -> Bool {
+        guard threadID == nil, !groupInfoInvalidations.contains(chatID),
+            let info = groupInfoByChatID[chatID]
+        else { return false }
+        return info.kind == .group && info.myRole == .admin
     }
 
     /// Membership and kind remain server decisions. A quote is still a main send;

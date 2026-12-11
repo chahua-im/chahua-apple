@@ -192,14 +192,14 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         return copy
     }
 
-    public func replacingMessageText(_ text: String) -> Self {
+    public func replacingMessageText(_ text: String, mentionsEveryone: Bool = false) -> Self {
         guard forwardedFrom == nil, messageType != .forwarded, messageType != .placeholder else {
             return self
         }
         var copy = self
         copy.message = text
         // Until the server publishes replacement metadata, old URLs must not keep their cards.
-        copy.metadata = nil
+        copy.metadata = mentionsEveryone ? MessageMetadataResponse(mentionsEveryone: true) : nil
         copy.isEdited = true
         return copy
     }
@@ -213,7 +213,8 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         else { return self }
         var copy = self
         copy.metadata = MessageMetadataResponse(
-            linkPreviews: metadata.linkPreviews.map { $0.projectingExpired(at: now) })
+            linkPreviews: metadata.linkPreviews.map { $0.projectingExpired(at: now) },
+            mentionsEveryone: metadata.mentionsEveryone)
         return copy
     }
 }

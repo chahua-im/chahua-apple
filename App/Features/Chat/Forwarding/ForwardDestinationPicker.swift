@@ -619,6 +619,7 @@ final class ForwardDestinationPickerModel: ObservableObject {
             source.metadata?.linkPreviews.filter {
                 $0.status == .ready || $0.status == .disabled
             } ?? []
+        let everyone = source.metadata?.mentionsEveryone == true
         let origin =
             single
             ? source.forwardedFrom.map {
@@ -635,7 +636,8 @@ final class ForwardDestinationPickerModel: ObservableObject {
             replyToMessage: source.replyToMessage.map(sanitizedQuote), sticker: source.sticker,
             forwardedFrom: origin, forwardedBundleId: source.forwardedBundleId,
             forwardedPreview: source.forwardedPreview,
-            metadata: links.isEmpty ? nil : .init(linkPreviews: links),
+            metadata: links.isEmpty && !everyone
+                ? nil : .init(linkPreviews: links, mentionsEveryone: everyone),
             forwardedThreadReplyCount: source.forwardedThreadReplyCount
                 ?? source.threadInfo?.replyCount)
     }

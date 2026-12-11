@@ -70,6 +70,25 @@ final class LinkPreviewTests: XCTestCase {
                 ]}
                 """.utf8))
         XCTAssertEqual(metadata.linkPreviews.map(\.description), ["A useful summary.", nil])
+        XCTAssertFalse(metadata.mentionsEveryone)
+    }
+
+    func testGroupMentionSurvivesLinkPreviewExpiry() throws {
+        let metadata = try JSONDecoder().decode(
+            MessageMetadataResponse.self,
+            from: Data(#"{"mentionsEveryone":true}"#.utf8))
+        let message = MessageResponse(
+            id: MessageID(1), chatId: "group", clientGeneratedId: "one", messageType: .text,
+            sender: User(uid: 1, gender: 0, name: nil, avatarUrl: nil, userGroup: nil),
+            createdAt: .distantPast, message: "@[all]",
+            metadata: .init(
+                linkPreviews: [
+                    .init(url: "https://example.com", status: .pending, expiresAt: .distantPast)
+                ],
+                mentionsEveryone: metadata.mentionsEveryone))
+        let preview = message.projectingExpiredLinkPreviews(at: .now).replyPreview
+        XCTAssertEqual(preview.metadata?.mentionsEveryone, true)
+        XCTAssertEqual(preview.metadata?.linkPreviews.first?.status, .unavailable)
     }
 
     func testShareSummaryMatchesBareURLsAndKeepsTitlesLiteral() {

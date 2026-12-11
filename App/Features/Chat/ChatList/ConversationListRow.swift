@@ -13,6 +13,7 @@ struct ConversationListRow: View, Equatable {
     private let isMuted: Bool
     private let usesMutedBadges: Bool
     private let currentUserName: String?
+    private let canMentionEveryone: Bool
     private let localization: ConversationListSwipeActionCache.Actions?
     @Environment(\.isWideChatLayout) private var isWideChatLayout
     @Environment(\.locale) private var locale
@@ -50,6 +51,9 @@ struct ConversationListRow: View, Equatable {
         }
         usesMutedBadges = item.hasMutedBadges(defaults: store.state.notificationDefaults, now: now)
         currentUserName = store.currentUserProfile?.username
+        canMentionEveryone =
+            (!draft.isEmpty || pending?.messageType == .text)
+            && store.canMentionEveryone(chatID: item.id.chatID, threadID: item.id.threadID)
     }
 
     // Only the callback-free visual subtree is equatable. Selection/actions stay
@@ -63,7 +67,9 @@ struct ConversationListRow: View, Equatable {
             && lhs.pending == rhs.pending && lhs.currentUserID == rhs.currentUserID
             && lhs.isSelected == rhs.isSelected && lhs.badgeColor == rhs.badgeColor
             && lhs.isMuted == rhs.isMuted && lhs.usesMutedBadges == rhs.usesMutedBadges
-            && lhs.currentUserName == rhs.currentUserName && lhs.localization === rhs.localization
+            && lhs.currentUserName == rhs.currentUserName
+            && lhs.canMentionEveryone == rhs.canMentionEveryone
+            && lhs.localization === rhs.localization
     }
 
     private var usesDesktopDensity: Bool {
@@ -112,7 +118,8 @@ struct ConversationListRow: View, Equatable {
             if !draft.isEmpty {
                 MessageSummaryText(
                     source: draft, fontSize: previewFontSize, color: subtitleColor,
-                    prefix: AppLanguage.localized("Draft") + ": ")
+                    prefix: AppLanguage.localized("Draft") + ": ",
+                    mentionsEveryone: canMentionEveryone)
             } else if let pendingPreview {
                 MessageSummaryText(
                     pending: pendingPreview, fontSize: previewFontSize,
@@ -120,7 +127,8 @@ struct ConversationListRow: View, Equatable {
                     prefix: item.isDirectMessage
                         ? ""
                         : (currentUserName
-                            ?? AppLanguage.localized("User \(currentUserID)")) + ": ")
+                            ?? AppLanguage.localized("User \(currentUserID)")) + ": ",
+                    mentionsEveryone: canMentionEveryone)
             } else if let preview = item.previewMessage {
                 MessageSummaryText(
                     preview, fontSize: previewFontSize, color: subtitleColor,

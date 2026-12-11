@@ -109,6 +109,32 @@ final class MarkdownDocumentTests: XCTestCase {
             [.paragraph([.text("\\"), .mention(1)])])
     }
 
+    func testEveryoneMentionNeedsActiveMetadataAndStaysLiteralInsideCode() {
+        let source = "🙂 **@[all]** `@[all]`\n- ```\n  @[all]\n  ```"
+        XCTAssertEqual(
+            MarkdownDocument(parsing: source, mentionsEveryone: true).blocks,
+            [
+                .paragraph([.text("🙂 "), .strong([.mentionEveryone]), .text(" "), .code("@[all]")]),
+                .list(orderedStart: nil, items: [[.codeBlock(language: nil, code: "@[all]\n")]]),
+            ])
+        XCTAssertEqual(
+            MarkdownDocument(parsing: "@[all]").summary, [.text("@[all]")])
+        XCTAssertEqual(
+            MarkdownDocument(parsing: "@[all]", mentionsEveryone: true).summary, [.mentionEveryone])
+        XCTAssertEqual(
+            EveryoneMention.ranges(in: source), [NSRange(location: 5, length: 6)])
+        XCTAssertEqual(
+            EveryoneMention.ranges(in: "`start\n\n@[all]` @[all]"),
+            [NSRange(location: 16, length: 6)])
+        XCTAssertEqual(
+            MarkdownDocument(parsing: "`start\n\n@[all]` @[all]", mentionsEveryone: true).summary,
+            [.code("start  @[all]"), .text(" "), .mentionEveryone])
+        XCTAssertTrue(EveryoneMention.ranges(in: "- - ```\n    @[all]\n    ```").isEmpty)
+        XCTAssertEqual(
+            EveryoneMention.ranges(in: "- ```\r\n  @[all]\r\n@[all]"),
+            [NSRange(location: 17, length: 6)])
+    }
+
     func testLabelledLinksAndUnsafeDestinations() {
         XCTAssertEqual(
             MarkdownDocument(parsing: "[**label**](https://example.com/a_(b) \"title\")").blocks,

@@ -6,11 +6,12 @@ typealias ComposerMemberSearch =
     @MainActor @Sendable (ListMembersQuery) async throws -> [MemberResponse]
 
 /// Both editors use the same chat-scoped picker. Native input owns the caret,
-/// mention identities, and IME; this surface only searches and selects members.
+/// mention identities, and IME; this surface only searches and selects candidates.
 struct ComposerMentionSuggestions: View {
     @ObservedObject var input: ComposerInputState
     let wireText: String
     let isEnabled: Bool
+    var canMentionEveryone = false
     nonisolated let search: ComposerMemberSearch?
     @StateObject private var suggestions = ComposerMentionSuggestionsModel()
 
@@ -28,6 +29,25 @@ struct ComposerMentionSuggestions: View {
         VStack(spacing: 0) {
             if suggestions.query != nil {
                 VStack(spacing: 0) {
+                    if suggestions.offersEveryone || !suggestions.members.isEmpty {
+                        ScrollViewReader { scroll in
+                            ScrollView {
+                                VStack(spacing: 0) {
+                                    if suggestions.offersEveryone {
+                                        everyoneRow.id(ComposerMentionTarget.everyone)
+                                    }
+                                    ForEach(suggestions.members) { member in
+                                        memberRow(member).id(
+                                            ComposerMentionTarget.member(member.uid))
+                                    }
+                                }
+                            }
+                            .frame(height: min(CGFloat(suggestions.candidateCount) * 48, 192))
+                            .onChange(of: suggestions.selectedTarget) { _, target in
+                                if let target { scroll.scrollTo(target) }
+                            }
+                        }
+                    }
                     if suggestions.isLoading {
                         ProgressView("Searching members…")
                             .controlSize(.small)
@@ -42,28 +62,11 @@ struct ComposerMentionSuggestions: View {
                                 .modifier(ComposerSendFocus())
                         }
                         .padding(12)
-                    } else if suggestions.members.isEmpty {
+                    } else if suggestions.candidateCount == 0 {
                         Text("No matching members")
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12)
-                    } else {
-                        ScrollViewReader { scroll in
-                            ScrollView {
-                                VStack(spacing: 0) {
-                                    ForEach(suggestions.members) { member in
-                                        memberRow(member)
-                                            .id(member.uid)
-                                    }
-                                }
-                            }
-                            .frame(height: min(CGFloat(suggestions.members.count) * 48, 192))
-                            .onChange(of: suggestions.selectedIndex) { _, _ in
-                                if let member = suggestions.selectedMember {
-                                    scroll.scrollTo(member.uid)
-                                }
-                            }
-                        }
                     }
                 }
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -81,6 +84,7 @@ struct ComposerMentionSuggestions: View {
         }
         .onChange(of: input.mentionQuery) { _, _ in refresh() }
         .onChange(of: isEnabled) { _, _ in refresh() }
+        .onChange(of: canMentionEveryone) { _, _ in refresh() }
         .onDisappear {
             input.onMentionKey = nil
             suggestions.dismiss()
@@ -94,23 +98,44 @@ struct ComposerMentionSuggestions: View {
     private func refresh(force: Bool = false) {
         suggestions.update(
             input.mentionQuery,
-            search: search, input: input, enabled: isEnabled, force: force
+            search: search, input: input, enabled: isEnabled,
+            canMentionEveryone: canMentionEveryone, force: force
         )
     }
 
     private func memberRow(_ member: MemberResponse) -> some View {
         let name = ComposerMentionSuggestionsModel.label(member)
-        let selected = suggestions.selectedMember?.uid == member.uid
+        return row(.member(member.uid), label: name) {
+            AvatarView(
+                url: member.avatarUrl.flatMap(URL.init(string:)), displayName: name,
+                diameter: 28
+            )
+        } title: {
+            Text(verbatim: name).lineLimit(1)
+        }
+    }
+
+    private var everyoneRow: some View {
+        row(.everyone, label: MessageMentions.everyoneName) {
+            Image(systemName: "person.2.fill")
+                .foregroundStyle(ChahuaTheme.accent)
+                .frame(width: 28, height: 28)
+        } title: {
+            Text("Everyone Mention").lineLimit(1)
+        }
+    }
+
+    private func row<Icon: View, Title: View>(
+        _ target: ComposerMentionTarget, label: String,
+        @ViewBuilder icon: () -> Icon, @ViewBuilder title: () -> Title
+    ) -> some View {
+        let selected = suggestions.selectedTarget == target
         return Button {
-            suggestions.select(member, input: input)
+            _ = suggestions.select(target, input: input)
         } label: {
             HStack(spacing: 10) {
-                AvatarView(
-                    url: member.avatarUrl.flatMap(URL.init(string:)), displayName: name,
-                    diameter: 28
-                )
-                .accessibilityHidden(true)
-                Text(name).lineLimit(1)
+                icon().accessibilityHidden(true)
+                title()
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
@@ -120,7 +145,7 @@ struct ComposerMentionSuggestions: View {
         }
         .buttonStyle(.plain)
         .modifier(ComposerSendFocus())
-        .accessibilityLabel("Mention \(name)")
+        .accessibilityLabel("Mention \(label)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -129,7 +154,8 @@ struct ComposerMentionSuggestions: View {
 final class ComposerMentionSuggestionsModel: ObservableObject {
     @Published private(set) var query: ComposerMentionQuery?
     @Published private(set) var members: [MemberResponse] = []
-    @Published private(set) var selectedIndex = 0
+    @Published private(set) var offersEveryone = false
+    @Published private var explicitTarget: ComposerMentionTarget?
     @Published private(set) var isLoading = false
     @Published private(set) var failed = false
     private var request: Task<Void, Never>?
@@ -137,8 +163,10 @@ final class ComposerMentionSuggestionsModel: ObservableObject {
     private var knownNames: [Int32: String] = [:]
     private var resolvedIDs = Set<Int32>()
 
-    var selectedMember: MemberResponse? {
-        members.indices.contains(selectedIndex) ? members[selectedIndex] : nil
+    var candidateCount: Int { members.count + (offersEveryone ? 1 : 0) }
+
+    var selectedTarget: ComposerMentionTarget? {
+        explicitTarget ?? members.first.map { .member($0.uid) }
     }
 
     static func label(_ member: MemberResponse) -> String {
@@ -147,20 +175,32 @@ final class ComposerMentionSuggestionsModel: ObservableObject {
 
     func update(
         _ next: ComposerMentionQuery?, search: ComposerMemberSearch?, input: ComposerInputState,
-        enabled: Bool = true, force: Bool = false
+        enabled: Bool = true, canMentionEveryone: Bool = false, force: Bool = false
     ) {
         guard enabled else {
             clear()
             return
         }
         if next != dismissedQuery { dismissedQuery = nil }
-        guard let next, let search, next != dismissedQuery else {
+        guard let next, next != dismissedQuery else {
             clear()
             return
         }
-        guard force || query != next else { return }
+        let term = next.query.lowercased()
+        let showEveryone =
+            canMentionEveryone
+            && (term == "all" || MessageMentions.everyoneName.lowercased().hasPrefix(term))
+        if !force, query == next {
+            if !showEveryone, explicitTarget == .everyone { explicitTarget = nil }
+            if offersEveryone != showEveryone { offersEveryone = showEveryone }
+            if !offersEveryone, search == nil { clear() }
+            return
+        }
         clear()
+        guard showEveryone || search != nil else { return }
         query = next
+        offersEveryone = showEveryone
+        guard let search else { return }
         isLoading = true
         request = Task { [weak self, weak input] in
             do {
@@ -184,26 +224,47 @@ final class ComposerMentionSuggestionsModel: ObservableObject {
         case .dismiss:
             dismiss()
             return true
-        case .up:
-            guard !members.isEmpty else { return false }
-            selectedIndex = max(0, selectedIndex - 1)
-            return true
-        case .down:
-            guard !members.isEmpty else { return false }
-            selectedIndex = min(members.count - 1, selectedIndex + 1)
+        case .up, .down:
+            guard candidateCount > 0 else { return false }
+            let index: Int?
+            switch selectedTarget {
+            case .everyone: index = 0
+            case .member(let uid):
+                index = members.firstIndex { $0.uid == uid }.map { $0 + (offersEveryone ? 1 : 0) }
+            case nil: index = nil
+            }
+            let next =
+                key == .down
+                ? ((index ?? -1) + 1) % candidateCount
+                : ((index ?? 0) + candidateCount - 1) % candidateCount
+            let memberIndex = next - (offersEveryone ? 1 : 0)
+            explicitTarget = memberIndex < 0 ? .everyone : .member(members[memberIndex].uid)
             return true
         case .accept:
-            guard let selectedMember else { return false }
-            select(selectedMember, input: input)
+            guard let selectedTarget else {
+                // The broadcast row is never the default, even if search is
+                // still loading or returns no individual members.
+                return offersEveryone
+            }
+            _ = select(selectedTarget, input: input)
             return true
         }
     }
 
-    func select(_ member: MemberResponse, input: ComposerInputState) {
-        guard let query, !input.isComposing else { return }
-        if input.insertMention(uid: member.uid, label: Self.label(member), query: query) {
-            dismiss()
+    func select(_ target: ComposerMentionTarget, input: ComposerInputState) -> Bool {
+        guard let query, !input.isComposing else { return false }
+        let label: String
+        switch target {
+        case .everyone:
+            guard offersEveryone else { return false }
+            label = MessageMentions.everyoneName
+        case .member(let uid):
+            guard let member = members.first(where: { $0.uid == uid }) else { return false }
+            label = Self.label(member)
         }
+        guard input.insertMention(target, label: label, query: query) else { return false }
+        dismiss()
+        return true
     }
 
     func dismiss() {
@@ -216,7 +277,8 @@ final class ComposerMentionSuggestionsModel: ObservableObject {
         request = nil
         query = nil
         members = []
-        selectedIndex = 0
+        offersEveryone = false
+        explicitTarget = nil
         isLoading = false
         failed = false
     }

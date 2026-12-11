@@ -33,6 +33,24 @@ final class MessageTextLayoutTests: XCTestCase {
         }
     }
 
+    func testEveryoneMentionDoesNotOpenAProfileAndCopyKeepsCodeLiteral() throws {
+        let source = "@[all] `@[all]`"
+        let label = "@\(MessageMentions.everyoneName)"
+        let text = MessageTextContent.attributedText(
+            text: source, mentions: [], currentUserID: 1, isOutgoing: false,
+            linksEnabled: true, mentionsEnabled: true, mentionsEveryone: true)
+        let nameRange = try XCTUnwrap(text.string.range(of: label))
+        let start = NSRange(nameRange, in: text.string).location
+        XCTAssertNotNil(text.attribute(.bubbleMentionTint, at: start, effectiveRange: nil))
+        XCTAssertNil(text.attribute(.bubbleMentionID, at: start, effectiveRange: nil))
+        XCTAssertNil(text.attribute(.link, at: start, effectiveRange: nil))
+        XCTAssertTrue(text.string.hasSuffix(" @[all]"))
+        XCTAssertEqual(
+            MessageMentions.plainText(source, mentions: [], mentionsEveryone: true),
+            "\(label) `@[all]`")
+        XCTAssertEqual(MessageMentions.plainText(source, mentions: []), source)
+    }
+
     func testMentionPaddingDoesNotLeaveAnEmptyPillAtLineWrap() throws {
         let mentions = try JSONDecoder().decode(
             [MentionInfo].self, from: Data(#"[{"uid":2,"username":"崩溃","gender":0}]"#.utf8))

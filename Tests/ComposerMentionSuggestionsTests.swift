@@ -1,10 +1,56 @@
 import ChahuaAPI
+import Combine
 import XCTest
 
 @testable import chahua_apple
 
 @MainActor
 final class ComposerMentionSuggestionsTests: XCTestCase {
+    func testEveryoneIsImmediateButNeedsDeliberateSelectionEvenWithoutMatchingMembers() {
+        let model = ComposerMentionSuggestionsModel()
+        let input = ComposerInputState()
+        let localized = String(MessageMentions.everyoneName.prefix(1))
+        for term in ["", localized, "ALL"] {
+            let query = ComposerMentionQuery(
+                query: term, range: NSRange(location: 0, length: term.utf16.count + 1))
+            model.update(query, search: nil, input: input, canMentionEveryone: true)
+            XCTAssertTrue(model.offersEveryone)
+            XCTAssertNil(model.selectedTarget)
+            XCTAssertTrue(model.handle(.accept, input: input))
+            XCTAssertNil(model.selectedTarget)
+            XCTAssertTrue(model.handle(.down, input: input))
+            XCTAssertEqual(model.selectedTarget, .everyone)
+            model.update(query, search: nil, input: input, canMentionEveryone: false)
+            XCTAssertNil(model.selectedTarget)
+            XCTAssertFalse(model.handle(.accept, input: input))
+        }
+        let unrelated = ComposerMentionQuery(query: "ada", range: NSRange(location: 0, length: 4))
+        model.update(unrelated, search: nil, input: input, canMentionEveryone: true)
+        XCTAssertFalse(model.offersEveryone)
+    }
+
+    func testEveryoneDoesNotDisplaceDefaultMemberAndArrowNavigationIsDeliberate() async {
+        let input = ComposerInputState()
+        let model = ComposerMentionSuggestionsModel()
+        let results = expectation(description: "members loaded")
+        let observation = model.$members.filter { !$0.isEmpty }.first().sink { _ in
+            results.fulfill()
+        }
+        defer { observation.cancel() }
+        let query = ComposerMentionQuery(query: "", range: NSRange(location: 0, length: 1))
+        let search: ComposerMemberSearch = { _ in [.init(uid: 42, username: "Ada")]
+        }
+        model.update(query, search: search, input: input)
+        await fulfillment(of: [results], timeout: 2)
+        XCTAssertEqual(model.selectedTarget, .member(42))
+        model.update(query, search: search, input: input, canMentionEveryone: true)
+        XCTAssertEqual(model.selectedTarget, .member(42))
+        XCTAssertTrue(model.handle(.up, input: input))
+        XCTAssertEqual(model.selectedTarget, .everyone)
+        XCTAssertTrue(model.handle(.down, input: input))
+        XCTAssertEqual(model.selectedTarget, .member(42))
+    }
+
     func testLateSearchCannotReplaceNewQueryOrReopenDismissedPicker() async throws {
         let input = ComposerInputState()
         let model = ComposerMentionSuggestionsModel()

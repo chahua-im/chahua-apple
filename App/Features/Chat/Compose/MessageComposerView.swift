@@ -24,6 +24,7 @@ struct MessageComposerView: View {
     var hasEditChanges: ((String) -> Bool)? = nil
     var editIdentity: String? = nil
     var editMentionNames: [Int32: String] = [:]
+    var editMentionsEveryone = false
     var allowsEditingMedia = false
     var allowsCaption = true
     var editExitGuard: FormExitGuard? = nil
@@ -46,6 +47,7 @@ struct MessageComposerView: View {
     var onSendSticker: ((MessageStickerResponse) async -> Bool)? = nil
     var onSendVoice: ((URL) async -> Bool)? = nil
     nonisolated var onSearchMembers: ComposerMemberSearch? = nil
+    var canMentionEveryone = false
     var linkPreviewScope = ""
     var linkPreviewChoices: Binding<[LinkPreviewInput]> = .constant([])
     var initialLinkPreviews: [MessageLinkPreview] = []
@@ -142,6 +144,10 @@ struct MessageComposerView: View {
         )
     }
 
+    private var everyoneName: String? {
+        canMentionEveryone || editMentionsEveryone ? MessageMentions.everyoneName : nil
+    }
+
     #if os(macOS)
         private var messageEditor: some View {
             ComposerTextInput(
@@ -227,6 +233,7 @@ struct MessageComposerView: View {
                 input: input, wireText: text,
                 isEnabled: isEnabled && isInputFocused && !isAcquiring && !isSubmitting
                     && !voiceRecorder.isActive && !showsAttachmentDialog && !showsStickerPicker,
+                canMentionEveryone: canMentionEveryone,
                 search: onSearchMembers
             )
             if !serverAttachments.isEmpty {
@@ -342,6 +349,13 @@ struct MessageComposerView: View {
                                         else { return .ignored }
                                         keyboardSubmit()
                                         return .handled
+                                    }
+                                    .onKeyPress(keys: [.tab]) { press in
+                                        guard press.modifiers.isEmpty, !input.isComposing else {
+                                            return .ignored
+                                        }
+                                        return input.onMentionKey?(.accept) == true
+                                            ? .handled : .ignored
                                     }
                                 #endif
                                 .onKeyPress(.escape) {
@@ -507,7 +521,7 @@ struct MessageComposerView: View {
                     text = attachmentCaption
                 }
                 attachmentCaption = ""
-                input.receiveExternalText(text)
+                input.receiveExternalText(text, everyoneName: everyoneName)
                 #if os(macOS)
                     if isEnabled { isInputFocused = true }
                 #else
@@ -553,6 +567,7 @@ struct MessageComposerView: View {
                     try await onDiscardAttachments()
                 },
                 onSearchMembers: onSearchMembers,
+                canMentionEveryone: canMentionEveryone, everyoneName: everyoneName,
                 isEditing: isEditing, allowsCaption: allowsCaption,
                 allowsPhotos: onImportImages != nil,
                 onEscapeEdit: { onEscapeEdit?(attachmentCaption) },
@@ -661,16 +676,18 @@ struct MessageComposerView: View {
         }
         .onAppear {
             input.setMentionNames(editMentionNames)
-            input.receiveExternalText(text)
+            input.receiveExternalText(text, everyoneName: everyoneName)
             voiceRecorder.setSceneActive(scenePhase == .active)
             attachmentState.prepareForEditing = prepareForEditing
             attachmentState.cancelEditingWork = cancelEditingWork
             refreshLinkPreviews()
         }
         .onChange(of: text) { _, text in
-            input.receiveExternalText(text)
+            input.receiveExternalText(text, everyoneName: everyoneName)
             if !text.isEmpty { voiceRecorder.discard() }
             if !showsAttachmentDialog { refreshLinkPreviews() }
+        }
+        .onChange(of: everyoneName) { _, name in input.receiveExternalText(text, everyoneName: name)
         }
         .onChange(of: attachmentCaption) { _, _ in
             if showsAttachmentDialog { refreshLinkPreviews() }
@@ -696,7 +713,7 @@ struct MessageComposerView: View {
             input.setMentionNames(editMentionNames)
             dismissStickerPicker(restoreFocus: false)
             voiceRecorder.discard()
-            input.receiveExternalText(text)
+            input.receiveExternalText(text, everyoneName: everyoneName)
             showsLinkManagement = false
             refreshLinkPreviews()
         }

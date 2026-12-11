@@ -59,9 +59,11 @@ public struct MessageLinkPreview: Codable, Hashable, Sendable {
 
 public struct MessageMetadataResponse: Codable, Hashable, Sendable {
     public let linkPreviews: [MessageLinkPreview]
+    public let mentionsEveryone: Bool
 
-    public init(linkPreviews: [MessageLinkPreview] = []) {
+    public init(linkPreviews: [MessageLinkPreview] = [], mentionsEveryone: Bool = false) {
         self.linkPreviews = linkPreviews
+        self.mentionsEveryone = mentionsEveryone
     }
 
     public init(from decoder: any Decoder) throws {
@@ -69,6 +71,8 @@ public struct MessageMetadataResponse: Codable, Hashable, Sendable {
         linkPreviews =
             try container.decodeIfPresent([MessageLinkPreview].self, forKey: .linkPreviews)
             ?? []
+        mentionsEveryone =
+            try container.decodeIfPresent(Bool.self, forKey: .mentionsEveryone) ?? false
     }
 }
 

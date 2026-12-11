@@ -959,6 +959,7 @@ struct ChatDetailView: View {
         }
         composer.editIdentity = owner?.uuidString
         composer.editMentionNames = MessageMentions.names(in: editingMessage?.mentions ?? [])
+        composer.editMentionsEveryone = editingMessage?.metadata?.mentionsEveryone == true
         composer.allowsEditingMedia = session != nil
         composer.allowsCaption = allowsCaption
         composer.editExitGuard = isEditing ? editExitGuard : nil
@@ -1026,6 +1027,8 @@ struct ChatDetailView: View {
             guard store.canFetchHistory else { return [] }
             return try await store.searchMembers(chatID: chat.id, query: query)
         }
+        composer.canMentionEveryone =
+            isCurrentSession && store.canMentionEveryone(chatID: chat.id, threadID: threadID)
         composer.linkPreviewScope =
             "\(observation.session.accountID.map(String.init) ?? ""):\(observation.session.revision):\(chat.id):\(threadID ?? ""):\(owner?.uuidString ?? "draft")"
         composer.linkPreviewChoices = composerLinkPreviews

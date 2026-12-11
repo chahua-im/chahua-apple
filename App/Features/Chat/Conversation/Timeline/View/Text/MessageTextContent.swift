@@ -12,6 +12,7 @@ import SwiftUI
 struct MessageTextContent {
     let text: String
     let mentions: [MentionInfo]
+    var mentionsEveryone = false
     let currentUserID: Int32?
     let isOutgoing: Bool
     let action: ((URL) -> Void)?
@@ -28,15 +29,19 @@ struct MessageTextContent {
         coordinator.openMention = mentionAction
         coordinator.layout = layout
         let input = TextInput(
-            text: text, mentions: mentions, currentUserID: currentUserID,
+            text: text, mentions: mentions, mentionsEveryone: mentionsEveryone,
+            currentUserID: currentUserID,
             isOutgoing: isOutgoing, fontSize: fontSize,
             linksEnabled: action != nil, mentionsEnabled: mentionAction != nil)
         let attributed: NSAttributedString?
         if coordinator.textInput != input {
-            if coordinator.textInput?.text != text {
+            if coordinator.textInput?.text != text
+                || coordinator.textInput?.mentionsEveryone != mentionsEveryone
+            {
                 coordinator.document =
-                    preparedText?.input.text == text
-                    ? preparedText?.document : MarkdownDocument(parsing: text)
+                    preparedText?.input.hasSameSource(as: input) == true
+                    ? preparedText?.document
+                    : MarkdownDocument(parsing: text, mentionsEveryone: mentionsEveryone)
                 layout.layoutManager.revealedSpoilers.removeAll()
             }
             if let preparedText, preparedText.input.hasSameBody(as: input) {
@@ -44,7 +49,9 @@ struct MessageTextContent {
                     linksEnabled: input.linksEnabled, mentionsEnabled: input.mentionsEnabled)
             } else {
                 attributed = Self.attributedText(
-                    document: coordinator.document ?? MarkdownDocument(parsing: text),
+                    document: coordinator.document
+                        ?? MarkdownDocument(
+                            parsing: text, mentionsEveryone: mentionsEveryone),
                     mentions: mentions, currentUserID: currentUserID,
                     isOutgoing: isOutgoing, font: .systemFont(ofSize: fontSize),
                     linksEnabled: input.linksEnabled, mentionsEnabled: input.mentionsEnabled)
@@ -63,14 +70,19 @@ struct MessageTextContent {
     struct TextInput: Equatable {
         let text: String
         let mentions: [MentionInfo]
+        let mentionsEveryone: Bool
         let currentUserID: Int32?
         let isOutgoing: Bool
         let fontSize: CGFloat
         let linksEnabled: Bool
         let mentionsEnabled: Bool
 
+        func hasSameSource(as other: Self) -> Bool {
+            text == other.text && mentionsEveryone == other.mentionsEveryone
+        }
+
         func hasSameBody(as other: Self) -> Bool {
-            text == other.text && mentions == other.mentions
+            hasSameSource(as: other) && mentions == other.mentions
                 && currentUserID == other.currentUserID && isOutgoing == other.isOutgoing
                 && fontSize == other.fontSize
         }
@@ -88,13 +100,14 @@ struct MessageTextContent {
 
         init(
             text: String, mentions: [MentionInfo], currentUserID: Int32?, isOutgoing: Bool,
-            fontSize: CGFloat
+            fontSize: CGFloat, mentionsEveryone: Bool = false
         ) {
             input = TextInput(
-                text: text, mentions: mentions, currentUserID: currentUserID,
+                text: text, mentions: mentions, mentionsEveryone: mentionsEveryone,
+                currentUserID: currentUserID,
                 isOutgoing: isOutgoing, fontSize: fontSize,
                 linksEnabled: true, mentionsEnabled: true)
-            document = MarkdownDocument(parsing: text)
+            document = MarkdownDocument(parsing: text, mentionsEveryone: mentionsEveryone)
         }
 
         func makeMeasurementText(mentions: [MentionInfo], fontSize: CGFloat) -> NSAttributedString {
@@ -203,10 +216,11 @@ struct MessageTextContent {
     static func attributedText(
         text: String, mentions: [MentionInfo], currentUserID: Int32?, isOutgoing: Bool,
         font: BubbleNativeFont = .preferredFont(forTextStyle: .body),
-        linksEnabled: Bool = false, mentionsEnabled: Bool = false
+        linksEnabled: Bool = false, mentionsEnabled: Bool = false, mentionsEveryone: Bool = false
     ) -> NSAttributedString {
         attributedText(
-            document: MarkdownDocument(parsing: text), mentions: mentions,
+            document: MarkdownDocument(parsing: text, mentionsEveryone: mentionsEveryone),
+            mentions: mentions,
             currentUserID: currentUserID, isOutgoing: isOutgoing, font: font,
             linksEnabled: linksEnabled, mentionsEnabled: mentionsEnabled)
     }
@@ -296,6 +310,13 @@ struct MessageTextContent {
                     // Narrow no-break spaces scale with the font and stay with
                     // the mention, rather than leaving an empty pill at a line edge.
                     append("\u{202F}@\(names[uid] ?? "User \(uid)")\u{202F}", attributes)
+                case .mentionEveryone:
+                    attributes[.foregroundColor] = interactiveForeground
+                    attributes[.bubbleMentionTint] = interactiveForeground.withAlphaComponent(
+                        isOutgoing ? 0.18 : 0.20)
+                    attributes.removeValue(forKey: .link)
+                    attributes.removeValue(forKey: .bubbleURL)
+                    append("\u{202F}@\(MessageMentions.everyoneName)\u{202F}", attributes)
                 }
             }
         }

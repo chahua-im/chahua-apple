@@ -243,12 +243,53 @@
             defer { harness.input.detach() }
             harness.input.refreshMentionQuery()
             let query = try XCTUnwrap(harness.input.mentionQuery)
-            XCTAssertTrue(harness.input.insertMention(uid: 42, label: "Ada", query: query))
+            XCTAssertTrue(harness.input.insertMention(.member(42), label: "Ada", query: query))
             XCTAssertEqual(harness.editor.string, "@Ada @Ada ")
             XCTAssertEqual(harness.persisted, "@Ada @[uid:42] ")
             XCTAssertFalse(
-                harness.input.insertMention(uid: 99, label: "Ada", query: query),
+                harness.input.insertMention(.member(99), label: "Ada", query: query),
                 "Stale result must not replace a new caret position.")
+        }
+
+        func testEveryoneRestoresWithoutConflatingMemberNamesOrLiteralCode() {
+            let wire = "@[all] @[uid:2] @Everyone `@[all]`"
+            let harness = NativeComposerHarness(text: wire)
+            defer { harness.input.detach() }
+            harness.input.setMentionNames([2: "Everyone"])
+            XCTAssertEqual(harness.input.editorText, "@[all] @Everyone @Everyone `@[all]`")
+
+            harness.input.receiveExternalText(wire, everyoneName: "Everyone")
+            XCTAssertEqual(harness.input.editorText, "@Everyone @Everyone @Everyone `@[all]`")
+            XCTAssertEqual(
+                ComposerMentionText.wireText(harness.editor.attributedString()), wire)
+
+            harness.input.receiveExternalText(wire)
+            XCTAssertEqual(harness.input.editorText, "@[all] @Everyone @Everyone `@[all]`")
+        }
+
+        func testSelectingEveryoneReplacesOlderTokensOnBothSidesOfTheQuery() throws {
+            let wire = "@[all] 🍵 @[uid:2] @all\ncode `@[all]` @[all] 🪴"
+            let harness = NativeComposerHarness(text: wire)
+            defer { harness.input.detach() }
+            harness.input.receiveExternalText(wire, everyoneName: "Everyone")
+            harness.input.setMentionNames([2: "Everyone"])
+            let queryRange = (harness.editor.string as NSString).range(of: "@all")
+            harness.editor.setSelectedRange(NSRange(location: NSMaxRange(queryRange), length: 0))
+            harness.input.refreshMentionQuery()
+
+            let query = try XCTUnwrap(harness.input.mentionQuery)
+            XCTAssertTrue(harness.input.insertMention(.everyone, label: "Everyone", query: query))
+            XCTAssertEqual(harness.persisted, "🍵 @[uid:2] @[all] \ncode `@[all]` 🪴")
+            let prefix = "🍵 @Everyone @Everyone " as NSString
+            XCTAssertEqual(
+                harness.editor.selectedRange(), NSRange(location: prefix.length, length: 0))
+        }
+
+        func testMentionInsideCodeSerializesAsPlainTextNotABroadcast() {
+            let text = NSMutableAttributedString(string: "`")
+            text.append(ComposerMentionText.mention(.everyone, label: "Everyone"))
+            text.append(NSAttributedString(string: "`"))
+            XCTAssertEqual(ComposerMentionText.wireText(text), "`@Everyone`")
         }
 
         func testEditingEndDefersMentionDismissalUntilSettlement() throws {
@@ -350,8 +391,9 @@
                 NSRange(location: start, length: min(range.length, text.length - start)))
         }
 
-        func replaceMention(in range: NSRange, with text: NSAttributedString) -> Bool {
+        func replaceMention(in range: NSRange, with text: NSAttributedString, caret: Int) -> Bool {
             editor.insertText(text, replacementRange: range)
+            editor.setSelectedRange(NSRange(location: caret, length: 0))
             return true
         }
 

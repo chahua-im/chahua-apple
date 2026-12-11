@@ -205,6 +205,7 @@
                             ? MessageSummaryContent.placeholderLabel(row.entry.text)
                             : row.entry.text ?? "",
                         mentions: row.entry.presentationMessage?.mentions ?? [],
+                        mentionsEveryone: p.preparedText?.input.mentionsEveryone ?? false,
                         currentUserID: binding.context.currentUserID, isOutgoing: row.isOutgoing,
                         action: binding.context.isInteractionPreview
                             || binding.actions.interactionContext.isReadOnly

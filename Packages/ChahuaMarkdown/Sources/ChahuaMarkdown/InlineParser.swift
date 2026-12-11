@@ -17,7 +17,9 @@ internal enum InlineParser {
         case delimiter(Delimiter)
     }
 
-    static func parse(_ source: [Scalar], hasMarkup: inout Bool) -> [MarkdownInline] {
+    static func parse(
+        _ source: [Scalar], mentionsEveryone: Bool, hasMarkup: inout Bool
+    ) -> [MarkdownInline] {
         let normalized = normalizing(source)
         var start = 0
         var end = normalized.count
@@ -25,11 +27,13 @@ internal enum InlineParser {
         while start < end, isWhitespace(normalized[start]) { start += 1 }
         while end > start, isWhitespace(normalized[end - 1]) { end -= 1 }
         return parse(
-            Array(normalized[start..<end]), allowLinks: true, depth: 0, hasMarkup: &hasMarkup)
+            Array(normalized[start..<end]), allowLinks: true, depth: 0,
+            mentionsEveryone: mentionsEveryone, hasMarkup: &hasMarkup)
     }
 
     private static func parse(
-        _ source: [Scalar], allowLinks: Bool, depth: Int, hasMarkup: inout Bool
+        _ source: [Scalar], allowLinks: Bool, depth: Int, mentionsEveryone: Bool,
+        hasMarkup: inout Bool
     ) -> [MarkdownInline] {
         guard depth < 100 else { return [.text(scalarString(source))] }
         // Explicit schemes have priority over emphasis; fuzzy domains are
@@ -58,7 +62,8 @@ internal enum InlineParser {
             if scalar == "\\", position + 1 < source.count {
                 let next = source[position + 1]
                 // The PWA extracts mention widgets before Markdown escaping.
-                if next == "@", mention(source, at: position + 1) != nil {
+                if next == "@", mention(source, at: position + 1, everyone: mentionsEveryone) != nil
+                {
                     pending.append(scalar)
                     position += 1
                     continue
@@ -99,10 +104,11 @@ internal enum InlineParser {
                 position = end
                 continue
             }
-            if scalar == "@", let mention = mention(source, at: position) {
+            if scalar == "@", let match = mention(source, at: position, everyone: mentionsEveryone)
+            {
                 flush()
-                tokens.append(.node(.mention(mention.uid)))
-                position = mention.end
+                tokens.append(.node(match.node))
+                position = match.end
                 continue
             }
             // Guard the opening bracket, not the rest of the text: other supported
@@ -118,7 +124,7 @@ internal enum InlineParser {
                 hasMarkup = true
                 let children = parse(
                     Array(source[(position + 1)..<link.labelEnd]), allowLinks: false,
-                    depth: depth + 1, hasMarkup: &hasMarkup)
+                    depth: depth + 1, mentionsEveryone: mentionsEveryone, hasMarkup: &hasMarkup)
                 if safeHTTP(link.destination) {
                     tokens.append(
                         .node(
@@ -190,15 +196,17 @@ internal enum InlineParser {
     }
 
     /// The PWA's legacy path preserves all source text and only restores mentions.
-    static func plain(_ source: String) -> [MarkdownInline] {
+    static func plain(_ source: String, mentionsEveryone: Bool) -> [MarkdownInline] {
         let scalars = Array(source.unicodeScalars)
         var result: [MarkdownInline] = []
         var start = 0
         var index = 0
         while index < scalars.count {
-            if scalars[index] == "@", let match = mention(scalars, at: index) {
+            if scalars[index] == "@",
+                let match = mention(scalars, at: index, everyone: mentionsEveryone)
+            {
                 if start < index { result.append(.text(scalarString(scalars[start..<index]))) }
-                result.append(.mention(match.uid))
+                result.append(match.node)
                 index = match.end
                 start = index
             } else {
@@ -359,7 +367,12 @@ internal enum InlineParser {
         return result
     }
 
-    private static func mention(_ source: [Scalar], at start: Int) -> (uid: Int32, end: Int)? {
+    private static func mention(
+        _ source: [Scalar], at start: Int, everyone: Bool
+    ) -> (node: MarkdownInline, end: Int)? {
+        if everyone, matches(source, at: start, ascii: EveryoneMention.wireToken) {
+            return (.mentionEveryone, start + EveryoneMention.wireToken.utf8CodeUnitCount)
+        }
         guard matches(source, at: start, ascii: "@[uid:") else { return nil }
         var index = start + 6
         let digits = index
@@ -373,7 +386,7 @@ internal enum InlineParser {
             index += 1
         }
         guard index > digits, index < source.count, source[index] == "]" else { return nil }
-        return (value, index + 1)
+        return (.mention(value), index + 1)
     }
 
     private static func runEnd(_ source: [Scalar], from start: Int) -> Int {

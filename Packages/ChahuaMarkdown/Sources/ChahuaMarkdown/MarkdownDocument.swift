@@ -10,6 +10,7 @@ public indirect enum MarkdownInline: Equatable, Sendable {
     case code(String)
     case link(destination: String, children: [MarkdownInline])
     case mention(Int32)
+    case mentionEveryone
 }
 
 public indirect enum MarkdownBlock: Equatable, Sendable {
@@ -25,11 +26,10 @@ public struct MarkdownDocument: Equatable, Sendable {
 
     public let blocks: [MarkdownBlock]
 
-    public init(parsing source: String) {
-        blocks = MarkdownParser.parse(source)
+    public init(parsing source: String, mentionsEveryone: Bool = false) {
+        blocks = MarkdownParser.parse(source, mentionsEveryone: mentionsEveryone)
     }
 
-    /// A semantic single-line projection, including spoilers and list prefixes.
     public var summary: [MarkdownInline] {
         Self.summarize(blocks)
     }
@@ -81,7 +81,7 @@ public struct MarkdownDocument: Equatable, Sendable {
             case .link(let destination, let children):
                 return .link(destination: destination, children: singleLine(children))
             case .code: return node
-            case .mention: return node
+            case .mention, .mentionEveryone: return node
             }
         }
     }

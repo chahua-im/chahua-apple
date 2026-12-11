@@ -56,10 +56,23 @@ enum ConversationTimelineEntry: Hashable {
         }
     }
 
+    var mentionsEveryone: Bool {
+        switch self {
+        case .remote(let message): return message.metadata?.mentionsEveryone == true
+        case .pending(let pending):
+            if let forward = pending.forwardRequest {
+                return forward.sources.count == 1
+                    && forward.sources[0].metadata?.mentionsEveryone == true
+            }
+            return pending.localEveryoneMention == true
+        }
+    }
+
     /// Clipboard presentation must never replace the stored wire text.
     var clipboardText: String? {
         guard presentationMessage?.isDeleted != true, let text else { return nil }
-        return MessageMentions.plainText(text, mentions: presentationMessage?.mentions ?? [])
+        return MessageMentions.plainText(
+            text, mentions: presentationMessage?.mentions ?? [], mentionsEveryone: mentionsEveryone)
     }
 
     var sticker: MessageStickerResponse? {

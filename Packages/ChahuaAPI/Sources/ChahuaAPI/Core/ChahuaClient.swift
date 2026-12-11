@@ -158,6 +158,10 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         try await sessionRPC("friends.list", params: PrivacyEmptyParams())
     }
 
+    public func userProfile(uid: Int32) async throws -> MemberSummary {
+        try await sessionRPC("users.get", params: UserProfileParams(uid: uid))
+    }
+
     private func sessionRPC<Params: Encodable & Sendable, Result: Decodable & Sendable>(
         _ method: String, params: Params
     ) async throws -> Result {
@@ -179,6 +183,7 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         }
     }
 
+    private struct UserProfileParams: Encodable, Sendable { let uid: Int32 }
     private struct PrivacyKindParams: Encodable, Sendable { let kind: PrivacyExceptionKind }
     private struct PrivacyEmptyParams: Encodable, Sendable {}
     // JSON-RPC encodes Rust's unit result as null, not an empty response object.

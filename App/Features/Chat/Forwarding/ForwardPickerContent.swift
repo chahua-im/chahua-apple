@@ -484,13 +484,18 @@ struct ForwardPickerContent: View {
     }
 
     private func footer(_ target: ForwardDestination) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let groupID = mainGroupDestinationID(target)
+        let canMentionEveryone =
+            groupID.map { store.canMentionEveryone(chatID: $0, threadID: nil) } == true
+        let everyoneName = canMentionEveryone ? MessageMentions.everyoneName : nil
+        return VStack(alignment: .leading, spacing: 0) {
             if case .conversation(let destination) = target,
                 let search = memberSearch(for: destination)
             {
                 ComposerMentionSuggestions(
                     input: commentInput, wireText: model.comment,
                     isEnabled: !model.commentBlocked,
+                    canMentionEveryone: canMentionEveryone,
                     search: { @MainActor @Sendable query in try await search(query) }
                 )
             }
@@ -511,6 +516,12 @@ struct ForwardPickerContent: View {
             if case .conversation = target {
                 HStack(alignment: .bottom, spacing: 8) {
                     commentEditor
+                        .onChange(of: model.comment, initial: true) { _, comment in
+                            commentInput.receiveExternalText(comment, everyoneName: everyoneName)
+                        }
+                        .onChange(of: everyoneName) { _, name in
+                            commentInput.receiveExternalText(model.comment, everyoneName: name)
+                        }
                         .padding(.leading, 12)
                         .padding(.vertical, 4)
                         .frame(minHeight: sendHitDiameter)
@@ -540,6 +551,12 @@ struct ForwardPickerContent: View {
                     .accessibilityIdentifier("forward-send")
             }
         }
+        .task(id: groupID.map { store.sendPermissionStamp(for: .init(chatID: $0)) }) {
+            if let groupID, store.canFetchHistory, !store.hasCurrentGroupWriteInfo(chatID: groupID)
+            {
+                _ = try? await store.groupInfo(chatID: groupID)
+            }
+        }
     }
 
     private func submit() {
@@ -552,6 +569,8 @@ struct ForwardPickerContent: View {
     }
 
     private func keyboardSubmit() {
+        guard !commentInput.isComposing else { return }
+        if commentInput.onMentionKey?(.accept) == true { return }
         guard commentInput.prepareSubmission(allowEmptyUnfocused: true) else { return }
         model.send(onCompleted: onCompleted)
     }
@@ -575,21 +594,51 @@ struct ForwardPickerContent: View {
                 }
             }
         #else
-            TextField("Add a comment (optional)", text: $model.comment, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...3)
-                .disabled(model.commentBlocked)
-                .focused($commentFocused)
-                .onSubmit(keyboardSubmit)
-                .background {
-                    ComposerInputBridge(
-                        input: commentInput, draft: $model.comment, isFocused: commentFocused,
-                        isEnabled: !model.commentBlocked, onCompositionChanged: nil,
-                        onSubmit: keyboardSubmit
-                    )
-                    .accessibilityHidden(true)
-                }
+            TextField(
+                "Add a comment (optional)",
+                text: Binding(
+                    get: { commentInput.editorText ?? model.comment },
+                    set: { commentInput.receiveEditorText($0) }),
+                axis: .vertical
+            )
+            .textFieldStyle(.plain)
+            .lineLimit(1...3)
+            .disabled(model.commentBlocked)
+            .focused($commentFocused)
+            .onSubmit(keyboardSubmit)
+            .onKeyPress(keys: [.return]) { press in
+                guard press.modifiers.isEmpty, !commentInput.isComposing,
+                    case .committed = commentInput.nativeInput?.snapshot()
+                else { return .ignored }
+                keyboardSubmit()
+                return .handled
+            }
+            .onKeyPress(keys: [.tab]) { press in
+                guard press.modifiers.isEmpty else { return .ignored }
+                return commentMentionKey(.accept)
+            }
+            .onKeyPress(.upArrow) { commentMentionKey(.up) }
+            .onKeyPress(.downArrow) { commentMentionKey(.down) }
+            .onKeyPress(.escape) { commentMentionKey(.dismiss) }
+            .background {
+                ComposerInputBridge(
+                    input: commentInput, draft: $model.comment, isFocused: commentFocused,
+                    isEnabled: !model.commentBlocked, onCompositionChanged: nil,
+                    onSubmit: keyboardSubmit
+                )
+                .accessibilityHidden(true)
+            }
         #endif
+    }
+
+    private func commentMentionKey(_ key: ComposerMentionKey) -> KeyPress.Result {
+        guard !commentInput.isComposing else { return .ignored }
+        return commentInput.onMentionKey?(key) == true ? .handled : .ignored
+    }
+
+    private func mainGroupDestinationID(_ target: ForwardDestination) -> String? {
+        guard case .conversation(.chat(let chat)) = target, chat.kind == .group else { return nil }
+        return chat.id
     }
 
     private func memberSearch(for destination: ConversationListItem) -> ComposerMemberSearch? {

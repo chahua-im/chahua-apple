@@ -108,7 +108,11 @@ struct SavedMessagesView: View {
 
     private func summary(_ item: SavedMessageResponse) -> String {
         if item.messageType == .forwarded { return AppLanguage.localized("Forwarded Messages") }
-        if let text = item.message, !text.isEmpty { return text }
+        if let text = item.message, !text.isEmpty {
+            return MessageMentions.plainText(
+                text, mentions: item.mentions,
+                mentionsEveryone: item.metadata?.mentionsEveryone == true)
+        }
         if let sticker = item.sticker {
             return "\(sticker.emoji) \(sticker.name ?? AppLanguage.localized("Sticker"))"
         }

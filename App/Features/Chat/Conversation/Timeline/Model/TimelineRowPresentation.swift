@@ -13,7 +13,7 @@ enum RowSectionKey: Hashable {
     case kind(String)
     case grouping(outgoing: Bool, position: TimelineGroupPosition, title: Bool, avatar: Bool)
     case title(TitleContent?)
-    case body(String, mentionLabels: [String])
+    case body(String, mentionLabels: [String], mentionsEveryone: Bool)
     case reply(MessagePreview)
     case media([CGSize], category: String)
     case audio
@@ -196,6 +196,9 @@ struct TimelineRowPresentation {
                         placeholder
                         ? MessageSummaryContent.placeholderLabel(message.entry.text)
                         : message.entry.text ?? ""
+                    let mentionsEveryone =
+                        remote?.metadata?.mentionsEveryone
+                        ?? message.entry.mentionsEveryone
                     let hasBody =
                         !card && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     let dimensions: [CGSize]
@@ -219,19 +222,19 @@ struct TimelineRowPresentation {
                             preparedText = MessageTextContent.PreparedText(
                                 text: text, mentions: remote?.mentions ?? [],
                                 currentUserID: currentUserID, isOutgoing: message.isOutgoing,
-                                fontSize: environment.bodySize)
+                                fontSize: environment.bodySize, mentionsEveryone: mentionsEveryone)
                             sections.append(
                                 .body(
                                     text,
                                     mentionLabels: MessageMentions.names(in: remote?.mentions ?? [])
-                                        .values.sorted()))
+                                        .values.sorted(), mentionsEveryone: mentionsEveryone))
                         }
                     } else {
                         if hasBody {
                             preparedText = MessageTextContent.PreparedText(
                                 text: text, mentions: remote?.mentions ?? [],
                                 currentUserID: currentUserID, isOutgoing: message.isOutgoing,
-                                fontSize: environment.bodySize)
+                                fontSize: environment.bodySize, mentionsEveryone: mentionsEveryone)
                         }
                         let names = MessageMentions.names(in: remote?.mentions ?? [])
                         let source = text as NSString
@@ -243,7 +246,10 @@ struct TimelineRowPresentation {
                             }
                             return names[uid] ?? "User \(uid)"
                         }
-                        sections.append(.body(hasBody ? text : "", mentionLabels: labels))
+                        sections.append(
+                            .body(
+                                hasBody ? text : "", mentionLabels: labels,
+                                mentionsEveryone: mentionsEveryone))
                         sections.append(
                             .media(
                                 dimensions, category: dimensions.count > 1 ? "gallery" : "single"))

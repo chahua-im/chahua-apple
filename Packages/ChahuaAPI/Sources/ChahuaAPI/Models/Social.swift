@@ -1,7 +1,8 @@
 import Foundation
 
-/// Directory and friendship contracts used by the PWA. IDs and group cursors stay opaque.
+/// Profile, directory and friendship contracts used by the PWA. Group IDs and cursors stay opaque.
 public protocol SocialAPIClient: Sendable {
+    func userProfile(uid: Int32) async throws -> MemberSummary
     func searchUsers(query: String) async throws -> SearchUsersResponse
     func searchJoinedGroups(query: String, after: String?) async throws -> SocialGroupsResponse
     func friendAddInfo(uid: Int32) async throws -> FriendVerificationSettings
@@ -15,6 +16,9 @@ public protocol SocialAPIClient: Sendable {
 }
 
 extension SocialAPIClient {
+    public func userProfile(uid: Int32) async throws -> MemberSummary {
+        throw APIError.unavailable
+    }
     public func searchUsers(query: String) async throws -> SearchUsersResponse {
         throw APIError.unavailable
     }

@@ -74,6 +74,7 @@ struct PendingOutgoingMessage: Codable, Hashable, Identifiable, Sendable {
     var sticker: MessageStickerResponse? = nil
     /// Captured forwarding content is immutable, including confirmed replacements.
     var forwardRequest: LocalForwardRequest? = nil
+    var localEveryoneMention: Bool? = nil
 
     var id: String { clientGeneratedID }
     var messageType: MessageType {
@@ -103,7 +104,9 @@ struct PendingOutgoingMessage: Codable, Hashable, Identifiable, Sendable {
                 source.metadata?.linkPreviews.filter {
                     $0.status == .ready || $0.status == .disabled
                 } ?? []
-            return links.isEmpty ? nil : MessageMetadataResponse(linkPreviews: links)
+            let everyone = source.metadata?.mentionsEveryone == true
+            return links.isEmpty && !everyone
+                ? nil : MessageMetadataResponse(linkPreviews: links, mentionsEveryone: everyone)
         }
         let showsOrigin = single && first.messageType != .sticker && first.messageType != .forwarded
         let origin =

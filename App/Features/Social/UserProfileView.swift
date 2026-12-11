@@ -7,7 +7,7 @@ import SwiftUI
     import AppKit
 #endif
 
-/// Standalone profile hydration follows the PWA route: UID search, then exact-UID selection.
+/// Standalone profiles are loaded directly by UID, as in the PWA.
 /// Safety mutations reuse ChatStore so presence, receipts and chat-list authorization invalidate together.
 struct UserProfileView: View {
     let uid: Int32
@@ -518,14 +518,11 @@ struct UserProfileView: View {
             let requestRevision = loadRevision
             error = nil
             do {
-                let result = try await store.searchUsers(query: String(uid))
-                guard let match = result.members.first(where: { $0.uid == uid }) else {
-                    throw APIError.unexpectedResponse
-                }
+                let profile = try await store.userProfile(uid: uid)
                 try Task.checkCancellation()
                 guard store.currentUserProfile?.uid == currentUserID else { return }
                 guard requestRevision == loadRevision else { continue }
-                user = match
+                user = profile
                 let relation: FriendRelationshipResponse?
                 if uid == currentUserID {
                     relation = nil

@@ -1,3 +1,4 @@
+import ChahuaMarkdown
 import Combine
 import CoreFoundation
 import SwiftUI
@@ -18,6 +19,8 @@ final class ComposerInputState: ObservableObject {
     private(set) var mentionText = NSAttributedString(string: "")
 
     private var mentionNames: [Int32: String] = [:]
+    private var everyoneName: String?
+    private var needsEveryoneRefresh = false
     private var draft: Binding<String>?
     private var compositionChanged: ((Bool) -> Void)?
     private var hasPendingEdit = false
@@ -38,12 +41,26 @@ final class ComposerInputState: ObservableObject {
         compositionChanged = onCompositionChanged
     }
 
-    func receiveExternalText(_ text: String) {
+    func receiveExternalText(_ text: String, everyoneName: String? = nil) {
+        if self.everyoneName != everyoneName {
+            self.everyoneName = everyoneName
+            needsEveryoneRefresh = true
+        }
         // Restoration must not replace an in-flight user edit. A binding echo of
         // our own commit must not recreate spans or erase the native undo stack.
         guard !isComposing, !hasPendingComposition, !hasPendingEdit else { return }
-        guard ComposerMentionText.wireText(mentionText) != text || editorText == nil else { return }
-        mentionText = ComposerMentionText.expand(text, names: mentionNames)
+        if editorText != nil, ComposerMentionText.wireText(mentionText) == text {
+            guard needsEveryoneRefresh else { return }
+            guard text.contains(EveryoneMention.token) else {
+                needsEveryoneRefresh = false
+                return
+            }
+            // Cosmetic changes cannot move ranges owned by a live native undo stack.
+            guard nativeInput?.canHydrateMentionLabels != false else { return }
+        }
+        needsEveryoneRefresh = false
+        mentionText = ComposerMentionText.expand(
+            text, names: mentionNames, everyoneName: everyoneName)
         editorText = mentionText.string
         nativeInput?.installMentionText(mentionText)
         refreshMentionQuery()
@@ -58,13 +75,18 @@ final class ComposerInputState: ObservableObject {
         guard !isComposing, !hasPendingComposition, !hasPendingEdit,
             nativeInput?.canHydrateMentionLabels != false
         else { return }
-        let hydrated = NSMutableAttributedString(attributedString: mentionText)
+        var hydrated: NSMutableAttributedString?
         for (span, range) in ComposerMentionText.spans(in: mentionText).reversed() {
-            guard let name = mentionNames[span.uid], span.text != "@" + name else { continue }
-            hydrated.replaceCharacters(
-                in: range, with: ComposerMentionText.mention(uid: span.uid, label: name))
+            guard case .member(let uid) = span.target, let name = mentionNames[uid],
+                span.text != "@" + name
+            else { continue }
+            if hydrated == nil {
+                hydrated = NSMutableAttributedString(attributedString: mentionText)
+            }
+            hydrated?.replaceCharacters(
+                in: range, with: ComposerMentionText.mention(span.target, label: name))
         }
-        guard hydrated.string != mentionText.string else { return }
+        guard let hydrated else { return }
         mentionText = hydrated
         editorText = hydrated.string
         nativeInput?.installMentionText(hydrated)
@@ -123,16 +145,22 @@ final class ComposerInputState: ObservableObject {
         if mentionQuery != query { mentionQuery = query }
     }
 
-    func insertMention(uid: Int32, label: String, query: ComposerMentionQuery) -> Bool {
+    func insertMention(
+        _ target: ComposerMentionTarget, label: String, query: ComposerMentionQuery
+    ) -> Bool {
         refreshMentionQuery()
-        guard !isComposing, !hasPendingComposition, mentionQuery == query, let nativeInput else {
+        guard !isComposing, !hasPendingComposition, mentionQuery == query, let nativeInput,
+            let visible = nativeInput.attributedText
+        else {
             return false
         }
-        let replacement = NSMutableAttributedString(
-            attributedString: ComposerMentionText.mention(uid: uid, label: label))
-        replacement.append(NSAttributedString(string: " "))
-        guard nativeInput.replaceMention(in: query.range, with: replacement) else { return false }
-        mentionNames[uid] = label
+        let replacement = ComposerMentionText.replacement(
+            for: query.range, in: visible, target: target, label: label)
+        guard
+            nativeInput.replaceMention(
+                in: replacement.range, with: replacement.text, caret: replacement.caret)
+        else { return false }
+        if case .member(let uid) = target { mentionNames[uid] = label }
         hasPendingEdit = true
         finishEditing(snapshot: nativeInput.snapshot())
         return true
@@ -264,13 +292,16 @@ final class ComposerInputState: ObservableObject {
             if let visible, ComposerMentionText.wireText(visible) == text {
                 mentionText = visible
             } else {
-                mentionText = ComposerMentionText.expand(text, names: mentionNames)
+                mentionText = ComposerMentionText.expand(
+                    text, names: mentionNames, everyoneName: everyoneName)
             }
         } else if case .unavailable = snapshot, let text = draft?.wrappedValue {
-            mentionText = ComposerMentionText.expand(text, names: mentionNames)
+            mentionText = ComposerMentionText.expand(
+                text, names: mentionNames, everyoneName: everyoneName)
         } else if case .marked = snapshot, let text = draft?.wrappedValue {
             // An unresolved teardown must not persist preedit.
-            mentionText = ComposerMentionText.expand(text, names: mentionNames)
+            mentionText = ComposerMentionText.expand(
+                text, names: mentionNames, everyoneName: everyoneName)
         }
         if editorText != mentionText.string { editorText = mentionText.string }
         if shouldPublish, case .committed(let text) = snapshot, draft?.wrappedValue != text {
@@ -279,6 +310,10 @@ final class ComposerInputState: ObservableObject {
         if isComposing {
             isComposing = false
             compositionChanged?(false)
+        }
+        if needsEveryoneRefresh {
+            receiveExternalText(
+                ComposerMentionText.wireText(mentionText), everyoneName: everyoneName)
         }
         hydrateMentionNames()
         refreshMentionQuery()

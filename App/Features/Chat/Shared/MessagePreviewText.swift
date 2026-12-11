@@ -76,11 +76,14 @@ enum MessageSummaryContent {
             return [.text(MessagePreviewRenderer.render(preview, labels: labels))]
         default:
             return textSummary(
-                source: preview.message, attachmentKinds: preview.attachments.lazy.map(\.kind))
+                source: preview.message, attachmentKinds: preview.attachments.lazy.map(\.kind),
+                mentionsEveryone: preview.metadata?.mentionsEveryone == true)
         }
     }
 
-    static func summary(_ pending: LocalOutgoingMessage) -> [MarkdownInline] {
+    static func summary(
+        _ pending: LocalOutgoingMessage, mentionsEveryone: Bool
+    ) -> [MarkdownInline] {
         if let forward = pending.forwardRequest {
             return forward.sources.count == 1
                 ? summary(forward.sources[0].replyPreview) : [.text(labels.forwarded)]
@@ -92,11 +95,12 @@ enum MessageSummaryContent {
         }
         if pending.messageType == .audio { return [.text(labels.voiceMessage)] }
         return textSummary(
-            source: pending.text, attachmentKinds: pending.attachments.lazy.map(\.mimeType))
+            source: pending.text, attachmentKinds: pending.attachments.lazy.map(\.mimeType),
+            mentionsEveryone: mentionsEveryone)
     }
 
     private static func textSummary(
-        source: String?, attachmentKinds: some Sequence<String>
+        source: String?, attachmentKinds: some Sequence<String>, mentionsEveryone: Bool
     ) -> [MarkdownInline] {
         var prefix = ""
         for kind in attachmentKinds {
@@ -116,7 +120,7 @@ enum MessageSummaryContent {
         }
         guard let source, !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return prefix.isEmpty ? [] : [.text(prefix)] }
-        let nodes = MarkdownDocument(parsing: source).summary
+        let nodes = MarkdownDocument(parsing: source, mentionsEveryone: mentionsEveryone).summary
         return prefix.isEmpty ? nodes : [.text(prefix + " ")] + nodes
     }
 
@@ -131,6 +135,7 @@ enum MessageSummaryContent {
                     return flatten(children)
                 case .spoiler: return "••••"
                 case .mention(let uid): return "@\(names[uid] ?? "User \(uid)")"
+                case .mentionEveryone: return "@" + MessageMentions.everyoneName
                 }
             }.joined()
         }
@@ -187,6 +192,10 @@ enum MessageSummaryContent {
                     output.append(
                         NSAttributedString(
                             string: "@\(names[uid] ?? "User \(uid)")", attributes: attributes))
+                case .mentionEveryone:
+                    output.append(
+                        NSAttributedString(
+                            string: "@" + MessageMentions.everyoneName, attributes: attributes))
                 }
             }
         }
@@ -321,9 +330,9 @@ struct MessageSummaryText: View {
 
     init(
         pending: LocalOutgoingMessage, fontSize: CGFloat = 17, color: Color = .secondary,
-        prefix: String = ""
+        prefix: String = "", mentionsEveryone: Bool = false
     ) {
-        let summary = MessageSummaryContent.summary(pending)
+        let summary = MessageSummaryContent.summary(pending, mentionsEveryone: mentionsEveryone)
         nodes = (prefix.isEmpty ? [] : [.strong([.text(prefix)])]) + summary
         if let sources = pending.forwardRequest?.sources, sources.count == 1, !sources[0].isDeleted
         {
@@ -337,8 +346,13 @@ struct MessageSummaryText: View {
         lineLimit = 1
     }
 
-    init(source: String, fontSize: CGFloat = 17, color: Color = .secondary, prefix: String = "") {
-        nodes = (prefix.isEmpty ? [] : [.text(prefix)]) + MarkdownDocument(parsing: source).summary
+    init(
+        source: String, fontSize: CGFloat = 17, color: Color = .secondary, prefix: String = "",
+        mentionsEveryone: Bool = false
+    ) {
+        nodes =
+            (prefix.isEmpty ? [] : [.text(prefix)])
+            + MarkdownDocument(parsing: source, mentionsEveryone: mentionsEveryone).summary
         mentions = []
         self.fontSize = fontSize
         self.color = color

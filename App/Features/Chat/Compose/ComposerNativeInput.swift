@@ -21,7 +21,7 @@ protocol ComposerNativeInput: AnyObject {
     var selection: NSRange? { get }
     var canHydrateMentionLabels: Bool { get }
     func installMentionText(_ text: NSAttributedString)
-    func replaceMention(in range: NSRange, with text: NSAttributedString) -> Bool
+    func replaceMention(in range: NSRange, with text: NSAttributedString, caret: Int) -> Bool
     func commitMarkedText() -> ComposerInputSnapshot
     func formatSelection(_ format: ComposerInlineFormat) -> Bool
 }
@@ -634,7 +634,7 @@ final class ComposerInputMarker: ComposerMarkerView, ComposerNativeInput {
         let oldSpans = ComposerMentionText.spans(in: old)
         let newSpans = ComposerMentionText.spans(in: new)
         func offset(_ position: Int) -> Int {
-            guard oldSpans.map({ $0.0.uid }) == newSpans.map({ $0.0.uid }) else {
+            guard oldSpans.map({ $0.0.target }) == newSpans.map({ $0.0.target }) else {
                 return min(position, new.length)
             }
             var change = 0
@@ -728,9 +728,9 @@ final class ComposerInputMarker: ComposerMarkerView, ComposerNativeInput {
         pendingMentionUndo = state
     }
 
-    func replaceMention(in range: NSRange, with text: NSAttributedString) -> Bool {
-        guard case .committed = snapshot(), let selection,
-            selection.length == 0, selection.location == NSMaxRange(range),
+    func replaceMention(in range: NSRange, with text: NSAttributedString, caret: Int) -> Bool {
+        guard case .committed = snapshot(), let selection, selection.length == 0,
+            range.location <= selection.location, selection.location <= NSMaxRange(range),
             let editor = resolveEditor(), let storage = mentionStorage,
             NSMaxRange(range) <= storage.length
         else { return false }
@@ -750,8 +750,9 @@ final class ComposerInputMarker: ComposerMarkerView, ComposerNativeInput {
         // Let the editor own text replacement, selection and undo. Changing its
         // storage directly leaves SwiftUI's field coordinator out of sync.
         let delta = text.length - range.length
-        trackedSpans = before.spans.map { span, previous in
-            (
+        trackedSpans = before.spans.compactMap { span, previous in
+            guard NSIntersectionRange(range, previous).length == 0 else { return nil }
+            return (
                 span,
                 NSRange(
                     location: previous.location >= NSMaxRange(range)
@@ -770,6 +771,9 @@ final class ComposerInputMarker: ComposerMarkerView, ComposerNativeInput {
         let after = MentionUndoState(text: trackedText, spans: trackedSpans)
         editor.undoManager?.registerUndo(withTarget: self) { marker in
             marker.restoreMentionUndo(before, inverse: after)
+        }
+        if caret != range.location + text.length {
+            setSelection(NSRange(location: caret, length: 0))
         }
         #if os(macOS)
             editor.breakUndoCoalescing()
@@ -963,7 +967,7 @@ final class ComposerInputMarker: ComposerMarkerView, ComposerNativeInput {
                 if event.window === self.window { self.entryFocusPending = false }
                 guard event.type == .keyDown, self.isComposerFocused, self.isComposerEnabled,
                     event.window === self.window,
-                    [11, 34, 36, 76, 125, 126, 53].contains(event.keyCode),
+                    [11, 34, 36, 48, 76, 125, 126, 53].contains(event.keyCode),
                     let editor = self.resolveEditor(), self.window?.firstResponder === editor
                 else { return event }
                 // Inspect before native dispatch: candidate confirmation can
@@ -985,7 +989,8 @@ final class ComposerInputMarker: ComposerMarkerView, ComposerNativeInput {
                     _ = self.formatSelection(key == "b" ? .bold : .italic)
                     return nil
                 }
-                if modifiers.isEmpty, [36, 76, 125, 126, 53].contains(event.keyCode) {
+                if modifiers.isEmpty, [36, 48, 76, 125, 126, 53].contains(event.keyCode) {
+                    if event.isARepeat, event.keyCode == 36 || event.keyCode == 76 { return nil }
                     let key: ComposerMentionKey
                     switch event.keyCode {
                     case 125: key = .down

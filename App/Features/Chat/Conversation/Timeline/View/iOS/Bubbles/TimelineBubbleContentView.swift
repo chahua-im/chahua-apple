@@ -200,6 +200,8 @@
                             ? MessageSummaryContent.placeholderLabel(row.entry.text)
                             : row.entry.text ?? "",
                         mentions: row.entry.presentationMessage?.mentions ?? [],
+                        mentionsEveryone: presentation.preparedText?.input.mentionsEveryone
+                            ?? false,
                         currentUserID: binding.context.currentUserID, isOutgoing: row.isOutgoing,
                         action: isPreview || binding.actions.interactionContext.isReadOnly
                             ? nil : binding.actions.openLink,

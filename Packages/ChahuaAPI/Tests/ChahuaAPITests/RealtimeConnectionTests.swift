@@ -235,6 +235,30 @@ final class RealtimeConnectionTests: XCTestCase {
         }
     }
 
+    func testProfileLookupUsesExactNumericUIDAndPreservesNotFound() async throws {
+        let server = try await RealtimeLoopbackServer.start()
+        defer { Task { await server.stop() } }
+        let client: any ChahuaAPIClient = ChahuaClient(
+            configuration: .init(baseURL: await server.baseURL), token: "installed")
+        await server.setPreviewReply(#""result":{"uid":42,"username":"Ada","gender":0}"#)
+        let user = try await client.userProfile(uid: 42)
+        XCTAssertEqual(user.uid, 42)
+        XCTAssertEqual(user.username, "Ada")
+        let frames = try await server.rpcFrames.map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any])
+        }
+        let request = try XCTUnwrap(frames.last)
+        XCTAssertEqual(request["method"] as? String, "users.get")
+        XCTAssertEqual(request["params"] as? [String: Int], ["uid": 42])
+        await server.setPreviewReply(#""error":{"code":1004,"message":"Not found"}"#)
+        do {
+            _ = try await client.userProfile(uid: -1)
+            XCTFail("Missing users must return not found.")
+        } catch APIError.http(let status, _) {
+            XCTAssertEqual(status, 404)
+        }
+    }
+
     func testDraftPreviewDeadlineClosesUnansweredRPC() async throws {
         let server = try await RealtimeLoopbackServer.start()
         await server.setPreviewReply(nil)
@@ -912,6 +936,7 @@ private actor RealtimeLoopbackServer {
                         let frame = try JSONDecoder().decode(PreviewRPCFrame.self, from: data)
                         rpcFrames.append(data)
                         if frame.method == "messages.previewLinks"
+                            || frame.method == "users.get"
                             || frame.method == "messages.sendForward"
                             || frame.method == "stickers.createFromMessage"
                             || frame.method == "privacy.listExceptions"

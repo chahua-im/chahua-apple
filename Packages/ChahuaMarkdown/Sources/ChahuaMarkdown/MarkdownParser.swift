@@ -8,6 +8,7 @@ internal enum MarkdownParser {
         var text: ArraySlice<Scalar>
         var padding = 0
         var terminated: Bool
+        var endsInsideCode = false
 
         var indentation: Int {
             var columns = padding
@@ -56,22 +57,38 @@ internal enum MarkdownParser {
         var delimiter: Scalar
     }
 
-    static func parse(_ source: String) -> [MarkdownBlock] {
+    static func parse(_ source: String, mentionsEveryone: Bool) -> [MarkdownBlock] {
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .replacingOccurrences(of: "\0", with: "\u{FFFD}")
         let scalars = Array(normalized.unicodeScalars)
         var lines: [Line] = []
         var start = 0
+        let code =
+            mentionsEveryone && normalized.utf8.contains(0x0A)
+            ? EveryoneMention.codeRanges(in: normalized) : []
+        var codeIndex = 0
+        var lineEndOffset = -1
         for index in scalars.indices where scalars[index] == "\n" {
-            lines.append(Line(text: scalars[start..<index], terminated: true))
+            let text = scalars[start..<index]
+            var endsInsideCode = false
+            if !code.isEmpty {
+                lineEndOffset += 1 + text.reduce(0) { $0 + ($1.value > 0xFFFF ? 2 : 1) }
+                while codeIndex < code.count, NSMaxRange(code[codeIndex]) <= lineEndOffset {
+                    codeIndex += 1
+                }
+                endsInsideCode =
+                    codeIndex < code.count && NSLocationInRange(lineEndOffset, code[codeIndex])
+            }
+            lines.append(Line(text: text, terminated: true, endsInsideCode: endsInsideCode))
             start = index + 1
         }
         if start < scalars.count { lines.append(Line(text: scalars[start...], terminated: false)) }
         var hasMarkup = InlineParser.hasEscapedPunctuation(source)
-        let parsed = blocks(lines, depth: 0, hasMarkup: &hasMarkup)
+        let parsed = blocks(
+            lines, depth: 0, mentionsEveryone: mentionsEveryone, hasMarkup: &hasMarkup)
         if hasMarkup { return parsed }
-        let content = InlineParser.plain(source)
+        let content = InlineParser.plain(source, mentionsEveryone: mentionsEveryone)
         return content.isEmpty ? [] : [.paragraph(content)]
     }
 
@@ -153,9 +170,9 @@ internal enum MarkdownParser {
         return marker.orderedStart == nil || marker.orderedStart == 1
     }
 
-    private static func blocks(_ lines: [Line], depth: Int, hasMarkup: inout Bool)
-        -> [MarkdownBlock]
-    {
+    private static func blocks(
+        _ lines: [Line], depth: Int, mentionsEveryone: Bool, hasMarkup: inout Bool
+    ) -> [MarkdownBlock] {
         var result: [MarkdownBlock] = []
         var position = 0
         while position < lines.count {
@@ -248,7 +265,10 @@ internal enum MarkdownParser {
                         itemLines.append(line)
                         position += 1
                     }
-                    items.append(blocks(itemLines, depth: depth + 1, hasMarkup: &hasMarkup))
+                    items.append(
+                        blocks(
+                            itemLines, depth: depth + 1, mentionsEveryone: mentionsEveryone,
+                            hasMarkup: &hasMarkup))
                 }
                 result.append(.list(orderedStart: first.orderedStart, items: items))
                 continue
@@ -263,9 +283,13 @@ internal enum MarkdownParser {
                 { end -= 1 }
                 paragraph.append(contentsOf: trimmed[..<end])
                 position += 1
-            } while position < lines.count && !lines[position].isBlank
+            } while position < lines.count
+                && (!lines[position].isBlank || lines[position].endsInsideCode)
                 && !interruptsParagraph(lines[position])
-            result.append(.paragraph(InlineParser.parse(paragraph, hasMarkup: &hasMarkup)))
+            result.append(
+                .paragraph(
+                    InlineParser.parse(
+                        paragraph, mentionsEveryone: mentionsEveryone, hasMarkup: &hasMarkup)))
         }
         return result
     }

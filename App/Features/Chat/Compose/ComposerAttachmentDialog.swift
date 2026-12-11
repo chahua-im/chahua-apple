@@ -26,6 +26,8 @@ struct ComposerAttachmentDialog: View {
     let onSubmit: () async -> Bool
     let onCancel: () async throws -> Void
     nonisolated var onSearchMembers: ComposerMemberSearch? = nil
+    var canMentionEveryone = false
+    var everyoneName: String? = nil
     var isEditing = false
     var allowsCaption = true
     var allowsPhotos = true
@@ -119,6 +121,7 @@ struct ComposerAttachmentDialog: View {
                 if allowsCaption {
                     ComposerMentionSuggestions(
                         input: input, wireText: text, isEnabled: canEditCaption,
+                        canMentionEveryone: canMentionEveryone,
                         search: onSearchMembers
                     )
                     if let linkPreviews {
@@ -180,9 +183,13 @@ struct ComposerAttachmentDialog: View {
             Text("Your caption and attachments are still here. \(cancellationError ?? "")")
         }
         .onAppear {
-            input.receiveExternalText(text)
+            input.receiveExternalText(text, everyoneName: everyoneName)
         }
-        .onChange(of: text) { _, value in input.receiveExternalText(value) }
+        .onChange(of: text) { _, value in
+            input.receiveExternalText(value, everyoneName: everyoneName)
+        }
+        .onChange(of: everyoneName) { _, name in input.receiveExternalText(text, everyoneName: name)
+        }
         .onKeyPress(.escape) {
             guard isEditing, !input.isComposing, !isSubmitting else { return .ignored }
             input.settleNativeInput()
@@ -297,6 +304,10 @@ struct ComposerAttachmentDialog: View {
                     else { return .ignored }
                     keyboardSubmit()
                     return .handled
+                }
+                .onKeyPress(keys: [.tab]) { press in
+                    guard press.modifiers.isEmpty else { return .ignored }
+                    return mentionKey(.accept)
                 }
                 .onKeyPress(.upArrow) { mentionKey(.up) }
                 .onKeyPress(.downArrow) { mentionKey(.down) }
