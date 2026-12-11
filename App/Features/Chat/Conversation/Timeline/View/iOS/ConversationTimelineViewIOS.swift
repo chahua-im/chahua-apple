@@ -124,7 +124,7 @@
                     model.state.history == .notDownloaded && !model.rows.isEmpty
                         ? "Offline · No messages downloaded" : "Offline", retry: true)
             } else if model.state.historyConnection == .refreshing {
-                statusBanner("Reconnecting…", loading: true)
+                statusBanner("Refreshing messages…", loading: true)
             } else if model.state.reconciliationFailed {
                 statusBanner("Couldn’t refresh messages.", retry: true)
             } else if let connectionMessage {

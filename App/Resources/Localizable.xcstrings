@@ -14946,6 +14946,23 @@
         }
       }
     },
+    "Refreshing messages…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在刷新消息…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重新整理訊息…"
+          }
+        }
+      }
+    },
     "Refreshing…" : {
       "localizations" : {
         "zh-Hans" : {

@@ -180,7 +180,7 @@
                     action: AppLanguage.localized("Retry"), loading: false)
             } else if showsTable, state.historyConnection == .refreshing {
                 historyStatus.configure(
-                    text: AppLanguage.localized("Reconnecting…"), action: nil, loading: true)
+                    text: AppLanguage.localized("Refreshing messages…"), action: nil, loading: true)
             } else if showsTable, state.reconciliationFailed {
                 historyStatus.configure(
                     text: AppLanguage.localized("Couldn’t refresh messages."),
