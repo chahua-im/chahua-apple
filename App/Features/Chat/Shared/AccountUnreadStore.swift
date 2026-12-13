@@ -380,7 +380,7 @@ final class AccountUnreadStore {
                 } catch {
                     guard request == epoch, !Task.isCancelled else { return }
                     flight.removeAll()
-                    dirty.formUnion(batch.filter { !revoked.contains($0.chatId) })
+                    dirty.formUnion(batch.filter { !self.revoked.contains($0.chatId) })
                     for key in batch { resolve(key, with: .failure(error)) }
                     AppDiagnostics.shared.record(
                         .realtime, "unread states \(AppDiagnostics.failure(error))")
@@ -947,7 +947,7 @@ final class AccountUnreadStore {
                     invalidate(key)
                 } else {
                     touch(key, repair: false)
-                    patch(key) { $0.muted = effectiveMute($0, now: now) }
+                    patch(key) { $0.muted = self.effectiveMute($0, now: now) }
                 }
             }
             scheduleExpiry()

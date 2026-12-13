@@ -127,6 +127,12 @@
                         })
                     XCTAssertEqual(
                         previous.accessibilityLabel, AppLanguage.localized("Previous actions"))
+                    try await Task.sleep(for: .milliseconds(30))
+                    attachSurface(
+                        window: window,
+                        name: "\(Int(size.width))pt-\(style == .dark ? "dark" : "light")-page2")
+                    // A preferences notification can rebuild the grid during the await.
+                    // Measure the button attached to the current panel.
                     let recall = try XCTUnwrap(
                         buttons(in: controller.view).first {
                             $0.accessibilityLabel == MessageMenuAction.delete.label()
@@ -136,13 +142,11 @@
                     XCTAssertLessThanOrEqual(
                         recallLabel.bounds.height, ceil(recallLabel.font.lineHeight) + 1)
                     try assertGridGeometry(in: controller.view)
-                    try await Task.sleep(for: .milliseconds(30))
-                    attachSurface(
-                        window: window,
-                        name: "\(Int(size.width))pt-\(style == .dark ? "dark" : "light")-page2")
                     let recallFrame = recall.convert(recall.bounds, to: controller.view)
                     XCTAssertTrue(
-                        controller.view.bounds.insetBy(dx: 16, dy: 16).contains(recallFrame))
+                        controller.view.bounds.insetBy(dx: 16, dy: 16).contains(recallFrame),
+                        "Recall frame \(recallFrame) outside menu margins in \(controller.view.bounds)"
+                    )
                     var ancestor = recall.superview
                     while let current = ancestor {
                         XCTAssertFalse(current is UIScrollView)

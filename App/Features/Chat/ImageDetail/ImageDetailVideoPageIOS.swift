@@ -494,7 +494,7 @@
             let generation = playbackGeneration
             player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) {
                 [weak self, weak player, weak item] finished in
-                Task { @MainActor in
+                Task { @MainActor [weak self, weak player, weak item] in
                     guard let self, let player, let item,
                         self.playbackGeneration == generation, self.player === player,
                         player.currentItem === item, self.loopSeekPending

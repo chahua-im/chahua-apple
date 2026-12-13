@@ -57,7 +57,7 @@ final class ShareExtensionModel: ObservableObject {
     }
 
     private let providers: [NSItemProvider]
-    private let makeSession: () throws -> (token: String, api: any ChahuaAPIClient)?
+    private let makeSession: @MainActor () throws -> (token: String, api: any ChahuaAPIClient)?
     private var temporaryFiles = ShareTemporaryFiles()
     private var api: (any ChahuaAPIClient)?
     private var contentAcquired = false
@@ -80,17 +80,19 @@ final class ShareExtensionModel: ObservableObject {
 
     init(
         extensionItems: [NSExtensionItem],
-        makeSession: @escaping () throws -> (token: String, api: any ChahuaAPIClient)? = {
-            guard
-                let token = try SharedSessionCredentials.loadToken()?.trimmingCharacters(
-                    in: .whitespacesAndNewlines), !token.isEmpty
-            else { return nil }
-            return (
-                token,
-                ChahuaClient(
-                    configuration: try ShareExtensionConfiguration.apiConfiguration, token: token)
-            )
-        }
+        makeSession: @escaping @MainActor () throws -> (token: String, api: any ChahuaAPIClient)? =
+            {
+                guard
+                    let token = try SharedSessionCredentials.loadToken()?.trimmingCharacters(
+                        in: .whitespacesAndNewlines), !token.isEmpty
+                else { return nil }
+                return (
+                    token,
+                    ChahuaClient(
+                        configuration: try ShareExtensionConfiguration.apiConfiguration,
+                        token: token)
+                )
+            }
     ) {
         providers = extensionItems.flatMap { $0.attachments ?? [] }
         self.makeSession = makeSession

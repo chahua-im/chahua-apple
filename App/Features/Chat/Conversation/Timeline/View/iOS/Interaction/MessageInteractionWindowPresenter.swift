@@ -987,17 +987,15 @@
                 y: contentRect.midY - height / 2,
                 width: MessageMenuLayout.actionIcon, height: MessageMenuLayout.actionIcon)
         }
-        override func imageRect(forContentRect contentRect: CGRect) -> CGRect {
-            guard isGridAction else { return super.imageRect(forContentRect: contentRect) }
-            return MessageMenuLayout.symbolRect(
-                for: currentImage?.size ?? .zero, in: gridIconBox(in: contentRect))
-        }
-        override func titleRect(forContentRect contentRect: CGRect) -> CGRect {
-            guard isGridAction else { return super.titleRect(forContentRect: contentRect) }
-            return CGRect(
-                x: contentRect.minX + 1,
-                y: gridIconBox(in: contentRect).maxY + MessageMenuLayout.labelGap,
-                width: max(0, contentRect.width - 2), height: MessageMenuLayout.labelLineHeight)
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard isGridAction else { return }
+            let box = gridIconBox(in: bounds)
+            imageView?.frame = MessageMenuLayout.symbolRect(
+                for: currentImage?.size ?? .zero, in: box)
+            titleLabel?.frame = CGRect(
+                x: bounds.minX + 1, y: box.maxY + MessageMenuLayout.labelGap,
+                width: max(0, bounds.width - 2), height: MessageMenuLayout.labelLineHeight)
         }
         override func didUpdateFocus(
             in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator

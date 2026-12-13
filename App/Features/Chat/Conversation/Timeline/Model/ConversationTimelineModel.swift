@@ -1354,7 +1354,7 @@ final class ConversationTimelineModel: ObservableObject {
                     message.id == end
                 else { continue }
                 nextEnd = ends.next()
-                if visibleEnd.map { end > $0.id } ?? true, isPendingReadEligible(message) {
+                if visibleEnd.map({ end > $0.id }) ?? true, isPendingReadEligible(message) {
                     visibleEnd = message
                 }
             }

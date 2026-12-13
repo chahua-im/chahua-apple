@@ -22,12 +22,14 @@ enum SplitDetailDestination: Hashable {
     }
 }
 
+typealias PushSplitDetail = @MainActor @Sendable (SplitDetailDestination) -> Void
+
 private struct PushSplitDetailKey: EnvironmentKey {
-    static let defaultValue: (@MainActor (SplitDetailDestination) -> Void)? = nil
+    static let defaultValue: PushSplitDetail? = nil
 }
 
 extension EnvironmentValues {
-    var pushSplitDetail: (@MainActor (SplitDetailDestination) -> Void)? {
+    var pushSplitDetail: PushSplitDetail? {
         get { self[PushSplitDetailKey.self] }
         set { self[PushSplitDetailKey.self] = newValue }
     }

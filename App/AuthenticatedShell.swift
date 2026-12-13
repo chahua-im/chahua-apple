@@ -550,6 +550,7 @@ struct AuthenticatedShell: View {
                 }
             #endif
         } detail: { isSplit in
+            let pushFromRoot: PushSplitDetail = splitDetailPush(from: nil)
             ChatInspectorLayout(
                 isPresented: sidePanelPresentation,
                 freezesPresentation: groupExitGuard.isProtected,
@@ -560,7 +561,7 @@ struct AuthenticatedShell: View {
                         #if os(iOS)
                             .modifier(ChatKeyboardSafeArea())
                         #endif
-                        .environment(\.pushSplitDetail, splitDetailPush(from: nil))
+                        .environment(\.pushSplitDetail, pushFromRoot)
                         .navigationDestination(for: DetailRoute.self) { route in
                             splitDetailPage(route, isSplit: isSplit)
                                 #if os(iOS)
@@ -592,9 +593,7 @@ struct AuthenticatedShell: View {
 
     /// Bind pushes to the page and conversation that created them. A delayed
     /// message lookup must not reopen the previous chat after sidebar selection.
-    private func splitDetailPush(from source: DetailRoute?)
-        -> @MainActor (SplitDetailDestination) -> Void
-    {
+    private func splitDetailPush(from source: DetailRoute?) -> PushSplitDetail {
         let conversation = selectedConversationID
         return { destination in
             guard !isSigningOut else { return }
