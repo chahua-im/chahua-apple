@@ -216,6 +216,54 @@ final class AccountUnreadStoreTests: XCTestCase {
         XCTAssertEqual(store.value(scope)?.hasUnreadReaction, true)
     }
 
+    func testRecallDeductsKnownArrivalsOnceAndRepairsOnlyUncertainScopes() async throws {
+        let live = ConversationRef(chatId: "1")
+        let capped = ConversationRef(chatId: "2")
+        let thread = ConversationRef(chatId: "1", threadId: MessageID(4))
+        let initial = [
+            state(live, unread: 0, cursor: 5), state(capped, unread: 1000),
+            state(thread, unread: 3, cursor: 8),
+        ]
+        let ready = expectation(description: "Base states available")
+        let repaired = expectation(description: "Uncertain scopes repaired together")
+        var requests = [[ConversationRef]]()
+        let store = AccountUnreadStore(
+            snapshot: { _ in
+                .init(
+                    sharedRevision: 1, personalRevision: 1, complete: true, collections: [],
+                    contributions: initial)
+            },
+            selection: { scopes in
+                requests.append(scopes)
+                repaired.fulfill()
+                return .init(
+                    sharedRevision: 2, personalRevision: 2,
+                    states: [
+                        self.state(capped, unread: 999), self.state(thread, unread: 3, cursor: 7),
+                    ])
+            },
+            publishStates: { updates in
+                if updates.contains(where: { $0.state == initial[1] }) { ready.fulfill() }
+            }, publishBadges: { _ in })
+        defer { store.reset() }
+        store.begin()
+        store.negotiate(active: true, canRepair: true)
+        await fulfillment(of: [ready], timeout: 2)
+        let message = try TimelineTestFixtures.message(id: 20, chatID: "1", senderID: 2, at: 20)
+        store.message(message, appeared: true, replay: false, memberVisible: true, uid: 1)
+        XCTAssertEqual(store.value(live)?.unreadMessageCount, 1)
+        store.delete(live, ids: [message.id])
+        store.delete(live, ids: [message.id])
+        store.message(message, appeared: true, replay: false, memberVisible: true, uid: 1)
+        XCTAssertEqual(store.value(live)?.unreadMessageCount, 0)
+        XCTAssertTrue(store.isReady(live))
+        store.delete(capped, ids: [MessageID(99)])
+        store.delete(thread, ids: [MessageID(8)])
+        XCTAssertEqual(store.value(capped)?.unreadMessageCount, 1000)
+        await fulfillment(of: [repaired], timeout: 2)
+        XCTAssertEqual(requests.map { Set($0) }, [Set([capped, thread])])
+    }
+
     func testBadgesUseSeparateMainBackTabAndArchivePolicies() async throws {
         let count = expectation(description: "conversation badges")
         let messages = expectation(description: "message badges")

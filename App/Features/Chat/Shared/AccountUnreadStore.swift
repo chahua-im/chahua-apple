@@ -682,27 +682,57 @@ final class AccountUnreadStore {
         guard mode == .active, !revoked.contains(key.chatId), key.threadId == nil || tracks(key)
         else { return }
         var journal = activity[key] ?? .init()
-        journal.deleted.formUnion(ids)
-        for id in ids { journal.arrivals.removeValue(forKey: id) }
+        let state = states[key]
+        var changed = false
+        var removed: Int64 = 0
+        var uncertain = false
+        for id in ids where journal.deleted.insert(id).inserted {
+            changed = true
+            let arrival = journal.arrivals.removeValue(forKey: id)
+            if arrival?.counted == true {
+                removed += 1
+            } else if let state,
+                state.lastReadMessageId == id || Self.after(id, state.lastReadMessageId)
+            {
+                uncertain = true
+            }
+        }
+        guard changed else { return }
         journal.reactions = journal.reactions.filter { !ids.contains($0.key.message) }
         limit(&journal)
         activity[key] = journal
-        guard let state = states[key], !state.hasUnreadReaction,
-            !ids.contains(where: {
-                state.lastReadMessageId == $0 || Self.after($0, state.lastReadMessageId)
-            })
-        else {
+        guard let state else {
             invalidate(key)
             return
         }
+        // Never subtract a snapshot-only arrival or infer a count from ID gaps.
+        // An absolute cursor or attention flag can change independently on recall.
+        let exact =
+            !journal.limited && state.unreadMessageCount < Self.maximum
+            && state.unreadMessageCount == Self.counted(journal) + removed
+        let repair =
+            uncertain || state.hasUnreadReaction
+            || (removed > 0 && (!exact || state.hasUnreadMention))
+        touch(key, repair: repair)
+        if exact && removed > 0 {
+            patch(key) { $0.count -= removed }
+        }
+        scheduleRepair()
     }
 
-    func bulkDelete(_ payload: BulkDeletedPayload, repliesOnly: Bool = false) {
-        guard mode == .active else { return }
+    func bulkDelete(_ payload: BulkDeletedPayload) {
+        guard mode == .active, !revoked.contains(payload.chatId) else { return }
+        // Member cleanup emits partial ID batches before the server has repaired
+        // cursors. Its completion can carry just the affected roots and no IDs.
+        guard payload.complete != false else { return }
         let ids = Set(payload.messageIds)
-        if !repliesOnly { delete(.init(chatId: payload.chatId), ids: ids) }
+        func reconcile(_ key: ConversationRef) {
+            if ids.isEmpty { invalidate(key) } else { delete(key, ids: ids) }
+        }
+        reconcile(.init(chatId: payload.chatId))
         for root in payload.threadRootIds ?? [] {
-            delete(.init(chatId: payload.chatId, threadId: root), ids: ids)
+            let key = ConversationRef(chatId: payload.chatId, threadId: root)
+            if tracks(key) { reconcile(key) }
         }
     }
 

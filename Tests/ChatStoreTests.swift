@@ -472,6 +472,95 @@ final class ChatStoreTests: XCTestCase {
         await assertNoLegacyLists(api)
     }
 
+    func testSyncReplyDeletionRepairsOnlyItsThreadThenBatchesCleanup() async throws {
+        let api = FakeChatAPI()
+        let (store, _, cache, db) = try await makeDurableReadStore(api: api)
+        defer { store.reset() }
+        let rows = try (1...39).map { id in
+            nativeThreadFixture(try ScopeTestFixtures.thread(chatID: "1", id: UInt64(id)))
+        }
+        let parent = nativeChatFixture(chat(id: "1"))
+        await api.setDifferenceResults([
+            .success(difference("B", reset: "noBaseline")),
+            .success(difference("installed", complete: true, chats: [parent], threads: rows)),
+        ])
+        await store.refreshConversationListsAfterReconnect()
+        XCTAssertEqual(store.state.threads.count, 39)
+        try await cache.resetSyncChat(chatID: "1", cursor: "base", purge: false)
+        store.beginMessageSyncAttempt(1, socket: RealtimeTestSocket())
+        try await store.startMessageSync()
+        let first = ConversationRef(chatId: "1", threadId: MessageID(1))
+        let remaining = (2...39).map {
+            ConversationRef(chatId: "1", threadId: MessageID(UInt64($0)))
+        }
+        await api.setEntryResults([
+            .success(.init(sharedRevision: 2, personalRevision: 1, removed: [first])),
+            .success(
+                .init(sharedRevision: 3, personalRevision: 1, chats: [parent], removed: remaining)),
+        ])
+        let repaired = expectation(description: "Deleted last reply removes only its thread")
+        let cleaned = expectation(description: "Completed cleanup removes remaining threads")
+        let observation = store.$state.map(\.threads.count).removeDuplicates().sink { count in
+            if count == 38 { repaired.fulfill() }
+            if count == 0 { cleaned.fulfill() }
+        }
+        defer { observation.cancel() }
+        try await store.applyMessageSync(
+            .messageSyncBatch(
+                .init(
+                    chatID: "1", from: "base", to: "deleted",
+                    changes: [.delete(messageID: MessageID(500), threadRootID: MessageID(1))])),
+            currentUserID: 1)
+        await fulfillment(of: [repaired], timeout: 3)
+        let firstRequests = await api.entrySelections
+        XCTAssertEqual(firstRequests, [[first]])
+        await store.applyRealtimeEvent(
+            .messagesBulkDeleted(.init(chatId: "1", messageIds: [MessageID(2)], complete: false)),
+            currentUserID: 1)
+        let recalled = store.state.threads.first { $0.threadRootMessage.id == MessageID(2) }
+        XCTAssertEqual(recalled?.threadRootMessage.isDeleted, true)
+        await store.applyRealtimeEvent(
+            .messagesBulkDeleted(
+                .init(
+                    chatId: "1", messageIds: [], complete: true,
+                    threadRootIds: remaining.compactMap(\.threadId))), currentUserID: 1)
+        await fulfillment(of: [cleaned], timeout: 3)
+        let requests = await api.entrySelections
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(Set(requests.last ?? []), Set(remaining + [.init(chatId: "1")]))
+        let saved = try await durableListState(db)
+        XCTAssertEqual(saved.installedToken, "installed")
+    }
+
+    func testNativeRowRepairsDeduplicateAndContinueAfterFailedBatch() async throws {
+        let api = FakeChatAPI()
+        let (store, _, _, _) = try await makeDurableReadStore(api: api)
+        defer { store.reset() }
+        await api.setDifferenceResults([
+            .success(difference("B", reset: "noBaseline")),
+            .success(difference("installed", complete: true)),
+        ])
+        await store.refreshConversationListsAfterReconnect()
+        await api.setEntryResults([.failure(APIError.unavailable)])
+        for id in Array(1...101) + [1, 2] {
+            await store.applyRealtimeEvent(
+                .threadMembershipChanged(.init(threadRootId: String(id), chatId: "1")),
+                currentUserID: 1)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while await api.entrySelections.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let requests = await api.entrySelections
+        XCTAssertEqual(requests.map(\.count), [100, 1])
+        XCTAssertEqual(
+            Set(requests.flatMap { $0 }),
+            Set(
+                (1...101).map {
+                    ConversationRef(chatId: "1", threadId: MessageID(UInt64($0)))
+                }))
+    }
+
     func testNativeHeldPageCannotPublishAfterAccountReset() async throws {
         let api = FakeChatAPI()
         let (store, _, cache, db) = try await makeDurableReadStore(api: api)

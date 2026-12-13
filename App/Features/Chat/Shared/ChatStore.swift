@@ -293,6 +293,7 @@ final class ChatStore: ObservableObject {
     private var membershipRevision = 0
     private var rowRevisions: [ConversationKey: Int] = [:]
     private var rowTasks: [ConversationKey: Task<Void, Never>] = [:]
+    private var nativeRowTask: Task<Void, Never>?
     private var dirtyRows = Set<ConversationKey>()
     private var stateFallbackTask: Task<Void, Never>?
     private var stateFallbackGeneration = 0
@@ -735,7 +736,9 @@ final class ChatStore: ObservableObject {
         conversationMessages.apply(.messageUpdated(message))
         pins.applyRealtimeEvent(.messageUpdated(message))
         receivePreview(message, isNew: false)
-        if !conversationStateReady(chatID: message.chatId, threadID: message.replyRootId) {
+        if unreadSync.mode != .active,
+            !conversationStateReady(chatID: message.chatId, threadID: message.replyRootId)
+        {
             reconcileRow(.init(chatID: message.chatId, threadID: message.replyRootId))
         }
         refreshVisibleActivity(
@@ -749,8 +752,10 @@ final class ChatStore: ObservableObject {
         drafts.redactReplyTargets([message.id], chatID: message.chatId)
         conversationMessages.apply(.messageDeleted(redacted))
         pins.applyRealtimeEvent(.messageDeleted(redacted))
-        receivePreview(redacted, isNew: false)
-        reconcileRow(.init(chatID: message.chatId, threadID: message.replyRootId))
+        let root = message.replyRootId.flatMap(MessageID.init)
+        applyDeletedPreviews(
+            chatID: message.chatId, ids: [message.id], roots: root.map { [$0] } ?? [],
+            includesMain: root == nil, complete: true)
     }
 
     private func deletedContentProjection(_ message: MessageResponse) -> MessageResponse? {
@@ -854,6 +859,7 @@ final class ChatStore: ObservableObject {
         outgoingQueue.setDispatchAuthorized(authorized)
         if !authorized {
             cancelAccountListSync()
+            cancelRowRepairs()
             refreshGeneration += 1
             for refresh in refreshTasks.values { refresh.task.cancel() }
             refreshTasks.removeAll()
@@ -949,9 +955,7 @@ final class ChatStore: ObservableObject {
         for task in listHydrationTasks.values { task.cancel() }
         cancelAccountListSync()
         listHydrationTasks.removeAll()
-        for task in rowTasks.values { task.cancel() }
-        rowTasks.removeAll()
-        dirtyRows.removeAll()
+        cancelRowRepairs()
         dirtyLists.removeAll()
         invalidationTask?.cancel()
         invalidationTask = nil
@@ -1197,6 +1201,7 @@ final class ChatStore: ObservableObject {
         accountListSerial += 1
         let serial = accountListSerial
         let requestGeneration = generation
+        let pendingRows = nativeRowTask
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -1205,10 +1210,12 @@ final class ChatStore: ObservableObject {
                     accountListRequestStarted = false
                     accountListIgnoresPath = false
                     accountListRequestedScopes.removeAll()
+                    scheduleNativeRows()
                 }
             }
             do {
                 try await Task.sleep(for: .milliseconds(250))
+                await pendingRows?.value
                 repeat {
                     try requireAccountListPass(serial, generation: requestGeneration)
                     accountListDirty = false
@@ -2305,12 +2312,79 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    private func cancelRowRepairs() {
+        nativeRowTask?.cancel()
+        nativeRowTask = nil
+        for task in rowTasks.values { task.cancel() }
+        rowTasks.removeAll()
+        dirtyRows.removeAll()
+    }
+
+    // Selective writes and difference pages share one account-wide revision. A list
+    // pass waits for the current batch and resumes pending repairs after it finishes.
+    private func scheduleNativeRows() {
+        guard listDifferenceSupported == true, let historyCache, canFetchHistory,
+            nativeRowTask == nil, accountListTask == nil, !dirtyRows.isEmpty
+        else { return }
+        let expected = generation
+        let refresh = refreshGeneration
+        nativeRowTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if generation == expected, refreshGeneration == refresh { nativeRowTask = nil }
+            }
+            var conflicts = 0
+            while !dirtyRows.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard generation == expected, refreshGeneration == refresh, canFetchHistory,
+                    accountListTask == nil
+                else { return }
+                let keys = Array(
+                    dirtyRows.lazy.filter {
+                        self.localStateWrites[$0] == nil && self.rowTasks[$0] == nil
+                    }.prefix(100))
+                guard !keys.isEmpty else { return }
+                dirtyRows.subtract(keys)
+                do {
+                    let committed = try await reconcileNativeRows(
+                        keys, cache: historyCache, generation: expected, refresh: refresh)
+                    guard generation == expected, refreshGeneration == refresh, !Task.isCancelled
+                    else { return }
+                    if committed {
+                        conflicts = 0
+                        updateTimelineReadStates()
+                    } else {
+                        conflicts += 1
+                        if conflicts >= 2 {
+                            // Recover from the durable cursor instead of retrying a stale
+                            // selection indefinitely. New invalidations remain queued.
+                            invalidateChatList()
+                            return
+                        }
+                        dirtyRows.formUnion(keys)
+                    }
+                } catch {
+                    guard generation == expected, refreshGeneration == refresh, !Task.isCancelled
+                    else { return }
+                    if case APIError.invalidToken = error {
+                        await onInvalidToken()
+                        return
+                    }
+                }
+            }
+        }
+    }
+
     /// Identifier-filtered reads reconcile only rows whose membership/preview is unknown.
     private func reconcileRow(_ key: ConversationKey) {
         dirtyRows.insert(key)
         rowRevisions[key, default: 0] += 1
         listStateRevision += 1
         guard canFetchHistory, rowTasks[key] == nil else { return }
+        if listDifferenceSupported == true {
+            scheduleNativeRows()
+            return
+        }
         let requestGeneration = generation
         let currentRefresh = refreshGeneration
         rowTasks[key] = Task { [weak self] in
@@ -2335,20 +2409,13 @@ final class ChatStore: ObservableObject {
                         return
                     }
                 }
+                if listDifferenceSupported == true {
+                    scheduleNativeRows()
+                    return
+                }
                 dirtyRows.remove(key)
                 let revision = rowRevisions[key, default: 0]
                 do {
-                    if listDifferenceSupported == true, let historyCache {
-                        if try await reconcileNativeRow(
-                            key, cache: historyCache, generation: requestGeneration,
-                            refresh: currentRefresh, revision: revision)
-                        {
-                            updateTimelineReadStates()
-                        } else {
-                            dirtyRows.insert(key)
-                        }
-                        continue
-                    }
                     let receiptVersion = listReadReceipts.snapshot()
                     let readVersion = readStateVersion
                     let settingsRevision = membershipSettingsRevision
@@ -2444,25 +2511,30 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    private func reconcileNativeRow(
-        _ key: ConversationKey, cache: AccountHistoryCache, generation expected: Int,
-        refresh: Int, revision: Int
+    private func reconcileNativeRows(
+        _ keys: [ConversationKey], cache: AccountHistoryCache, generation expected: Int,
+        refresh: Int
     ) async throws -> Bool {
         let token = try await cache.startListPage()
+        try Task.checkCancellation()
+        guard generation == expected, refreshGeneration == refresh, canFetchHistory,
+            keys.allSatisfy({ localStateWrites[$0] == nil })
+        else { return false }
         let receiptVersion = listReadReceipts.snapshot()
         let fence = nativeListFence(staging: false)
-        let reference = ConversationRef(
-            chatId: key.chatID, threadId: key.threadID.flatMap(MessageID.init))
-        let entries = try await apiClient.getEntries(conversations: [reference])
+        let revisions = keys.map { rowRevisions[$0] }
+        let selection = keys.map(unreadScope)
+        let entries = try await apiClient.getEntries(conversations: selection)
         let committed = try await cache.commitListEntries(
-            entries, requested: [reference], token: token
+            entries, requested: Set(selection), token: token
         ) {
             [weak self] in
             guard let self else { return false }
             return self.generation == expected && self.refreshGeneration == refresh
-                && self.canFetchHistory && self.rowRevisions[key] == revision
-                && self.localStateWrites[key] == nil
-                && self.nativeListFence(staging: false) == fence
+                && self.canFetchHistory && self.nativeListFence(staging: false) == fence
+                && zip(keys, revisions).allSatisfy { key, revision in
+                    self.rowRevisions[key] == revision && self.localStateWrites[key] == nil
+                }
         }
         guard generation == expected, refreshGeneration == refresh, !Task.isCancelled
         else { throw CancellationError() }
@@ -3155,7 +3227,14 @@ final class ChatStore: ObservableObject {
             conversationMessages.apply(normalized)
         case .messagesBulkDeleted(let payload):
             let ids = Set(payload.messageIds)
-            unreadSync.bulkDelete(payload, repliesOnly: !cache && payload.threadRootIds != nil)
+            // Sync deletes carry exactly one scope. A nil root means main, not
+            // an unscoped legacy bulk notification.
+            if cache {
+                unreadSync.bulkDelete(payload)
+            } else {
+                unreadSync.delete(
+                    .init(chatId: chatID, threadId: payload.threadRootIds?.first), ids: ids)
+            }
             discardDeletedReadTargets(chatID: chatID, ids: ids)
             for audio in outgoingQueue.acknowledgedPendingAudioMessages
             where audio.chatId == chatID && ids.contains(audio.id) {
@@ -3166,25 +3245,53 @@ final class ChatStore: ObservableObject {
             if cache { historyCache?.accept(event, fromSocket: true) }
             pins.applyRealtimeEvent(event)
             conversationMessages.apply(event)
-            if let current = chat(id: chatID), let preview = current.lastMessage,
-                ids.contains(preview.id)
-            {
-                install(current.withPreview(preview.redactedForDeletion()))
+            applyDeletedPreviews(
+                chatID: chatID, ids: ids,
+                roots: cache ? payload.threadRootIds : (payload.threadRootIds ?? []),
+                includesMain: cache || payload.threadRootIds == nil,
+                complete: payload.complete != false)
+            if cache && syncMode != .active && payload.complete != false {
+                scheduleRecovery(chatID: chatID)
             }
-            reconcileRow(.init(chatID: chatID))
-            for item in state.threads + state.archivedThreads where item.chatId == chatID {
-                let root =
-                    ids.contains(item.threadRootMessage.id)
-                    ? item.threadRootMessage.redactedForDeletion() : item.threadRootMessage
-                let reply = item.lastReply.map {
-                    ids.contains($0.id) ? $0.redactedForDeletion() : $0
-                }
-                install(item.withActivity(root: root, lastReply: reply))
-                reconcileRow(item.conversationKey)
-            }
-            if cache && syncMode != .active { scheduleRecovery(chatID: chatID) }
         default:
             break
+        }
+    }
+
+    private func applyDeletedPreviews(
+        chatID: String, ids: Set<MessageID>, roots: [MessageID]?, includesMain: Bool, complete: Bool
+    ) {
+        let main = chat(id: chatID)
+        let replacesMain = main?.lastMessage.map { ids.contains($0.id) } == true
+        if replacesMain, let main, let preview = main.lastMessage {
+            install(main.withPreview(preview.redactedForDeletion()))
+        }
+        // Partial cleanup frames redact immediately; the final frame supplies
+        // the complete affected root set, possibly with no message IDs.
+        if complete && includesMain && (replacesMain || ids.isEmpty || unreadSync.mode != .active) {
+            reconcileRow(.init(chatID: chatID))
+        }
+        let affected = roots.map { Set($0) }
+        for item in [state.threads, state.archivedThreads].joined() where item.chatId == chatID {
+            let root = item.threadRootMessage
+            let deletedRoot = ids.contains(root.id)
+            let deletedReply = item.lastReply.map { ids.contains($0.id) } == true
+            if deletedRoot || deletedReply {
+                install(
+                    item.withActivity(
+                        root: deletedRoot ? root.redactedForDeletion() : root,
+                        lastReply: deletedReply
+                            ? item.lastReply?.redactedForDeletion() : item.lastReply))
+            }
+            // Only old bulk events without scope information need the loaded-list fallback.
+            guard complete, deletedRoot || deletedReply || (affected?.contains(root.id) ?? true)
+            else { continue }
+            reconcileRow(item.conversationKey)
+            if !includesMain, root.isDeleted, main?.lastReadMessageId == root.id {
+                // Removing the last reply can also hide a previously recalled root.
+                unreadSync.invalidate(.init(chatId: chatID))
+                reconcileRow(.init(chatID: chatID))
+            }
         }
     }
 
@@ -3248,8 +3355,9 @@ final class ChatStore: ObservableObject {
             conversationMessages.apply(.messageUpdated(updated))
             pins.applyRealtimeEvent(.messageUpdated(updated))
             receivePreview(updated, isNew: false)
-            if !conversationStateReady(
-                chatID: updated.chatId, threadID: updated.replyRootId?.description)
+            if unreadSync.mode != .active,
+                !conversationStateReady(
+                    chatID: updated.chatId, threadID: updated.replyRootId?.description)
             {
                 reconcileRow(
                     .init(chatID: updated.chatId, threadID: updated.replyRootId?.description))
@@ -6251,9 +6359,7 @@ final class ChatStore: ObservableObject {
         stateFallbackTask = nil
         fallbackKeys.removeAll()
         readFenceReconciliations.removeAll()
-        for task in rowTasks.values { task.cancel() }
-        rowTasks.removeAll()
-        dirtyRows.removeAll()
+        cancelRowRepairs()
         refreshGeneration += 1
         for refresh in refreshTasks.values { refresh.task.cancel() }
         refreshTasks.removeAll()
