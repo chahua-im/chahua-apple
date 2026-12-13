@@ -77,7 +77,9 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
     /// Opens with the current HTTP session JWT and sends only the authentication frame.
     /// The lifecycle owner publishes its latest app state after opening completes.
     /// An existing refresh is shared, but opening a socket never starts a refresh.
-    public func openRealtimeConnection() async throws -> any RealtimeConnection {
+    public func openRealtimeConnection(unreadSync: Int? = nil) async throws
+        -> any RealtimeConnection
+    {
         let generation = sessionGeneration
         guard sessionAuthorized else { throw CancellationError() }
         var connection: URLSessionRealtimeConnection?
@@ -90,7 +92,7 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
             let opened = URLSessionRealtimeConnection(socket: socket)
             connection = opened
             socket.resume()
-            try await opened.authenticate(ticket: token, messageSync: 1)
+            try await opened.authenticate(ticket: token, messageSync: 1, unreadSync: unreadSync)
             try checkSession(generation)
             return opened
         } catch {

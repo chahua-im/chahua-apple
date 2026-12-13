@@ -206,7 +206,7 @@ final class RealtimeCoordinator: ObservableObject {
             do {
                 // Opening authenticates only. Read activity after the asynchronous
                 // handshake so a focus change during opening cannot advertise active.
-                let socket = try await provider.openRealtimeConnection()
+                let socket = try await provider.openRealtimeConnection(unreadSync: nil)
                 guard generation == currentGeneration, !Task.isCancelled else {
                     await socket.close()
                     return

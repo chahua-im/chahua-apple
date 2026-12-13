@@ -252,6 +252,136 @@ final class ChahuaAPITests: XCTestCase {
         XCTAssertEqual(result.removed, [keys[1]])
     }
 
+    func testUnreadSnapshotPostsExclusiveBoundaryAndDecodesFirstAndLaterPages() async throws {
+        let requests = RequestRecorder()
+        StubURLProtocol.handler = { request in
+            requests.append(request)
+            if requests.values.count == 1 {
+                return (
+                    200,
+                    """
+                    {"sharedRevision":"9007199254740993","personalRevision":"9007199254740994",
+                     "complete":false,"nextAfter":{"chatId":"42","threadId":"9223372036854775807"},
+                     "collections":[{"category":"thread","archived":true,"muted":false,
+                       "unreadMessageCount":0,"unreadConversationCount":0,
+                       "badgeConversationCount":1,"hasUnreadMention":false,"hasUnreadReaction":true}],
+                     "contributions":[{"chatId":"42","threadId":"9223372036854775807",
+                       "category":"thread","archived":true,"muted":false,"subscribed":true,
+                       "lastReadMessageId":null,"reactionsReadAt":null,"unreadMessageCount":0,
+                       "hasUnreadMention":false,"hasUnreadReaction":true}]}
+                    """
+                )
+            }
+            return (
+                200,
+                """
+                {"sharedRevision":"9007199254740995","personalRevision":"9007199254740996",
+                 "complete":true,"contributions":[]}
+                """
+            )
+        }
+        let client: any ChahuaAPIClient = ChahuaClient(
+            configuration: .init(baseURL: URL(string: "https://api.example")!),
+            token: "candidate", session: testSession())
+        let first = try await client.getUnreadSnapshot(limit: nil, after: nil)
+        let boundary = try XCTUnwrap(first.nextAfter)
+        let last = try await client.getUnreadSnapshot(limit: 20, after: boundary)
+        XCTAssertFalse(first.complete)
+        XCTAssertEqual(first.sharedRevision, 9_007_199_254_740_993)
+        XCTAssertEqual(first.personalRevision, 9_007_199_254_740_994)
+        XCTAssertEqual(first.collections?.first?.badgeConversationCount, 1)
+        XCTAssertEqual(first.collections?.first?.unreadConversationCount, 0)
+        XCTAssertEqual(first.contributions.first?.conversation, boundary)
+        XCTAssertEqual(first.contributions.first?.subscribed, true)
+        XCTAssertEqual(first.contributions.first?.hasUnreadReaction, true)
+        XCTAssertNil(first.contributions.first?.lastReadMessageId)
+        XCTAssertTrue(last.complete)
+        XCTAssertNil(last.nextAfter)
+        XCTAssertNil(last.collections)
+        XCTAssertEqual(last.contributions, [])
+        XCTAssertEqual(requests.values.map(\.httpMethod), ["POST", "POST"])
+        XCTAssertEqual(
+            requests.values.map { $0.url?.path },
+            ["/chats/unread-snapshot", "/chats/unread-snapshot"])
+        let bodies = try requests.values.map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: requestBody($0)) as? [String: Any])
+        }
+        XCTAssertTrue(bodies[0].isEmpty)
+        XCTAssertEqual(bodies[1]["limit"] as? Int, 20)
+        XCTAssertEqual(
+            bodies[1]["after"] as? [String: String],
+            ["chatId": "42", "threadId": "9223372036854775807"])
+    }
+
+    func testSelectiveUnreadStatesAndAdvanceReadPostDistinctWireShapes() async throws {
+        let requests = RequestRecorder()
+        StubURLProtocol.handler = { request in
+            requests.append(request)
+            switch request.url?.path {
+            case "/chats/unread-states":
+                return (
+                    200,
+                    """
+                    {"sharedRevision":"3","personalRevision":"9007199254740993","states":[
+                      {"chatId":"42","category":"dm","archived":false,"muted":true,
+                       "muteOverride":false,"mutedUntil":"2026-07-01T00:00:00Z",
+                       "lastReadMessageId":"9007199254740993","reactionsReadAt":null,
+                       "unreadMessageCount":0,"hasUnreadMention":false,"hasUnreadReaction":false}]}
+                    """
+                )
+            case "/chats/advance-read":
+                return (
+                    200,
+                    """
+                    {"lastReadMessageId":"9223372036854775807","caughtUp":false,
+                     "personalRevision":"9007199254740995"}
+                    """
+                )
+            default: return (404, "")
+            }
+        }
+        let client: any ChahuaAPIClient = ChahuaClient(
+            configuration: .init(baseURL: URL(string: "https://api.example")!),
+            token: "candidate", session: testSession())
+        let main = ConversationRef(chatId: "42")
+        let thread = ConversationRef(chatId: "99", threadId: MessageID(9_007_199_254_740_993))
+        let states = try await client.getUnreadStates(conversations: [main, thread])
+        let progress = try await client.advanceRead(
+            conversation: thread, messageID: MessageID(9_007_199_254_740_994))
+
+        XCTAssertEqual(requests.values.map(\.httpMethod), ["POST", "POST"])
+        XCTAssertTrue(
+            requests.values.allSatisfy {
+                $0.value(forHTTPHeaderField: "Authorization") == "Bearer candidate"
+            })
+        let selection = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: requestBody(requests.values[0]))
+                as? [String: [[String: String]]])
+        XCTAssertEqual(
+            selection,
+            [
+                "conversations": [
+                    ["chatId": "42"], ["chatId": "99", "threadId": "9007199254740993"],
+                ]
+            ])
+        let advance = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: requestBody(requests.values[1])) as? [String: String]
+        )
+        XCTAssertEqual(
+            advance,
+            [
+                "chatId": "99", "threadId": "9007199254740993", "messageId": "9007199254740994",
+            ])
+        XCTAssertEqual(states.states.map(\.conversation), [main])
+        XCTAssertEqual(states.states.first?.unreadMessageCount, 0)
+        XCTAssertEqual(states.states.first?.muteOverride, false)
+        XCTAssertNotNil(states.states.first?.mutedUntil)
+        XCTAssertEqual(states.personalRevision, 9_007_199_254_740_993)
+        XCTAssertEqual(progress.lastReadMessageId, MessageID(UInt64(Int64.max)))
+        XCTAssertFalse(progress.caughtUp)
+        XCTAssertEqual(progress.personalRevision, 9_007_199_254_740_995)
+    }
+
     func testCreateRequestRoundTripsOmittedAttachmentIDsAndRejectsMalformedSelections() throws {
         let original = CreateMessageBody(
             messageType: .text, clientGeneratedId: "frozen", message: "text",

@@ -2956,7 +2956,8 @@ final class ChatStore: ObservableObject {
             .pinRemoved, .threadPinRemoved:
             break
         case .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
-            .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed, .unknown:
+            .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed, .unreadSyncHello,
+            .conversationReadStateChanged, .unknown:
             break
         }
     }

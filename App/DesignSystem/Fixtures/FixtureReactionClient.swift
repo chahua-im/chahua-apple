@@ -195,6 +195,20 @@
         func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
             throw Failure.unexpectedOperation
         }
+        func getUnreadSnapshot(limit: Int?, after: ConversationRef?) async throws
+            -> UnreadSnapshotResponse
+        {
+            throw Failure.unexpectedOperation
+        }
+        func getUnreadStates(conversations: [ConversationRef]) async throws -> UnreadStatesResponse
+        {
+            throw Failure.unexpectedOperation
+        }
+        func advanceRead(conversation: ConversationRef, messageID: MessageID) async throws
+            -> AdvanceReadResponse
+        {
+            throw Failure.unexpectedOperation
+        }
         func listChats(query: ListChatsQuery) async throws -> ListChatsResponse {
             throw Failure.unexpectedOperation
         }

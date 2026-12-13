@@ -195,13 +195,54 @@ extension ChahuaClient {
     }
 
     public func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
-        struct Selection: Encodable {
-            let conversations: [ConversationRef]
-        }
         var request = try HTTPRequestSpec.json(
-            .post, ["chats", "entries"], body: Selection(conversations: conversations))
+            .post, ["chats", "entries"], body: ConversationSelection(conversations: conversations))
         request.interactivePage = true
         return try await send(request, decoding: ConversationEntries.self)
+    }
+
+    public func getUnreadSnapshot(limit: Int? = nil, after: ConversationRef? = nil) async throws
+        -> UnreadSnapshotResponse
+    {
+        struct Page: Encodable {
+            let limit: Int?
+            let after: ConversationRef?
+        }
+        var request = try HTTPRequestSpec.json(
+            .post, ["chats", "unread-snapshot"], body: Page(limit: limit, after: after))
+        request.interactivePage = true
+        return try await send(request, decoding: UnreadSnapshotResponse.self)
+    }
+
+    public func getUnreadStates(conversations: [ConversationRef]) async throws
+        -> UnreadStatesResponse
+    {
+        try await send(
+            HTTPRequestSpec.json(
+                .post, ["chats", "unread-states"],
+                body: ConversationSelection(conversations: conversations)),
+            decoding: UnreadStatesResponse.self)
+    }
+
+    public func advanceRead(conversation: ConversationRef, messageID: MessageID) async throws
+        -> AdvanceReadResponse
+    {
+        struct Progress: Encodable {
+            let chatId: String
+            let threadId: MessageID?
+            let messageId: MessageID
+        }
+        return try await send(
+            HTTPRequestSpec.json(
+                .post, ["chats", "advance-read"],
+                body: Progress(
+                    chatId: conversation.chatId, threadId: conversation.threadId,
+                    messageId: messageID)),
+            decoding: AdvanceReadResponse.self)
+    }
+
+    private struct ConversationSelection: Encodable {
+        let conversations: [ConversationRef]
     }
 
     public func groupInfo(chatID: String) async throws -> GroupInfoResponse {

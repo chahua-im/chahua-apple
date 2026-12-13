@@ -2685,7 +2685,7 @@ final class ConversationTimelineModel: ObservableObject {
             .notificationExceptionsCleared, .groupSpeakingModeChanged, .memberSpeakingModeChanged,
             .membershipMessagePolicyChanged, .chatMembershipChanged, .chatSettingsChanged,
             .conversationUnread, .conversationUnreadError, .conversationStates,
-            .conversationStatesError,
+            .conversationStatesError, .conversationReadStateChanged, .unreadSyncHello,
             .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
             .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed,
             .pinAdded, .threadPinAdded, .pinRemoved, .threadPinRemoved, .stickerPackOrderUpdated,

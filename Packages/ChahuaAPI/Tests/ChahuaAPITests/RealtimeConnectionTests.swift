@@ -679,6 +679,34 @@ final class RealtimeConnectionTests: XCTestCase {
         }
     }
 
+    func testTicketUnreadSyncOptInRetainsMessageSyncAndDecodesConfirmation() async throws {
+        let server = try await RealtimeLoopbackServer.start()
+        do {
+            await server.setFrames([
+                .string(#"{"type":"messageSyncHello","payload":{"version":1}}"#),
+                .string(#"{"type":"unreadSyncHello","payload":{"version":1}}"#),
+            ])
+            let client: any RealtimeConnectionProviding = ChahuaClient(
+                configuration: .init(baseURL: await server.baseURL), token: "installed")
+            let connection = try await client.openRealtimeConnection(unreadSync: 1)
+            try await connection.sendPing(state: .active)
+            guard case .pong = try await connection.receive(),
+                case .messageSyncHello(1) = try await connection.receive(),
+                case .unreadSyncHello(1) = try await connection.receive()
+            else { throw APIError.unexpectedResponse }
+            let frames = await server.clientFrames
+            XCTAssertEqual(
+                frames.first,
+                .init(
+                    type: "auth", ticket: "installed", state: nil, messageSync: 1, unreadSync: 1))
+            await connection.close()
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+    }
+
     func testPresenceSnapshotsReachConsumerAndMalformedSnapshotClosesConnection() async throws {
         let server = try await RealtimeLoopbackServer.start()
         do {
@@ -953,7 +981,10 @@ private actor RealtimeLoopbackServer {
                     return
                 }
                 let auth = try JSONDecoder().decode(ClientFrame.self, from: authData)
-                guard authOpcode == 1, auth.type == "auth", let ticket = auth.ticket else {
+                let authObject = try JSONSerialization.jsonObject(with: authData) as? [String: Any]
+                guard authOpcode == 1, auth.type == "auth", let ticket = auth.ticket,
+                    (authObject?["unreadSync"] != nil) == (auth.unreadSync != nil)
+                else {
                     throw APIError.unexpectedResponse
                 }
                 authentications.append(ticket)
@@ -1055,6 +1086,7 @@ private actor RealtimeLoopbackServer {
         let ticket: String?
         let state: String?
         var messageSync: Int? = nil
+        var unreadSync: Int? = nil
         var requestId: UInt64? = nil
         var userIds: [Int32]? = nil
         var chatIds: [String]? = nil

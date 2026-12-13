@@ -309,11 +309,13 @@ final class RealtimeModelTests: XCTestCase {
         guard
             case .readReceiptChanged(let receipt) = try event(
                 "readReceiptChanged",
-                #"{"chatId":"42","readerUid":17,"threadRootId":"9007199254740993"}"#
+                #"{"chatId":"42","readerUid":17,"threadRootId":"9007199254740993","peerLastReadMessageId":"9223372036854775807","personalRevision":"9007199254740994"}"#
             )
         else { return XCTFail("Expected scoped receipt") }
         XCTAssertEqual(receipt.readerUid, 17)
         XCTAssertEqual(receipt.threadRootId, largeMessageID)
+        XCTAssertEqual(receipt.peerLastReadMessageId, MessageID(UInt64(Int64.max)))
+        XCTAssertEqual(receipt.personalRevision, 9_007_199_254_740_994)
         guard
             case .threadMembershipChanged(let membership) = try event(
                 "threadMembershipChanged",
@@ -356,6 +358,17 @@ final class RealtimeModelTests: XCTestCase {
         else { return XCTFail("Expected main chat activity") }
         XCTAssertNil(mainChat.threadRootId)
         XCTAssertNil(mainChat.actorName)
+        XCTAssertNil(mainChat.reaction)
+        for added in [false, true] {
+            guard
+                case .notification(let reaction) = try event(
+                    "notification",
+                    #"{"actorUid":3,"chatId":"42","messageId":"9","notificationType":"reaction","reaction":{"added":\#(added),"createdAt":"1970-01-01T00:00:01.125Z"}}"#
+                )
+            else { return XCTFail("Expected enriched reaction") }
+            XCTAssertEqual(reaction.reaction?.added, added)
+            XCTAssertEqual(reaction.reaction?.createdAt, Date(timeIntervalSince1970: 1.125))
+        }
         XCTAssertThrowsError(
             try event(
                 "notification",
@@ -371,12 +384,66 @@ final class RealtimeModelTests: XCTestCase {
         XCTAssertNil(progress.privacyChanged)
         XCTAssertNil(progress.readerUid)
         XCTAssertNil(progress.threadRootId)
+        XCTAssertNil(progress.peerLastReadMessageId)
+        XCTAssertNil(progress.personalRevision)
         guard
             case .readReceiptChanged(let privacy) = try event(
                 "readReceiptChanged", #"{"chatId":"42","privacyChanged":true}"#)
         else { return XCTFail("Expected receipt privacy revocation") }
         XCTAssertEqual(privacy.chatId, "42")
         XCTAssertEqual(privacy.privacyChanged, true)
+    }
+
+    func testPersonalReadChangesDecodeFlattenedProgressAndAbsoluteMarkedUnread() throws {
+        let name = "conversationReadStateChanged"
+        guard
+            case .conversationReadStateChanged(let advance) = try event(
+                name,
+                #"{"change":{"kind":"advanced","chatId":"42","threadId":"9007199254740993","lastReadMessageId":"9223372036854775807","caughtUp":true,"personalRevision":"9007199254740994"}}"#
+            ), case .advanced(let conversation, let progress) = advance.change
+        else { return XCTFail("Expected read progress") }
+        XCTAssertEqual(conversation, .init(chatId: "42", threadId: largeMessageID))
+        XCTAssertEqual(progress.lastReadMessageId, MessageID(UInt64(Int64.max)))
+        XCTAssertTrue(progress.caughtUp)
+        XCTAssertEqual(progress.personalRevision, 9_007_199_254_740_994)
+
+        guard
+            case .conversationReadStateChanged(let marked) = try event(
+                name,
+                #"{"change":{"kind":"markedUnread","personalRevision":"9007199254740995","state":{"chatId":"42","category":"dm","archived":false,"muted":false,"lastReadMessageId":null,"reactionsReadAt":null,"unreadMessageCount":0,"hasUnreadMention":true,"hasUnreadReaction":false}}}"#
+            ), case .markedUnread(let state, let revision) = marked.change
+        else { return XCTFail("Expected absolute marked-unread state") }
+        XCTAssertEqual(state.conversation, .init(chatId: "42"))
+        XCTAssertTrue(state.hasUnreadMention)
+        XCTAssertNil(state.lastReadMessageId)
+        XCTAssertEqual(revision, 9_007_199_254_740_995)
+
+        guard
+            case .conversationReadStateChanged(let reactions) = try event(
+                name,
+                #"{"change":{"kind":"reactionsRead","chatId":"42","threadId":"9007199254740993","reactionsReadAt":"1970-01-01T00:00:01.125Z","hasUnreadReaction":true,"personalRevision":"9007199254740996"}}"#
+            ),
+            case .reactionsRead(let key, let date, let hasUnreadReaction, let reactionRevision) =
+                reactions.change
+        else { return XCTFail("Expected reaction progress") }
+        XCTAssertEqual(key, conversation)
+        XCTAssertEqual(date, Date(timeIntervalSince1970: 1.125))
+        XCTAssertTrue(hasUnreadReaction)
+        XCTAssertEqual(reactionRevision, 9_007_199_254_740_996)
+    }
+
+    func testUnreadSyncRejectsMalformedKnownFrames() throws {
+        XCTAssertThrowsError(try event("unreadSyncHello", #"{"version":"1"}"#))
+        XCTAssertThrowsError(
+            try event(
+                "conversationReadStateChanged",
+                #"{"change":{"kind":"advanced","chatId":"42","caughtUp":true,"personalRevision":"3"}}"#
+            ))
+        XCTAssertThrowsError(
+            try event(
+                "readReceiptChanged",
+                #"{"chatId":"42","peerLastReadMessageId":"9","personalRevision":9007199254740993}"#)
+        )
     }
 
     func testMessageVariantsPreserveOpaqueIDsAndOptionalContext() throws {

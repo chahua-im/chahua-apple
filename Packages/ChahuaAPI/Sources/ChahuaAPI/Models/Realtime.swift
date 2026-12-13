@@ -20,6 +20,7 @@ public enum RealtimeServerEvent: Decodable, Sendable {
     case messageSyncRevoked(chatID: String)
     case messageSyncPageResult(MessageSyncPageResult)
     case messageSyncResumed
+    case unreadSyncHello(Int)
     case notification(NotificationPayload)
     case presenceUpdate(PresenceUpdatePayload)
     case presenceSnapshot(PresenceSnapshotPayload)
@@ -27,6 +28,7 @@ public enum RealtimeServerEvent: Decodable, Sendable {
     case conversationUnreadError(ConversationUnreadErrorPayload)
     case conversationStates(ConversationStatesPayload)
     case conversationStatesError(ConversationUnreadErrorPayload)
+    case conversationReadStateChanged(ConversationReadStateChangedPayload)
     case threadUpdate(ThreadUpdatePayload)
     case threadMembershipChanged(ThreadMembershipChangedPayload)
     case chatArchiveStateChanged(ChatArchiveStateChangedPayload)
@@ -112,6 +114,10 @@ public enum RealtimeServerEvent: Decodable, Sendable {
         case "messageSyncResumed":
             _ = try container.nestedContainer(keyedBy: SyncPayloadKeys.self, forKey: .payload)
             self = .messageSyncResumed
+        case "unreadSyncHello":
+            let payload = try container.nestedContainer(
+                keyedBy: SyncPayloadKeys.self, forKey: .payload)
+            self = .unreadSyncHello(try payload.decode(Int.self, forKey: .version))
         case "notification":
             self = .notification(
                 try container.decode(NotificationPayload.self, forKey: .payload))
@@ -133,6 +139,9 @@ public enum RealtimeServerEvent: Decodable, Sendable {
         case "conversationStatesError":
             self = .conversationStatesError(
                 try container.decode(ConversationUnreadErrorPayload.self, forKey: .payload))
+        case "conversationReadStateChanged":
+            self = .conversationReadStateChanged(
+                try container.decode(ConversationReadStateChangedPayload.self, forKey: .payload))
         case "threadUpdate":
             self = .threadUpdate(try container.decode(ThreadUpdatePayload.self, forKey: .payload))
         case "threadMembershipChanged":
@@ -192,10 +201,12 @@ public struct NotificationPayload: Decodable, Sendable {
     public let messageId: MessageID
     public let notificationType: NotificationType
     public let threadRootId: MessageID?
+    public let reaction: ReactionChange?
 
     public init(
         actorName: String? = nil, actorUid: Int32, chatId: String, messageId: MessageID,
-        notificationType: NotificationType, threadRootId: MessageID? = nil
+        notificationType: NotificationType, threadRootId: MessageID? = nil,
+        reaction: ReactionChange? = nil
     ) {
         self.actorName = actorName
         self.actorUid = actorUid
@@ -203,6 +214,7 @@ public struct NotificationPayload: Decodable, Sendable {
         self.messageId = messageId
         self.notificationType = notificationType
         self.threadRootId = threadRootId
+        self.reaction = reaction
     }
 }
 
@@ -211,15 +223,27 @@ public struct ReadReceiptChangedPayload: Decodable, Sendable {
     public let privacyChanged: Bool?
     public let readerUid: Int32?
     public let threadRootId: MessageID?
+    /// Without a cursor this event only invalidates the cached receipt.
+    public let peerLastReadMessageId: MessageID?
+    private let revision: DecimalListRevision?
+    public var personalRevision: Int64? { revision?.wrappedValue }
+
+    private enum CodingKeys: String, CodingKey {
+        case chatId, privacyChanged, readerUid, threadRootId, peerLastReadMessageId
+        case revision = "personalRevision"
+    }
 
     public init(
         chatId: String, privacyChanged: Bool? = nil, readerUid: Int32? = nil,
-        threadRootId: MessageID? = nil
+        threadRootId: MessageID? = nil, peerLastReadMessageId: MessageID? = nil,
+        personalRevision: Int64? = nil
     ) {
         self.chatId = chatId
         self.privacyChanged = privacyChanged
         self.readerUid = readerUid
         self.threadRootId = threadRootId
+        self.peerLastReadMessageId = peerLastReadMessageId
+        self.revision = personalRevision.map(DecimalListRevision.init(wrappedValue:))
     }
 }
 

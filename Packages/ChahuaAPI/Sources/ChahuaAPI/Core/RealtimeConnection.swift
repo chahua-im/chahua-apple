@@ -30,7 +30,7 @@ public protocol RealtimeConnection: Sendable {
 public protocol RealtimeConnectionProviding: Sendable {
     /// Opens and sends authentication only. The caller must publish its current
     /// app state after this returns, then schedule stateful application pings.
-    func openRealtimeConnection() async throws -> any RealtimeConnection
+    func openRealtimeConnection(unreadSync: Int?) async throws -> any RealtimeConnection
 }
 
 /// A single consumer receives frames; sends may run alongside a suspended receive.
@@ -43,8 +43,8 @@ actor URLSessionRealtimeConnection: RealtimeConnection {
         self.socket = socket
     }
 
-    func authenticate(ticket: String, messageSync: Int?) async throws {
-        try await send(AuthFrame(ticket: ticket, messageSync: messageSync))
+    func authenticate(ticket: String, messageSync: Int?, unreadSync: Int?) async throws {
+        try await send(AuthFrame(ticket: ticket, messageSync: messageSync, unreadSync: unreadSync))
     }
 
     func receive() async throws -> RealtimeServerEvent {
@@ -150,6 +150,7 @@ actor URLSessionRealtimeConnection: RealtimeConnection {
         let type = "auth"
         let ticket: String
         let messageSync: Int?
+        let unreadSync: Int?
     }
 
     private struct MessageSyncResumeFrame: Encodable {

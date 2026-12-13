@@ -2132,7 +2132,7 @@ private actor RealtimeTestProvider: RealtimeConnectionProviding {
         self.results = results
         self.holdOpen = holdOpen
     }
-    func openRealtimeConnection() async throws -> any RealtimeConnection {
+    func openRealtimeConnection(unreadSync: Int?) async throws -> any RealtimeConnection {
         opens += 1
         let result = results.isEmpty ? .failure(APIError.unavailable) : results.removeFirst()
         if holdOpen { await withCheckedContinuation { openings.append($0) } }
@@ -2376,6 +2376,19 @@ private actor RealtimeTestHTTP: ChahuaAPIClient, SessionAuthenticating {
         return page
     }
     func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
+        throw APIError.unavailable
+    }
+    func getUnreadSnapshot(limit: Int?, after: ConversationRef?) async throws
+        -> UnreadSnapshotResponse
+    {
+        throw APIError.unavailable
+    }
+    func getUnreadStates(conversations: [ConversationRef]) async throws -> UnreadStatesResponse {
+        throw APIError.unavailable
+    }
+    func advanceRead(conversation: ConversationRef, messageID: MessageID) async throws
+        -> AdvanceReadResponse
+    {
         throw APIError.unavailable
     }
     func listChats(query: ListChatsQuery) async throws -> ListChatsResponse {

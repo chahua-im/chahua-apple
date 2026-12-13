@@ -7187,7 +7187,7 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
         authenticatedProfile = profile
     }
 
-    func openRealtimeConnection() async throws -> any RealtimeConnection {
+    func openRealtimeConnection(unreadSync: Int?) async throws -> any RealtimeConnection {
         throw APIError.unavailable
     }
 
@@ -7967,6 +7967,22 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
         entrySelections.append(conversations)
         guard !entryResults.isEmpty else { throw APIError.unavailable }
         return try entryResults.removeFirst().get()
+    }
+
+    func getUnreadSnapshot(limit: Int?, after: ConversationRef?) async throws
+        -> UnreadSnapshotResponse
+    {
+        throw APIError.unavailable
+    }
+
+    func getUnreadStates(conversations: [ConversationRef]) async throws -> UnreadStatesResponse {
+        throw APIError.unavailable
+    }
+
+    func advanceRead(conversation: ConversationRef, messageID: MessageID) async throws
+        -> AdvanceReadResponse
+    {
+        throw APIError.unavailable
     }
 
     func listChats(query: ListChatsQuery) async throws -> ListChatsResponse {

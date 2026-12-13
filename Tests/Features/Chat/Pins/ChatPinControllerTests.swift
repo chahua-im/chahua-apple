@@ -452,6 +452,19 @@ private actor HeldPinAPI: ChahuaAPIClient {
     func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
         throw APIError.unavailable
     }
+    func getUnreadSnapshot(limit: Int?, after: ConversationRef?) async throws
+        -> UnreadSnapshotResponse
+    {
+        throw APIError.unavailable
+    }
+    func getUnreadStates(conversations: [ConversationRef]) async throws -> UnreadStatesResponse {
+        throw APIError.unavailable
+    }
+    func advanceRead(conversation: ConversationRef, messageID: MessageID) async throws
+        -> AdvanceReadResponse
+    {
+        throw APIError.unavailable
+    }
     func listChats(query: ListChatsQuery) async throws -> ListChatsResponse {
         throw APIError.unavailable
     }
