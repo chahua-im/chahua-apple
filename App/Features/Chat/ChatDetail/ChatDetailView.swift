@@ -37,6 +37,8 @@ struct ChatDetailView: View {
         // invalidates the retained chat while a forwarded destination is open.
         @Environment(\.dismiss) private var dismiss
     #endif
+    @Environment(\.conversationReadRoute) private var readRoute
+    @Environment(\.isConversationReadCovered) private var isTimelineCovered
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(\.openUserProfile) private var openUserProfile
@@ -161,6 +163,7 @@ struct ChatDetailView: View {
         self.onOpenThread = onOpenThread
         requestedInitialPosition = initialPosition
         self.store = store
+        let readSessionRevision = store.sessionRevision
         _observation = StateObject(
             wrappedValue: ChatDetailObservation(
                 store: store, chatID: chat.id, threadID: threadID))
@@ -195,6 +198,9 @@ struct ChatDetailView: View {
                     canFetchHistory: { [weak store] in store?.canFetchHistory == true },
                     canRetryHistory: { [weak store] in store?.canRetryHistory() == true },
                     markRead: { messageID in
+                        guard store.sessionRevision == readSessionRevision,
+                            store.currentUserProfile?.uid == currentUserID
+                        else { throw CancellationError() }
                         try await store.recordAutomaticRead(
                             .init(chatID: chat.id, threadID: threadID), target: messageID)
                     },
@@ -259,7 +265,9 @@ struct ChatDetailView: View {
                         unreadCount: current.unreadCount,
                         lastReadMessageID: current.lastReadMessageId)
                 }
+                readRoute?.show(model)
                 store.registerTimeline(model)
+                model.setReadPresentationAvailable(!isReadCovered)
                 model.setReadTrackingActive(scenePhase == .active)
             }
             .task {
@@ -380,7 +388,11 @@ struct ChatDetailView: View {
             )
             .modifier(MessageActionFeedbackPresentation(feedback: $messageActionFeedback))
             .onChange(of: scenePhase) { _, phase in
-                model.setReadTrackingActive(isTimelineVisible && phase == .active)
+                model.setReadTrackingActive(
+                    isCurrentSession && isTimelineVisible && phase == .active)
+            }
+            .onChange(of: isReadCovered) { _, covered in
+                model.setReadPresentationAvailable(!covered)
             }
             .alert(
                 "Message actions",
@@ -811,6 +823,11 @@ struct ChatDetailView: View {
         return VoiceTimelineTarget(
             identity: identity, controllerID: ObjectIdentifier(controller),
             visibility: voiceVisibility)
+    }
+
+    private var isReadCovered: Bool {
+        isTimelineCovered || isVoiceHeaderCovered || hasVoiceCover || forwardRequest != nil
+            || reactionDetailsMessage != nil || systemMessageTarget != nil || recordRequest != nil
     }
 
     private var hasVoiceCover: Bool {
@@ -2148,6 +2165,33 @@ struct ChatDetailView: View {
         }
     }
 
+}
+
+extension EnvironmentValues {
+    @Entry var conversationReadRoute: ConversationReadRoute? = nil
+    @Entry var isConversationReadCovered = false
+}
+
+/// Owned by one navigation shell; opening another window is not leaving this route.
+@MainActor
+final class ConversationReadRoute {
+    private weak var current: ConversationTimelineModel?
+
+    func show(_ model: ConversationTimelineModel) {
+        if let previous = current, previous.currentUserID == model.currentUserID,
+            previous.chatID != model.chatID || previous.threadID != model.threadID
+        {
+            previous.leaveReadScope()
+        }
+        current = model
+    }
+
+    func leave(_ key: ConversationKey) {
+        guard let model = current, model.chatID == key.chatID, model.threadID == key.threadID
+        else { return }
+        current = nil
+        model.leaveReadScope()
+    }
 }
 
 /// SwiftUI disappearance also covers pushes. Close only when the detail's identity

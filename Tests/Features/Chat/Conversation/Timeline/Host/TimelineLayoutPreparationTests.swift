@@ -41,6 +41,33 @@ final class TimelineLayoutPreparationTests: XCTestCase {
         }
     }
 
+    func testTallMessageEndVisibilityUsesBubbleNotRowOrReactions() throws {
+        let message = try TimelineTestFixtures.message(
+            id: 1, senderID: 2, at: 1,
+            text: String(repeating: "Tall message with a separately visible reaction. ", count: 40),
+            fields: ["reactions": [["emoji": "👍", "count": 1, "reactedByMe": false]]])
+        let row = try XCTUnwrap(rows([message]).first { $0.messageID == message.id })
+        let prepared = try prepare(
+            [row], environment: .current(timelineWidth: 400),
+            cache: TimelineRowCache(currentUserID: 1, isThreadTimeline: false))
+        let layout = try XCTUnwrap(prepared[row.id]?.layout)
+        let bubble = try XCTUnwrap(layout.frame(for: .bubble))
+        let frame = CGRect(origin: CGPoint(x: 0, y: 100), size: layout.size)
+        let end = frame.minY + bubble.maxY
+        let bottomSlice = CGRect(x: 0, y: end - 20, width: 400, height: 20)
+        XCTAssertTrue(
+            layout.isMessageEndVisible(in: frame, viewport: bottomSlice),
+            "A tall bubble need not fit, and a hidden reaction below it does not block message reads."
+        )
+        XCTAssertFalse(
+            layout.isMessageEndVisible(in: frame, viewport: bottomSlice.offsetBy(dx: 0, dy: -1)),
+            "A bubble whose end is behind the composer does not count.")
+        let reaction = try XCTUnwrap(layout.reactionRegion(in: frame))
+        XCTAssertFalse(
+            layout.isMessageEndVisible(in: frame, viewport: reaction),
+            "A visible reaction does not prove the message end above the header was seen.")
+    }
+
     private func rows(_ messages: [MessageResponse]) -> [TimelineRow] {
         TimelineRowsBuilder(
             currentUserID: 1, calendar: Calendar(identifier: .gregorian)

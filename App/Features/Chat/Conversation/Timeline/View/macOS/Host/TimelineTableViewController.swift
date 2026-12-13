@@ -344,7 +344,10 @@
             guard !isTornDown else { return }
             isTornDown = true
             voiceReporter.target = nil
-            if model.selectionViewportSource === self { model.selectionViewportSource = nil }
+            if model.selectionViewportSource === self {
+                model.suspendReadViewport()
+                model.selectionViewportSource = nil
+            }
             cancellable = nil
             displayScheduler?.cancel()
             displayScheduler = nil
@@ -1180,14 +1183,20 @@
         override func viewDidAppear() {
             super.viewDidAppear()
             isDisappearing = false
+            reportReadVisibility()
             reportVoiceViewport()
             contextSource.start()
             updateVisibleMedia()
         }
 
+        override func viewWillDisappear() {
+            super.viewWillDisappear()
+            isDisappearing = true
+            model.suspendReadViewport()
+        }
+
         override func viewDidDisappear() {
             super.viewDidDisappear()
-            isDisappearing = true
             voiceReporter.report(false)
             contextSource.stop()
             tableView.enumerateAvailableRowViews { row, _ in
@@ -1345,6 +1354,21 @@
             voiceReporter.report(region: region, in: viewport)
         }
 
+        private var allowsReadTracking: Bool {
+            guard !isDisappearing, !view.isHiddenOrHasHiddenAncestor, let window = view.window
+            else { return false }
+            return window.isKeyWindow && window.attachedSheet == nil
+                && window.occlusionState.contains(.visible)
+        }
+
+        func reportReadVisibility() {
+            if allowsReadTracking {
+                reportViewport(reason: .layout)
+            } else {
+                model.suspendReadViewport()
+            }
+        }
+
         private func reportViewport(
             reason: TimelineViewportChangeReason, userScrollDelta: CGFloat? = nil
         ) {
@@ -1359,12 +1383,17 @@
             // not leave its dwell timer running while there is no usable area.
             let range = visibleRows(in: unobscured)
             var visibleMessageIDs: [MessageID] = []
+            var visibleMessageEndIDs: [MessageID] = []
             var visibleReactionMessageIDs: [MessageID] = []
             for index in range {
                 let frame = tableView.rect(ofRow: index)
                 guard let id = rows[index].messageID, unobscured.intersects(frame) else { continue }
                 visibleMessageIDs.append(id)
-                if let region = preparedRows[rows[index].id]?.layout.reactionRegion(in: frame) {
+                guard let layout = preparedRows[rows[index].id]?.layout else { continue }
+                if layout.isMessageEndVisible(in: frame, viewport: unobscured) {
+                    visibleMessageEndIDs.append(id)
+                }
+                if let region = layout.reactionRegion(in: frame) {
                     let intersection = region.intersection(unobscured)
                     if intersection.width > 0 && intersection.height > 0 {
                         visibleReactionMessageIDs.append(id)
@@ -1381,9 +1410,14 @@
                 distanceToBottom: maxTop - top,
                 height: unobscured.height,
                 visibleMessageIDs: visibleMessageIDs,
+                visibleMessageEndIDs: visibleMessageEndIDs,
+                allowsReadTracking: allowsReadTracking,
                 visibleReactionMessageIDs: visibleReactionMessageIDs,
+                scrollOffsetY: scrollView.documentVisibleRect.minY,
                 userScrollDelta: userScrollDelta)
             let revision = installedRevision
+            let windowRevision = installedWindowRevision
+            let requestID = model.updates.value.pendingScroll?.id
             let geometry = installedGeometry
             let environment = layoutEnvironment
             enqueueModelChange { host in
@@ -1391,10 +1425,16 @@
                 // before the handoff; never publish its old indices or geometry.
                 guard host.installedRevision == revision,
                     host.model.updates.value.revision == revision,
+                    host.installedWindowRevision == windowRevision,
+                    host.model.updates.value.windowRevision == windowRevision,
                     host.currentGeometry == geometry,
                     host.currentEnvironment == environment
                 else { return }
-                host.model.viewportDidChange(viewport, reason: reason, revision: revision)
+                var report = viewport
+                report.allowsReadTracking =
+                    report.allowsReadTracking && host.allowsReadTracking
+                    && host.model.updates.value.pendingScroll?.id == requestID
+                host.model.viewportDidChange(report, reason: reason, revision: revision)
             }
         }
     }

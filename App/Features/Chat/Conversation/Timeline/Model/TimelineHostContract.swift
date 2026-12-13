@@ -38,9 +38,15 @@ struct TimelineViewport: Equatable {
     /// Confirmed rows intersecting the unobscured viewport, in timeline order.
     /// Partial/tall rows count; rows wholly behind floating chrome do not.
     var visibleMessageIDs: [MessageID] = []
+    /// Confirmed bubbles with their bottom edge in the unobscured viewport, in timeline order.
+    var visibleMessageEndIDs: [MessageID] = []
+    /// Native window focus and visibility at the time of the measurement.
+    var allowsReadTracking = true
     /// Confirmed messages whose prepared reaction region has positive-area overlap
     /// with the unobscured viewport. Message-body visibility alone does not count.
     var visibleReactionMessageIDs: [MessageID] = []
+    /// Native position before clamping at either edge, including overscroll.
+    var scrollOffsetY: CGFloat?
     /// Movement measured in a native scroll callback, before any layout compensation.
     /// Nil when the host cannot measure it directly.
     var userScrollDelta: CGFloat?

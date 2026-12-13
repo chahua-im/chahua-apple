@@ -78,6 +78,7 @@ final class ConversationTimelineModel: ObservableObject {
     private let canFetchHistory: @MainActor () -> Bool
     private let canRetryHistory: @MainActor () -> Bool
     private let sleepBeforeSavedRefreshRetry: @MainActor (Duration) async throws -> Void
+    private let sleepBeforeReadDwell: @MainActor (Duration) async throws -> Void
     private var key: ConversationKey { .init(chatID: chatID, threadID: threadID) }
     private var historyCacheRevision: UInt64?
     private var historyPrivacyStamp: AccountHistoryCache.PrivacyStamp?
@@ -151,11 +152,14 @@ final class ConversationTimelineModel: ObservableObject {
     private var readWatermark: MessageID?
     private var readWatermarkRevision = 0
     private var readTrackingActive = false
-    private var lastReadBlock: String?
-    private var hasSentEntryRead = false
-    private var readCandidateID: MessageID?
+    private var readPresentationAvailable = true
+    private var pendingRead: MessageResponse?
+    // Freeze the departure's progress if a previous write is still in flight.
+    // Returning before that write completes does not promote new observations early.
+    private var leavingRead: MessageResponse?
     private var recordedReadTarget: MessageID?
-    private var readCandidateMature = false
+    private var inFlightReadTarget: MessageID?
+    private var readDwellComplete = false
     private var readDwellTask: Task<Void, Never>?
     private var readSendTask: Task<Void, Never>?
     let isGroupChat: Bool
@@ -203,6 +207,9 @@ final class ConversationTimelineModel: ObservableObject {
         sleepBeforeSavedRefreshRetry: @escaping @MainActor (Duration) async throws -> Void = {
             try await Task.sleep(for: $0)
         },
+        sleepBeforeReadDwell: @escaping @MainActor (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        },
         markRead: (@MainActor (MessageID) async throws -> Void)? = nil,
         fetchReadReceipt: (@MainActor (String?) async throws -> MessageID?)? = nil,
         fetchUnreadMentions: (@MainActor (String?) async throws -> UnreadMentionIDsResponse)? = nil,
@@ -223,6 +230,7 @@ final class ConversationTimelineModel: ObservableObject {
         self.canRetryHistory = canRetryHistory
         self.sleepBeforeSavedRefreshRetry = sleepBeforeSavedRefreshRetry
         self.messageStore = messageStore
+        self.sleepBeforeReadDwell = sleepBeforeReadDwell
         self.markRead = markRead
         self.fetchReadReceipt = fetchReadReceipt
         self.isGroupChat = isGroupChat
@@ -233,11 +241,12 @@ final class ConversationTimelineModel: ObservableObject {
             currentUserID: currentUserID, calendar: calendar,
             capturedReplyRedactedIDs: capturedReplyRedactedIDs)
         deletedIDs = messageStore.deletedMessageIDs(chatID: chatID)
-        // A final leave acknowledgement can outlive timeline observation. Keep the account
-        // fence subscribed until the model dies so it cannot write for a replacement login.
+        // Final read and reaction acknowledgements can outlive timeline observation.
+        // Retain the account fence until the model dies.
         accountResetObservation = messageStore.changes.sink { [weak self] change in
             guard case .reset = change, let self else { return }
             accountWasReset = true
+            discardPendingRead()
             setReadTrackingActive(false)
             resetUnreadActivity()
         }
@@ -382,7 +391,6 @@ final class ConversationTimelineModel: ObservableObject {
 
     /// Start a new request generation without blanking an already usable account window.
     func open(position: TimelineInitialPosition = .liveEdge) async {
-        lastReadBlock = nil
         let location =
             switch position {
             case .liveEdge: "latest"
@@ -415,6 +423,8 @@ final class ConversationTimelineModel: ObservableObject {
     }
 
     func invalidateCachedHistory() {
+        discardPendingRead()
+        recordedReadTarget = nil
         invalidateRequests()
         cancelReadReceipt(clear: true)
         resetUnreadActivity()
@@ -441,7 +451,7 @@ final class ConversationTimelineModel: ObservableObject {
             acknowledgingActivity && reactionSessionEntered
             && !accountWasReset && !window.isSaved && canFetchHistory()
         let pendingAck = reactionAckTask
-        setReadTrackingActive(false)
+        leaveReadScope()
         cancelReadReceipt(clear: true)
         resetUnreadActivity()
         invalidateRequests()
@@ -888,12 +898,9 @@ final class ConversationTimelineModel: ObservableObject {
         readWatermarkRevision &+= 1
         readWatermark = id
         lastReadMessageID = id
-        cancelReadCandidate()
-        // Retain the task until completion to serialize callbacks that ignore cancellation.
-        readSendTask?.cancel()
+        discardPendingRead()
         recordedReadTarget = nil
-        if historyCache != nil { viewportRevision = nil }
-        updateReadCandidate()
+        suspendReadViewport()
     }
 
     private var canTrackServerActivity: Bool {
@@ -928,20 +935,41 @@ final class ConversationTimelineModel: ObservableObject {
         } else {
             cancelReadReceipt(clear: false)
         }
-        cancelReadCandidate()
-        if active {
-            // Both hosts remeasure and report on every snapshot, even at the same revision.
-            viewportRevision = nil
-            updates.send(
-                .init(
-                    revision: snapshotRevision, windowRevision: windowRevision, rows: rows,
-                    animateFollowing: false, pendingScroll: pendingScroll))
-        } else {
-            // A callback may ignore cancellation; retain the task until it completes so
-            // reactivation can never issue overlapping writes.
-            readSendTask?.cancel()
-            viewportRevision = nil
+        suspendReadViewport()
+        viewportRevision = nil
+        if active { requestReadViewportMeasurement() }
+    }
+
+    /// A cover or focus loss stops observing and timing, but does not leave the conversation.
+    func setReadPresentationAvailable(_ available: Bool) {
+        guard readPresentationAvailable != available else { return }
+        readPresentationAvailable = available
+        suspendReadViewport()
+        if available, readTrackingActive { requestReadViewportMeasurement() }
+    }
+
+    func suspendReadViewport() {
+        lastViewport.allowsReadTracking = false
+        cancelReadDwell()
+    }
+
+    /// Returning to the list or replacing the current scope can flush a previously seen end.
+    func leaveReadScope() {
+        setReadTrackingActive(false)
+        if let pendingRead, isPendingReadEligible(pendingRead),
+            leavingRead.map({ pendingRead.id > $0.id }) ?? true
+        {
+            leavingRead = pendingRead
         }
+        pendingRead = nil
+        sendPendingRead()
+    }
+
+    private func requestReadViewportMeasurement() {
+        updates.send(
+            .init(
+                revision: snapshotRevision, windowRevision: windowRevision, rows: rows,
+                animateFollowing: false, pendingScroll: pendingScroll))
     }
 
     /// Reuse authoritative zeroes only until a scoped event or transport gap invalidates them.
@@ -1250,40 +1278,43 @@ final class ConversationTimelineModel: ObservableObject {
         }
     }
 
-    private func cancelReadCandidate() {
+    private func cancelReadDwell() {
         readDwellTask?.cancel()
         readDwellTask = nil
-        readCandidateID = nil
-        readCandidateMature = false
+        readDwellComplete = false
     }
 
-    private var visibleReadCandidate: MessageResponse? { visibleReadDecision.candidate }
+    private func discardPendingRead() {
+        cancelReadDwell()
+        pendingRead = nil
+        leavingRead = nil
+        inFlightReadTarget = nil
+        // Keep the task until it finishes so even a cancellation-ignoring sender cannot overlap.
+        readSendTask?.cancel()
+    }
 
-    private var visibleReadDecision: (candidate: MessageResponse?, blocked: String?) {
-        // A path loss does not demote this server baseline to disk. Persist
-        // ordinary visible reads; receipts and reaction activity still require HTTP.
-        guard readTrackingActive else { return (nil, "inactive") }
-        guard state.history == .server, !window.isSaved else { return (nil, "no-server-history") }
-        guard !accountWasReset, historyCache != nil || canFetchHistory(), markRead != nil,
-            observation != nil, state.content == .ready
-        else { return (nil, "not-ready") }
-        guard pendingScroll == nil, viewportRevision == snapshotRevision,
-            lastViewport.isValid(forRowCount: rows.count),
-            let first = lastViewport.firstVisibleIndex, let last = lastViewport.lastVisibleIndex
-        else { return (nil, "layout-pending") }
-        guard let candidateID = lastViewport.visibleMessageIDs.last else {
-            return (nil, "no-visible-message")
-        }
-        guard candidateID != threadRootID else { return (nil, "thread-root") }
-        for index in (first...last).reversed() {
-            guard case .message(let row) = rows[index], let message = row.entry.remoteMessage,
-                message.id == candidateID, message.id != recordedReadTarget,
-                !message.isDeleted, !deletedIDs.contains(message.id),
-                source.isPublishedReadTarget(message)
-            else { continue }
-            return isLaterThanWatermark(message) ? (message, nil) : (nil, "at-or-before-watermark")
-        }
-        return (nil, "ineligible-message")
+    private var canObserveReadViewport: Bool {
+        // Keep using an already verified server page during path loss; the store
+        // persists such reads offline. A disk-only page never supplies read progress.
+        readTrackingActive && readPresentationAvailable && lastViewport.allowsReadTracking
+            && state.history == .server && !window.isSaved && !accountWasReset
+            && (historyCache != nil || canFetchHistory()) && markRead != nil
+            && observation != nil && state.content == .ready && pendingScroll == nil
+            && viewportRevision == snapshotRevision && !lastViewport.visibleMessageIDs.isEmpty
+    }
+
+    private func isEligibleReadTarget(_ message: MessageResponse) -> Bool {
+        message.id != threadRootID && !message.isDeleted && !deletedIDs.contains(message.id)
+            && !messageStore.deletedMessageIDs(chatID: chatID).contains(message.id)
+            && acceptsServer(message) && source.isPublishedReadTarget(message)
+    }
+
+    private func isPendingReadEligible(_ message: MessageResponse) -> Bool {
+        !accountWasReset && historyCache?.accessRevoked(chatID) != true
+            && isEligibleReadTarget(message)
+            && (readWatermark.map { message.id > $0 } ?? true)
+            && (recordedReadTarget.map { message.id > $0 } ?? true)
+            && (inFlightReadTarget.map { message.id > $0 } ?? true)
     }
 
     private func traceRead(_ detail: @autoclosure () -> String) {
@@ -1292,87 +1323,121 @@ final class ConversationTimelineModel: ObservableObject {
         AppDiagnostics.shared.record(.timeline, "\(scope) \(detail())")
     }
 
-    private func isLaterThanWatermark(_ message: MessageResponse) -> Bool {
-        guard let readWatermark else { return true }
-        return message.id > readWatermark
-    }
-
     private func advanceReadWatermark(to id: MessageID) {
         if readWatermark.map({ id > $0 }) ?? true { readWatermark = id }
     }
 
-    private func updateReadCandidate() {
-        dismissVisibleActivityTargets()
-        let decision = visibleReadDecision
-        if lastReadBlock != decision.blocked {
-            lastReadBlock = decision.blocked
-            if let reason = decision.blocked {
-                traceRead(
-                    "read blocked=\(reason) visible=\(AppDiagnostics.message(lastViewport.visibleMessageIDs.last)) watermark=\(AppDiagnostics.message(readWatermark)) scrollPending=\(pendingScroll != nil)"
-                )
-            }
+    private func dropInvalidPendingRead() {
+        if let pendingRead, !isPendingReadEligible(pendingRead) {
+            self.pendingRead = nil
+            cancelReadDwell()
         }
-        guard let candidate = decision.candidate else {
-            cancelReadCandidate()
-            return
-        }
-        guard readCandidateID != candidate.id else { return }
-        cancelReadCandidate()
-        readCandidateID = candidate.id
-        if !hasSentEntryRead {
-            readCandidateMature = true
-            sendMatureReadCandidate()
-            return
-        }
-        let requestGeneration = generation
-        readDwellTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard let self, generation == requestGeneration,
-                readCandidateID == candidate.id, visibleReadCandidate?.id == candidate.id
-            else { return }
-            readDwellTask = nil
-            readCandidateMature = true
-            sendMatureReadCandidate()
+        if let leavingRead, !isPendingReadEligible(leavingRead) {
+            self.leavingRead = nil
         }
     }
 
-    private func sendMatureReadCandidate() {
-        guard readSendTask == nil, readCandidateMature, let markRead,
-            let candidate = visibleReadCandidate, candidate.id == readCandidateID
-        else { return }
-        let requestGeneration = generation
-        let watermarkRevision = readWatermarkRevision
-        readSendTask = Task { [weak self] in
-            do {
-                try Task.checkCancellation()
-                guard self?.generation == requestGeneration,
-                    self?.readCandidateID == candidate.id,
-                    self?.readWatermarkRevision == watermarkRevision,
-                    self?.visibleReadCandidate?.id == candidate.id
-                else { throw CancellationError() }
-                self?.hasSentEntryRead = true
-                self?.traceRead("read candidate=\(AppDiagnostics.message(candidate.id))")
-                try await markRead(candidate.id)
-                if self?.generation == requestGeneration,
-                    self?.readWatermarkRevision == watermarkRevision
+    private func updateReadCandidate() {
+        dismissVisibleActivityTargets()
+        dropInvalidPendingRead()
+        guard canObserveReadViewport else { return }
+
+        var visibleEnd: MessageResponse?
+        if !lastViewport.visibleMessageEndIDs.isEmpty,
+            let first = lastViewport.firstVisibleIndex, let last = lastViewport.lastVisibleIndex
+        {
+            var ends = lastViewport.visibleMessageEndIDs.reversed().makeIterator()
+            var nextEnd = ends.next()
+            for index in (first...last).reversed() {
+                guard let end = nextEnd else { break }
+                guard case .message(let row) = rows[index], let message = row.entry.remoteMessage,
+                    message.id == end
+                else { continue }
+                nextEnd = ends.next()
+                if visibleEnd.map { end > $0.id } ?? true, isPendingReadEligible(message) {
+                    visibleEnd = message
+                }
+            }
+        }
+        if let visibleEnd, pendingRead.map({ visibleEnd.id > $0.id }) ?? true {
+            pendingRead = visibleEnd
+        }
+        guard pendingRead != nil else { return }
+        // The newest message's end is the read edge, even if reactions, padding,
+        // or unconfirmed outgoing rows extend the native scroll view further.
+        if let visibleEnd, window.isAtLiveEdge, !membershipRefreshRequired,
+            !deferredCreates.values.contains(where: isEligibleReadTarget),
+            window.messages.last(where: isEligibleReadTarget)?.id == visibleEnd.id
+        {
+            cancelReadDwell()
+            readDwellComplete = true
+            sendPendingRead()
+            return
+        }
+        guard readDwellTask == nil, !readDwellComplete else { return }
+        let sleep = sleepBeforeReadDwell
+        readDwellTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            do { try await sleep(.seconds(1)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            readDwellTask = nil
+            guard canObserveReadViewport else { return }
+            readDwellComplete = true
+            sendPendingRead()
+        }
+    }
+
+    private func sendPendingRead() {
+        guard readSendTask == nil, leavingRead != nil || readDwellComplete, let markRead else {
+            return
+        }
+        // A final write must survive release of the detail, but not an account or unread reset.
+        readSendTask = Task { [self] in
+            defer {
+                readSendTask = nil
+                inFlightReadTarget = nil
+                sendPendingRead()
+            }
+            guard !Task.isCancelled else { return }
+            dropInvalidPendingRead()
+            let departure = leavingRead
+            var target = departure
+            leavingRead = nil
+            if readDwellComplete {
+                cancelReadDwell()
+                if canObserveReadViewport, let pendingRead,
+                    target.map({ pendingRead.id > $0.id }) ?? true
                 {
-                    if self?.historyCache != nil {
-                        self?.recordedReadTarget = candidate.id
-                    } else {
-                        self?.advanceReadWatermark(to: candidate.id)
-                        self?.dismissVisibleActivityTargets()
-                    }
+                    target = pendingRead
+                }
+            }
+            guard let target else { return }
+            inFlightReadTarget = target.id
+            dropInvalidPendingRead()
+            let watermarkRevision = readWatermarkRevision
+            do {
+                traceRead("read candidate=\(AppDiagnostics.message(target.id))")
+                try await markRead(target.id)
+                guard !Task.isCancelled, !accountWasReset,
+                    readWatermarkRevision == watermarkRevision
+                else { return }
+                if historyCache != nil {
+                    recordedReadTarget = target.id
+                } else {
+                    advanceReadWatermark(to: target.id)
+                    dismissVisibleActivityTargets()
                 }
             } catch {
-                self?.traceRead("read \(AppDiagnostics.failure(error))")
-                // A later viewport can retry; failures must not spin a write loop.
+                traceRead("read \(AppDiagnostics.failure(error))")
+                // Keep failed active progress for a fresh viewport or an actual departure,
+                // not for an automatic retry loop or a second attempt at the same departure.
+                if target.id != departure?.id, !Task.isCancelled, !accountWasReset,
+                    readWatermarkRevision == watermarkRevision,
+                    pendingRead.map({ target.id > $0.id }) ?? true
+                {
+                    pendingRead = target
+                }
             }
-            guard let self else { return }
-            readSendTask = nil
-            if !Task.isCancelled, generation == requestGeneration, readCandidateID == candidate.id {
-                cancelReadCandidate()
-            }
-            sendMatureReadCandidate()
         }
     }
 
@@ -1744,6 +1809,7 @@ final class ConversationTimelineModel: ObservableObject {
     }
 
     func userScrollBegan() {
+        cancelReadDwell()
         if window.isSaved {
             needsServerUnreadSeek = false
         } else {
@@ -1911,7 +1977,7 @@ final class ConversationTimelineModel: ObservableObject {
             selectionRange.present(nil)
             rangeScrollReference = nil
             selectionRange.edges = .init()
-            cancelReadCandidate()
+            cancelReadDwell()
             cancelReactionDwell()
         }
         guard revision == snapshotRevision, viewport.isValid(forRowCount: rows.count) else {
@@ -1919,6 +1985,14 @@ final class ConversationTimelineModel: ObservableObject {
         }
         canReuseLatestWindowAfterPendingChange = false
         let previousAnchorID = visibleAnchorID
+        if !viewport.allowsReadTracking
+            || lastViewport.visibleMessageIDs != viewport.visibleMessageIDs
+            || lastViewport.visibleMessageEndIDs != viewport.visibleMessageEndIDs
+            || (lastViewport.scrollOffsetY ?? lastViewport.distanceToTop)
+                != (viewport.scrollOffsetY ?? viewport.distanceToTop)
+        {
+            cancelReadDwell()
+        }
         lastViewport = viewport
         state.olderEdgeIsVisible =
             pendingScroll == nil && viewport.distanceToTop <= Self.pinnedToBottomTolerance
@@ -2529,6 +2603,7 @@ final class ConversationTimelineModel: ObservableObject {
             guard isGroupChat,
                 changedChatID == nil || changedChatID == chatID
             else { return }
+            dropInvalidPendingRead()
             // Root visibility can also redact embedded quotes in a thread.
             if threadID != nil {
                 if window.isSaved, hidesSavedMembership {
@@ -2559,7 +2634,7 @@ final class ConversationTimelineModel: ObservableObject {
             removeActivityTargets(hidden)
             resetUnreadActivity()
             refreshUnreadActivity()
-            cancelReadCandidate()
+            cancelReadDwell()
             publish()
         case .pendingChanged(let changedChatID):
             guard changedChatID == chatID else { return }
@@ -2774,7 +2849,6 @@ final class ConversationTimelineModel: ObservableObject {
         historyPrivacyStamp = nil
         windowSyncCertified = false
         unreadBeforeMessageID = nil
-        hasSentEntryRead = false
         deferredCreates.removeAll()
         preHistoryAcknowledgementKeys.removeAll()
         savedPeerTailKeys.removeAll()
@@ -2802,9 +2876,8 @@ final class ConversationTimelineModel: ObservableObject {
 
     private func invalidateRequests(keepingSavedRefreshRetryBudget: Bool = false) {
         canReuseLatestWindowAfterPendingChange = false
-        cancelReadCandidate()
+        cancelReadDwell()
         cancelReactionDwell()
-        readSendTask?.cancel()
         viewportRevision = nil
         generation &+= 1
         savedRefreshRetryTask?.cancel()
@@ -2888,7 +2961,6 @@ final class ConversationTimelineModel: ObservableObject {
                 prepareRangeCandidates()
                 refreshSelectionRange()
             }
-            cancelReadCandidate()
             cancelReactionDwell()
         }
         if let position { issueScroll(position) }
@@ -2990,7 +3062,7 @@ final class ConversationTimelineModel: ObservableObject {
     private func issueScroll(_ intent: TimelineScrollIntent) {
         selectionRange.clearDirection()
         rangeScrollReference = nil
-        cancelReadCandidate()
+        cancelReadDwell()
         cancelReactionDwell()
         viewportRevision = nil
         scrollRequestID &+= 1

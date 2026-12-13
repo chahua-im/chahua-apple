@@ -64,9 +64,13 @@
             notifications.addObserver(
                 self, selector: #selector(windowGeometryChanged(_:)),
                 name: NSWindow.didChangeBackingPropertiesNotification, object: nil)
-            notifications.addObserver(
-                self, selector: #selector(windowGeometryChanged(_:)),
-                name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+            for name in [
+                NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+                NSWindow.didResignKeyNotification, NSWindow.didEndSheetNotification,
+            ] {
+                notifications.addObserver(
+                    self, selector: #selector(readWindowChanged(_:)), name: name, object: nil)
+            }
             refreshSurface()
         }
 
@@ -161,6 +165,7 @@
             let hidesTable = !chromeView.showsTable
             if tableController.view.isHidden != hidesTable {
                 tableController.view.isHidden = hidesTable
+                tableController.reportReadVisibility()
                 tableController.reportVoiceViewport()
             }
             interactionController.refresh()
@@ -175,6 +180,7 @@
 
         private func surfaceWindowDidChange() {
             guard isViewLoaded, !isTornDown else { return }
+            tableController.reportReadVisibility()
             tableController.reportVoiceViewport()
             if view.window == nil {
                 interactionController.dismiss()
@@ -182,6 +188,14 @@
             } else {
                 requestRefresh()
             }
+        }
+
+        @objc private func readWindowChanged(_ notification: Notification) {
+            guard isViewLoaded, let window = notification.object as? NSWindow,
+                window === view.window
+            else { return }
+            tableController.reportReadVisibility()
+            tableController.reportVoiceViewport()
         }
 
         @objc private func windowGeometryChanged(_ notification: Notification) {

@@ -859,6 +859,7 @@ final class ConversationTimelineModelTests: XCTestCase {
         XCTAssertEqual(source.queries.count, 2)
         XCTAssertEqual(model.state.history, .server)
         reportVisible([MessageID(12)], to: model)
+        model.close()
         await fulfillment(of: [recorded], timeout: 3)
         let pending = try await local.pendingRead(key)
         XCTAssertEqual(pending?.target, MessageID(12))
@@ -2102,7 +2103,8 @@ final class ConversationTimelineModelTests: XCTestCase {
         let viewport = TimelineViewport(
             firstVisibleIndex: 0, lastVisibleIndex: model.rows.count - 1,
             distanceToTop: 0, distanceToBottom: 0, height: 600,
-            visibleMessageIDs: [MessageID(1), MessageID(2), MessageID(3)])
+            visibleMessageIDs: [MessageID(1), MessageID(2), MessageID(3)],
+            visibleMessageEndIDs: [MessageID(1), MessageID(2), MessageID(3)])
         model.viewportDidChange(viewport, reason: .layout, revision: model.updates.value.revision)
         XCTAssertFalse(
             model.state.live.followsLatest, "An unfinished reveal still owns navigation.")
@@ -2363,11 +2365,14 @@ final class ConversationTimelineModelTests: XCTestCase {
         model.close()
     }
 
-    func testNewerRemoteReadCursorSuppressesQueuedDwellDespiteOlderMetadata() async throws {
+    func testNewerRemoteReadCursorSuppressesQueuedProgressDespiteOlderMetadata() async throws {
         var marked: [MessageID] = []
         var releaseFirst: CheckedContinuation<Void, Never>?
+        let clock = ReadDwellClock()
+        defer { clock.finishAll() }
         let (model, source, _) = try makeModel(
             pages: [.success(try livePage(ids: 1...3))],
+            sleepBeforeReadDwell: clock.sleep,
             markRead: { id in
                 marked.append(id)
                 if id == MessageID(1) { await withCheckedContinuation { releaseFirst = $0 } }
@@ -2376,17 +2381,18 @@ final class ConversationTimelineModelTests: XCTestCase {
         await model.open()
         reportVisible([MessageID(1)], to: model)
         await source.drain()
+        clock.finishAll()
+        await source.drain()
         XCTAssertEqual(marked, [MessageID(1)])
-        reportVisible([MessageID(3)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
+        reportVisible([MessageID(3)], to: model, distanceToBottom: 0)
         model.updateReadState(unreadCount: 0, lastReadMessageID: MessageID(99))
         releaseFirst?.resume()
         await source.drain()
         XCTAssertEqual(marked, [MessageID(1)], "Remote progress invalidates mature queued work.")
 
         model.updateReadState(unreadCount: 2, lastReadMessageID: MessageID(1))
-        reportVisible([MessageID(3)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
+        reportVisible([MessageID(3)], to: model, distanceToBottom: 0)
+        await source.drain()
         XCTAssertEqual(
             marked, [MessageID(1)],
             "An older snapshot cannot erase authoritative progress outside the window.")
@@ -2399,14 +2405,14 @@ final class ConversationTimelineModelTests: XCTestCase {
             pages: [.success(try livePage(ids: 1...2))], markRead: { marked.append($0) })
         model.setReadTrackingActive(true)
         await model.open()
-        reportVisible([MessageID(1)], to: model)
+        reportVisible([MessageID(2)], to: model, distanceToBottom: 0)
         model.updateReadState(unreadCount: 0, lastReadMessageID: MessageID(99))
         await source.drain()
         XCTAssertTrue(marked.isEmpty, "A queued entry must revalidate newer authoritative state.")
         model.close()
     }
 
-    func testThreadRootDoesNotConsumeImmediateReadWithUnknownCursor() async throws {
+    func testThreadRootIsNotReadProgressButVisibleLiveReplyIsImmediate() async throws {
         var marked: [MessageID] = []
         let root = try TimelineTestFixtures.message(id: 1, at: 1)
         let reply = try TimelineTestFixtures.message(
@@ -2419,29 +2425,35 @@ final class ConversationTimelineModelTests: XCTestCase {
         reportVisible([MessageID(1)], to: model)
         await source.drain()
         XCTAssertTrue(marked.isEmpty, "The root belongs to the parent conversation's read scope.")
-        reportVisible([MessageID(2)], to: model)
+        reportVisible([MessageID(2)], to: model, distanceToBottom: 0)
         await source.drain()
-        XCTAssertEqual(marked, [MessageID(2)], "The first actual topic reply remains immediate.")
+        XCTAssertEqual(marked, [MessageID(2)], "The latest topic reply is immediately read.")
         model.close()
     }
 
-    func testExplicitUnreadResetAllowsRereadingWithoutMovingEntrySeparator() async throws {
+    func testExplicitUnreadResetAllowsFreshRereadingWithoutMovingEntrySeparator() async throws {
         var marked: [MessageID] = []
+        let clock = ReadDwellClock()
+        defer { clock.finishAll() }
         let (model, source, _) = try makeModel(
-            pages: [.success(try livePage(ids: 1...3))], markRead: { marked.append($0) })
+            pages: [.success(try livePage(ids: 1...3))],
+            sleepBeforeReadDwell: clock.sleep, markRead: { marked.append($0) })
         model.updateReadState(unreadCount: 2, lastReadMessageID: MessageID(1))
         model.setReadTrackingActive(true)
         await model.open(position: .unread(after: MessageID(1)))
         let boundary = try XCTUnwrap(model.rows.firstIndex { $0.id == .unreadSeparator })
         XCTAssertEqual(model.rows[boundary + 1].messageID, MessageID(2))
-        reportVisible([MessageID(3)], to: model)
+        reportVisible([MessageID(3)], to: model, distanceToBottom: 0)
         await source.drain()
         XCTAssertEqual(marked, [MessageID(3)])
         model.updateReadState(unreadCount: 0, lastReadMessageID: MessageID(3))
 
         model.resetReadWatermark(to: MessageID(1))
         model.updateReadState(unreadCount: 2, lastReadMessageID: MessageID(1))
-        try await Task.sleep(for: .milliseconds(600))
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(3)], "Reset discards the previous visibility.")
+        reportVisible([MessageID(3)], to: model, distanceToBottom: 0)
+        await source.drain()
         XCTAssertEqual(marked, [MessageID(3), MessageID(3)], "Explicit unread permits rereading.")
         XCTAssertEqual(
             model.rows[boundary + 1].messageID, MessageID(2),
@@ -2449,7 +2461,9 @@ final class ConversationTimelineModelTests: XCTestCase {
 
         model.resetReadWatermark(to: nil)
         reportVisible([MessageID(1)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
+        await source.drain()
+        clock.finishAll()
+        await source.drain()
         XCTAssertEqual(
             marked, [MessageID(3), MessageID(3), MessageID(1)],
             "A nil unread cursor permits reading from the beginning again.")
@@ -2459,8 +2473,11 @@ final class ConversationTimelineModelTests: XCTestCase {
     func testExplicitUnreadResetFencesLateInFlightReadCompletion() async throws {
         var marked: [MessageID] = []
         var releaseFirst: CheckedContinuation<Void, Never>?
+        let clock = ReadDwellClock()
+        defer { clock.finishAll() }
         let (model, source, _) = try makeModel(
             pages: [.success(try livePage(ids: 1...3))],
+            sleepBeforeReadDwell: clock.sleep,
             markRead: { id in
                 marked.append(id)
                 if marked.count == 1 { await withCheckedContinuation { releaseFirst = $0 } }
@@ -2468,21 +2485,23 @@ final class ConversationTimelineModelTests: XCTestCase {
         model.updateReadState(unreadCount: 2, lastReadMessageID: MessageID(1))
         model.setReadTrackingActive(true)
         await model.open()
-        reportVisible([MessageID(3)], to: model)
+        reportVisible([MessageID(3)], to: model, distanceToBottom: 0)
         await source.drain()
         XCTAssertEqual(marked, [MessageID(3)])
 
         model.resetReadWatermark(to: MessageID(1))
         reportVisible([MessageID(2)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
+        await source.drain()
+        clock.finishAll()
+        await source.drain()
         XCTAssertEqual(marked, [MessageID(3)], "The reset cannot overlap an in-flight callback.")
         releaseFirst?.resume()
         await source.drain()
         XCTAssertEqual(
             marked, [MessageID(3), MessageID(2)],
             "A pre-reset completion must not restore its superseded watermark.")
-        reportVisible([MessageID(3)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
+        reportVisible([MessageID(3)], to: model, distanceToBottom: 0)
+        await source.drain()
         XCTAssertEqual(marked, [MessageID(3), MessageID(2), MessageID(3)])
         model.close()
     }
@@ -2498,7 +2517,7 @@ final class ConversationTimelineModelTests: XCTestCase {
         model.resetReadWatermark(to: MessageID(1))
         source.release()
         await opening.value
-        reportVisible([MessageID(3)], to: model)
+        reportVisible([MessageID(3)], to: model, distanceToBottom: 0)
         await source.drain()
         XCTAssertEqual(
             marked, [MessageID(3)],
@@ -2506,28 +2525,31 @@ final class ConversationTimelineModelTests: XCTestCase {
         model.close()
     }
 
-    func testAccountResetPreventsOldModelFromStartingAnotherRead() async throws {
+    func testAccountResetFencesPendingAndInFlightReads() async throws {
         var marked: [MessageID] = []
         var releaseFirst: CheckedContinuation<Void, Never>?
         let (model, source, _) = try makeModel(
-            pages: [.success(try livePage(ids: 1...2)), .success(try livePage(ids: 1...2))],
+            pages: [.success(try livePage(ids: 1...1)), .success(try livePage(ids: 1...2))],
             markRead: { id in
                 marked.append(id)
                 if marked.count == 1 { await withCheckedContinuation { releaseFirst = $0 } }
             })
         model.setReadTrackingActive(true)
         await model.open()
-        reportVisible([MessageID(1)], to: model)
+        reportVisible([MessageID(1)], to: model, distanceToBottom: 0)
         await source.drain()
         XCTAssertEqual(marked, [MessageID(1)])
+        source.store.apply(.message(try TimelineTestFixtures.message(id: 2, at: 2)))
+        reportVisible([MessageID(2)], to: model, distanceToBottom: 0)
+        model.leaveReadScope()
         source.store.reset()
         releaseFirst?.resume()
         await source.drain()
         model.setReadTrackingActive(true)
         await model.open()
-        reportVisible([MessageID(2)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(marked, [MessageID(1)], "An old account model cannot resume read tracking.")
+        reportVisible([MessageID(2)], to: model, distanceToBottom: 0)
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(1)], "Account reset discards the queued leave flush.")
         model.close()
     }
 
@@ -2547,126 +2569,124 @@ final class ConversationTimelineModelTests: XCTestCase {
         model.setReadTrackingActive(true)
         await model.open(position: .unread(after: MessageID(99)))
         reportVisible([MessageID(1)], to: model)
+        model.close()
         await source.drain()
         XCTAssertEqual(
             marked, [MessageID(1)], "A frozen entry cursor cannot undo explicit unread on reentry.")
-        model.close()
     }
 
-    func testEntryReadIsImmediateThenDwellUsesStableVisibleCandidate()
-        async throws
-    {
+    func testHistoryDwellRestartsForMovementAndVisibleSetEvenAtSameMessageEnd() async throws {
         var marked: [MessageID] = []
-        let messages = [
-            try TimelineTestFixtures.message(id: 1, at: 1),
-            try TimelineTestFixtures.message(id: 2, at: 2),
-            try TimelineTestFixtures.message(id: 3, at: 3),
-            try TimelineTestFixtures.message(id: 4, at: 4),
-        ]
+        let clock = ReadDwellClock()
+        defer { clock.finishAll() }
         let (model, source, _) = try makeModel(
-            pages: [.success(try TimelineTestFixtures.page(messages))],
-            markRead: { marked.append($0) })
+            pages: [.success(try historyPage(ids: 1...4, newerCursor: MessageID(4)))],
+            sleepBeforeReadDwell: clock.sleep, markRead: { marked.append($0) })
         model.setReadTrackingActive(true)
-        await model.open()
-        reportVisible([], to: model)
+        await model.open(position: .message(MessageID(4)))
+        reportVisible(
+            [MessageID(2), MessageID(3), MessageID(4)], to: model,
+            distanceToBottom: 0)
         await source.drain()
-        XCTAssertTrue(marked.isEmpty, "Opening must not mark an unseen latest message.")
-        reportVisible([MessageID(1)], to: model)
+        XCTAssertTrue(marked.isEmpty, "The end of a history page is not the live bottom.")
+        XCTAssertEqual(clock.delays, [.seconds(1)])
+
+        reportVisible(
+            [MessageID(2), MessageID(3), MessageID(4)], to: model,
+            reason: .user, distanceToTop: 5_001)
         await source.drain()
-        XCTAssertEqual(
-            marked, [MessageID(1)], "The first eligible visible candidate bypasses dwell.")
-        reportVisible([MessageID(1), MessageID(2)], to: model)
-        try await Task.sleep(for: .milliseconds(300))
+        clock.finishNext()
+        await source.drain()
+        XCTAssertTrue(marked.isEmpty, "Movement inside the same rows restarts the pause.")
+
+        reportVisible([MessageID(3), MessageID(4)], to: model, distanceToTop: 5_001)
+        await source.drain()
+        clock.finishNext()
+        await source.drain()
+        XCTAssertTrue(marked.isEmpty, "Changing any visible message restarts the pause.")
+        XCTAssertEqual(clock.delays, [.seconds(1), .seconds(1), .seconds(1)])
+
+        source.store.apply(
+            .messageUpdated(
+                try TimelineTestFixtures.message(
+                    id: 3, at: 3, text: "An edit that leaves the same messages visible")))
+        reportVisible([MessageID(3), MessageID(4)], to: model, distanceToTop: 5_001)
+        clock.finishAll()
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(4)], "Only one stable pause sends the newest seen end.")
         reportVisible([MessageID(2), MessageID(3)], to: model)
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(
-            marked, [MessageID(1)],
-            "Changing the latest visible message restarts subsequent dwell.")
-        reportVisible([MessageID(3)], to: model)
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(
-            marked, [MessageID(1), MessageID(3)],
-            "Repeated geometry reports for the same candidate do not restart dwell.")
-        reportVisible([MessageID(2)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(
-            marked, [MessageID(1), MessageID(3)],
-            "Scrolling backwards cannot regress local progress.")
-        reportVisible([MessageID(4)], to: model)
-        try await Task.sleep(for: .milliseconds(200))
-        reportVisible([], to: model)
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(
-            marked, [MessageID(1), MessageID(3)], "Losing all visible rows cancels dwell.")
+        await source.drain()
+        clock.finishAll()
         model.close()
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(4)], "Going backwards cannot rewind or duplicate a read.")
     }
 
-    func testReadDwellCancelsForInactiveStaleInvalidAndClosedViewports() async throws {
+    func testFocusLossCoverAndStaleGeometryDoNotReadOrFlushUntilActualLeave() async throws {
         var marked: [MessageID] = []
+        let clock = ReadDwellClock()
+        defer { clock.finishAll() }
         let (model, source, _) = try makeModel(
-            pages: [.success(try livePage(ids: 1...2))], markRead: { marked.append($0) })
+            pages: [.success(try livePage(ids: 1...5))],
+            sleepBeforeReadDwell: clock.sleep, markRead: { marked.append($0) })
         model.setReadTrackingActive(true)
         await model.open()
-        reportVisible([MessageID(1)], to: model)
-        await source.drain()
-        XCTAssertEqual(marked, [MessageID(1)])
         reportVisible([MessageID(2)], to: model)
+        await source.drain()
         model.setReadTrackingActive(false)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(marked, [MessageID(1)])
+        clock.finishAll()
+        await source.drain()
+        XCTAssertTrue(marked.isEmpty, "Losing focus is not leaving.")
 
         model.setReadTrackingActive(true)
-        reportVisible([MessageID(2)], to: model, revision: model.updates.value.revision - 1)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(
-            marked, [MessageID(1)], "Activation requires a fresh matching host viewport.")
-        reportVisible([MessageID(2)], to: model)
-        source.store.apply(.message(try TimelineTestFixtures.message(id: 3, at: 3)))
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(
-            marked, [MessageID(1)], "Publication invalidates the previous viewport's dwell.")
+        reportVisible([MessageID(3)], to: model, revision: model.updates.value.revision - 1)
+        model.setReadPresentationAvailable(false)
+        reportVisible([MessageID(5)], to: model, distanceToBottom: 0)
+        await source.drain()
+        XCTAssertTrue(marked.isEmpty, "A covered viewport cannot send a live-bottom read.")
 
-        reportVisible([MessageID(3)], to: model)
+        model.setReadPresentationAvailable(true)
+        reportVisible([MessageID(4)], to: model, allowsReadTracking: false)
         model.viewportDidChange(.empty, reason: .layout, revision: model.updates.value.revision)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(
-            marked, [MessageID(1)], "A fully obscured host cancels the previous candidate.")
-        reportVisible([MessageID(3)], to: model)
+        reportVisible([MessageID(2)], to: model)
+        await source.drain()
+        XCTAssertTrue(marked.isEmpty, "Restoring visibility restarts the pause.")
+        XCTAssertEqual(clock.delays, [.seconds(1), .seconds(1)])
         model.close()
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(marked, [MessageID(1)])
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(2)], "Leaving flushes only the progress actually seen.")
     }
 
-    func testReadRequestsSerializeAndRevalidateQueuedCandidates() async throws {
+    func testLiveBottomRequiresLatestMessageEndAndFollowsArrivalsWithoutADelay() async throws {
         var marked: [MessageID] = []
-        var releaseFirst: CheckedContinuation<Void, Never>?
+        let clock = ReadDwellClock()
+        defer { clock.finishAll() }
         let (model, source, _) = try makeModel(
-            pages: [.success(try livePage(ids: 1...3))],
-            markRead: { id in
-                marked.append(id)
-                if id == MessageID(1) { await withCheckedContinuation { releaseFirst = $0 } }
-            })
+            pages: [.success(try livePage(ids: 1...2))],
+            sleepBeforeReadDwell: clock.sleep, markRead: { marked.append($0) })
         model.setReadTrackingActive(true)
         await model.open()
-        reportVisible([MessageID(1)], to: model)
+        reportVisible([MessageID(2)], to: model, distanceToBottom: 0, visibleEnds: [])
         await source.drain()
-        XCTAssertEqual(marked, [MessageID(1)])
-        reportVisible([MessageID(2)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(
-            marked, [MessageID(1)], "A mature candidate waits for the in-flight receipt.")
-        reportVisible([MessageID(3)], to: model)
-        releaseFirst?.resume()
+        XCTAssertTrue(marked.isEmpty, "Intersecting the latest bubble is not seeing its end.")
+
+        source.store.replacePending(chatID: "chat", with: [pending(id: "local")])
+        reportVisible([MessageID(2)], to: model, distanceToBottom: 32)
         await source.drain()
-        XCTAssertEqual(marked, [MessageID(1)], "An obsolete mature candidate must not be sent.")
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(marked, [MessageID(1), MessageID(3)])
+        XCTAssertEqual(marked, [MessageID(2)])
+        source.store.apply(.message(try TimelineTestFixtures.message(id: 3, senderID: 2, at: 3)))
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(2)], "Arrival alone does not prove visibility.")
+        reportVisible([MessageID(3)], to: model, distanceToBottom: 0)
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(2), MessageID(3)])
+        XCTAssertTrue(clock.delays.isEmpty, "Following arrivals at the live bottom never dwells.")
         model.close()
     }
 
-    func testReadFailureRetriesOnlyAfterAnotherStableViewport() async throws {
+    func testReadFailureRetriesOnLeaveWithoutLooping() async throws {
         var marked: [MessageID] = []
-        let (model, _, _) = try makeModel(
+        let (model, source, _) = try makeModel(
             pages: [.success(try livePage(ids: 1...1))],
             markRead: { id in
                 marked.append(id)
@@ -2674,47 +2694,41 @@ final class ConversationTimelineModelTests: XCTestCase {
             })
         model.setReadTrackingActive(true)
         await model.open()
-        reportVisible([MessageID(1)], to: model)
-        try await Task.sleep(for: .milliseconds(1_100))
+        reportVisible([MessageID(1)], to: model, distanceToBottom: 0)
+        await source.drain()
         XCTAssertEqual(marked, [MessageID(1)], "Failures cannot trigger an automatic retry loop.")
-        reportVisible([MessageID(1)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(marked, [MessageID(1), MessageID(1)])
         model.close()
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(1), MessageID(1)])
     }
 
     func testExistingWindowScrollCancelsDwellUntilFreshCompletedViewport() async throws {
         var marked: [MessageID] = []
+        let clock = ReadDwellClock()
+        defer { clock.finishAll() }
         let (model, source, _) = try makeModel(
-            pages: [.success(try livePage(ids: 1...3))], markRead: { marked.append($0) })
+            pages: [.success(try livePage(ids: 1...3))],
+            sleepBeforeReadDwell: clock.sleep, markRead: { marked.append($0) })
         model.setReadTrackingActive(true)
         await model.open()
         reportVisible([MessageID(1)], to: model)
         await source.drain()
-        XCTAssertEqual(marked, [MessageID(1)])
-        reportVisible([MessageID(2)], to: model)
         await model.jumpToLiveEdge()
         XCTAssertEqual(model.updates.value.pendingScroll?.intent, .bottom(animated: true))
 
-        var duringAnimation = TimelineViewport(
+        let duringAnimation = TimelineViewport(
             firstVisibleIndex: 0, lastVisibleIndex: model.rows.count - 1, distanceToTop: 0,
-            distanceToBottom: 0, height: 400)
-        duringAnimation.visibleMessageIDs = [MessageID(2)]
+            distanceToBottom: 0, height: 400,
+            visibleMessageIDs: [MessageID(3)], visibleMessageEndIDs: [MessageID(3)])
         model.viewportDidChange(
             duringAnimation, reason: .programmatic, revision: model.updates.value.revision)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(
-            marked, [MessageID(1)],
-            "A scroll command invalidates old geometry even without changing rows.")
-
-        reportVisible([MessageID(3)], to: model)
+        clock.finishAll()
         await source.drain()
-        XCTAssertEqual(
-            marked, [MessageID(1)], "A jump does not reset the entry-only immediate read allowance."
-        )
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(marked, [MessageID(1), MessageID(3)])
+        XCTAssertTrue(marked.isEmpty, "Pending navigation never proves visibility.")
+
         model.close()
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(1)], "Only pre-navigation progress can be flushed.")
     }
 
     func testJumpVisibilityTracksActualViewportNotScrollDirectionOrUnreadMetadata() async throws {
@@ -2833,113 +2847,88 @@ final class ConversationTimelineModelTests: XCTestCase {
             "Deferred live messages keep navigation available without inventing an unread badge.")
     }
 
-    func testHistoricalEntrySuppressesKnownReadsWithoutConsumingImmediateAcknowledgement()
-        async throws
-    {
-        var marked: [MessageID] = []
-        let (model, source, _) = try makeModel(
-            pages: [.success(try livePage(ids: 1...5))], markRead: { marked.append($0) })
-        model.updateReadState(unreadCount: 1, lastReadMessageID: MessageID(4))
-        model.setReadTrackingActive(true)
-        await model.open(position: .message(MessageID(2)))
-        reportVisible([MessageID(2)], to: model)
-        await source.drain()
-        XCTAssertTrue(marked.isEmpty, "Historical entry must not acknowledge already-read rows.")
-        reportVisible([MessageID(3)], to: model)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertTrue(marked.isEmpty, "Scrolling behind the known cursor needs no acknowledgement.")
-        reportVisible([MessageID(5)], to: model)
-        await source.drain()
-        XCTAssertEqual(
-            marked, [MessageID(5)], "The first genuinely unread visible candidate is immediate.")
-        model.close()
-    }
-
-    func testReactivationKeepsDwellButReopeningAllowsAnotherImmediateVisibleRead() async throws {
-        var marked: [MessageID] = []
-        let (model, source, _) = try makeModel(
-            pages: [
-                .success(try livePage(ids: 1...4)),
-                .success(try livePage(ids: 1...4)),
-            ], markRead: { marked.append($0) })
-        model.setReadTrackingActive(true)
-        await model.open()
-        reportVisible([MessageID(1)], to: model)
-        await source.drain()
-        XCTAssertEqual(marked, [MessageID(1)])
-        model.setReadTrackingActive(false)
-        model.setReadTrackingActive(true)
-        reportVisible([MessageID(2)], to: model)
-        await source.drain()
-        XCTAssertEqual(
-            marked, [MessageID(1)], "Foreground activation is not a new conversation entry.")
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(marked, [MessageID(1), MessageID(2)])
-        model.close()
-        model.setReadTrackingActive(true)
-        await model.open()
-        reportVisible([MessageID(3)], to: model)
-        await source.drain()
-        XCTAssertEqual(marked, [MessageID(1), MessageID(2), MessageID(3)])
-        reportVisible([MessageID(4)], to: model)
-        await source.drain()
-        XCTAssertEqual(marked, [MessageID(1), MessageID(2), MessageID(3)])
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(marked, [MessageID(1), MessageID(2), MessageID(3), MessageID(4)])
-        model.close()
-    }
-
-    func testCancelledEntryReadDoesNotConsumeFirstValidActiveViewport() async throws {
-        var marked: [MessageID] = []
-        let (model, source, _) = try makeModel(
-            pages: [.success(try livePage(ids: 1...2))], markRead: { marked.append($0) })
-        model.setReadTrackingActive(true)
-        await model.open()
-        reportVisible([MessageID(1)], to: model)
-        model.setReadTrackingActive(false)
-        model.setReadTrackingActive(true)
-        reportVisible([MessageID(1)], to: model)
-        await source.drain()
-        XCTAssertEqual(
-            marked, [MessageID(1)],
-            "Cancellation before sending must leave the fresh visible candidate eligible.")
-        model.close()
-    }
-
-    func testReopenedEntryImmediateReadWaitsForCancelledInFlightWrite() async throws {
+    func testConversationSwitchFlushesNewestSeenEndAfterAnInFlightRead() async throws {
         var marked: [MessageID] = []
         var releaseFirst: CheckedContinuation<Void, Never>?
-        let (model, source, _) = try makeModel(
-            pages: [
-                .success(try livePage(ids: 1...3)),
-                .success(try livePage(ids: 1...3)),
-            ],
+        let clock = ReadDwellClock()
+        defer { clock.finishAll() }
+        let (chat, source, _) = try makeModel(
+            pages: [.success(try livePage(ids: 1...1))],
+            sleepBeforeReadDwell: clock.sleep,
             markRead: { id in
                 marked.append(id)
                 if id == MessageID(1) { await withCheckedContinuation { releaseFirst = $0 } }
             })
-        model.setReadTrackingActive(true)
-        await model.open()
-        reportVisible([MessageID(1)], to: model)
+        let (thread, _, _) = try makeModel(pages: [], threadID: "1")
+        let route = ConversationReadRoute()
+        route.show(chat)
+        chat.setReadTrackingActive(true)
+        await chat.open()
+        reportVisible([MessageID(1)], to: chat, distanceToBottom: 0)
         await source.drain()
         XCTAssertEqual(marked, [MessageID(1)])
-        model.close()
-        model.setReadTrackingActive(true)
-        await model.open()
-        reportVisible([MessageID(2)], to: model)
+
+        for id in 2...5 {
+            source.store.apply(
+                .message(
+                    try TimelineTestFixtures.message(
+                        id: UInt64(id), senderID: 2, at: id)))
+        }
+        reportVisible(
+            [MessageID(2), MessageID(3), MessageID(4)], to: chat,
+            visibleEnds: [MessageID(2), MessageID(3)])
+        reportVisible([MessageID(2)], to: chat)
+        route.show(thread)
         await source.drain()
-        XCTAssertEqual(
-            marked, [MessageID(1)],
-            "Cancelled callbacks may ignore cancellation; entries cannot overlap writes.")
+        XCTAssertEqual(marked, [MessageID(1)], "Leaving must not overlap an in-flight write.")
+
+        route.show(chat)
+        chat.setReadTrackingActive(true)
+        reportVisible([MessageID(4)], to: chat)
         releaseFirst?.resume()
         await source.drain()
         XCTAssertEqual(
-            marked, [MessageID(1), MessageID(2)],
-            "The first visible candidate in the new entry needs no dwell after serialization.")
-        model.close()
+            marked, [MessageID(1), MessageID(3)],
+            "Only progress seen before leaving is eligible for the immediate flush.")
+        route.leave(.init(chatID: "chat"))
+        chat.close()
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(1), MessageID(3), MessageID(4)])
     }
 
-    func testThreadReadMetadataAndImmediateReadStayScopedWhileJumpGoesToLatest() async throws {
+    func testDeletedPendingTargetIsNotFlushedOnLeave() async throws {
+        var marked: [MessageID] = []
+        let (model, source, _) = try makeModel(
+            pages: [.success(try livePage(ids: 1...3))], markRead: { marked.append($0) })
+        model.setReadTrackingActive(true)
+        await model.open()
+        reportVisible([MessageID(2)], to: model)
+        source.store.apply(
+            .messageDeleted(try TimelineTestFixtures.message(id: 2, at: 2).redactedForDeletion()))
+        model.close()
+        await source.drain()
+        XCTAssertTrue(marked.isEmpty, "Leaving must revalidate a previously visible target.")
+    }
+
+    func testHidingMembershipClearsPreviouslySeenPendingTarget() async throws {
+        var marked: [MessageID] = []
+        let membership = try TimelineTestFixtures.message(
+            id: 2, at: 2, fields: ["messageType": "system", "systemKind": "member_joined"])
+        let later = try TimelineTestFixtures.message(id: 3, at: 3)
+        let (model, source, _) = try makeModel(
+            pages: [.success(try TimelineTestFixtures.page([membership, later]))],
+            markRead: { marked.append($0) })
+        model.setReadTrackingActive(true)
+        await model.open()
+        reportVisible([membership.id], to: model)
+        source.store.setMembershipSettings(.init(showMembershipMessages: false))
+        source.store.setMembershipSettings(.init(showMembershipMessages: true))
+        model.close()
+        await source.drain()
+        XCTAssertTrue(marked.isEmpty, "Previously seen membership events need fresh visibility.")
+    }
+
+    func testThreadReadMetadataStaysScopedWhileJumpGoesToLatest() async throws {
         var marked: [MessageID] = []
         let root = try TimelineTestFixtures.message(id: 1, at: 1)
         let reply = try TimelineTestFixtures.message(
@@ -2959,8 +2948,7 @@ final class ConversationTimelineModelTests: XCTestCase {
         XCTAssertTrue(marked.isEmpty, "A visible topic root is not topic read progress.")
         reportVisible([MessageID(2)], to: model)
         await source.drain()
-        XCTAssertEqual(
-            marked, [MessageID(2)], "The first unread topic reply is acknowledged immediately.")
+        XCTAssertTrue(marked.isEmpty, "A historical reply waits for a pause or navigation.")
         model.updateReadState(unreadCount: 1, lastReadMessageID: MessageID(2))
         reportVisible([MessageID(1)], to: model)
         await model.jumpTowardLatest()
@@ -3016,11 +3004,14 @@ final class ConversationTimelineModelTests: XCTestCase {
     func testReactionRegionDwellIsIndependentOfMessageCursorAndPreservesOffscreenTargets()
         async throws
     {
+        let clock = ReadDwellClock()
+        defer { clock.finishAll() }
         let reading = expectation(description: "Visible message read sent")
         var releaseRead: CheckedContinuation<Void, Never>?
         var boundaries: [String?] = []
         let (model, source, _) = try makeModel(
             pages: [.success(try livePage(ids: 1...3))],
+            sleepBeforeReadDwell: clock.sleep,
             markRead: { _ in
                 await withCheckedContinuation {
                     releaseRead = $0
@@ -3039,6 +3030,8 @@ final class ConversationTimelineModelTests: XCTestCase {
         model.setReadTrackingActive(true)
         await source.drain()
         reportVisible([MessageID(2)], to: model)
+        await source.drain()
+        clock.finishAll()
         await fulfillment(of: [reading], timeout: 2)
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertTrue(
@@ -3681,7 +3674,8 @@ final class ConversationTimelineModelTests: XCTestCase {
     private func reportVisible(
         _ ids: [MessageID], to model: ConversationTimelineModel, revision: Int? = nil,
         reason: TimelineViewportChangeReason = .layout, distanceToBottom: CGFloat = 5_000,
-        distanceToTop: CGFloat = 5_000, reactions: [MessageID] = []
+        distanceToTop: CGFloat = 5_000, reactions: [MessageID] = [],
+        visibleEnds: [MessageID]? = nil, allowsReadTracking: Bool = true
     ) {
         if let request = model.updates.value.pendingScroll {
             model.scrollRequestDidFinish(id: request.id)
@@ -3694,6 +3688,8 @@ final class ConversationTimelineModelTests: XCTestCase {
             firstVisibleIndex: first, lastVisibleIndex: last, distanceToTop: distanceToTop,
             distanceToBottom: distanceToBottom, height: 400)
         viewport.visibleMessageIDs = ids
+        viewport.visibleMessageEndIDs = visibleEnds ?? ids
+        viewport.allowsReadTracking = allowsReadTracking
         viewport.visibleReactionMessageIDs = reactions
         model.viewportDidChange(
             viewport, reason: reason, revision: revision ?? model.updates.value.revision)
@@ -3760,6 +3756,9 @@ final class ConversationTimelineModelTests: XCTestCase {
         pages: [Result<ListMessagesResponse, Error>],
         threadID: String? = nil,
         isGroupChat: Bool = true,
+        sleepBeforeReadDwell: @escaping @MainActor (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        },
         markRead: (@MainActor (MessageID) async throws -> Void)? = nil,
         fetchUnreadMentions: (@MainActor (String?) async throws -> UnreadMentionIDsResponse)? = nil,
         fetchUnreadReactions: (
@@ -3780,6 +3779,7 @@ final class ConversationTimelineModelTests: XCTestCase {
             source: source,
             messageStore: source.store,
             threadID: threadID,
+            sleepBeforeReadDwell: sleepBeforeReadDwell,
             markRead: markRead,
             fetchUnreadMentions: fetchUnreadMentions,
             fetchUnreadReactions: fetchUnreadReactions,
@@ -3809,6 +3809,26 @@ final class ConversationTimelineModelTests: XCTestCase {
 }
 
 private struct StubError: Error {}
+
+@MainActor
+private final class ReadDwellClock {
+    private(set) var delays: [Duration] = []
+    private var sleeping: [CheckedContinuation<Void, Never>] = []
+
+    func sleep(_ delay: Duration) async {
+        delays.append(delay)
+        await withCheckedContinuation { sleeping.append($0) }
+    }
+
+    func finishNext() {
+        if !sleeping.isEmpty { sleeping.removeFirst().resume() }
+    }
+
+    func finishAll() {
+        for continuation in sleeping { continuation.resume() }
+        sleeping.removeAll()
+    }
+}
 
 @MainActor
 private final class SavedRefreshRetryClock {

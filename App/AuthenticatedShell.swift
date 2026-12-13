@@ -27,6 +27,7 @@ struct AuthenticatedShell: View {
         .rawValue
     @State private var listPath: [NavigationRoute] = []
     @State private var detailNavigation = ConversationDetailNavigation()
+    @State private var conversationReadRoute = ConversationReadRoute()
     private var selectedConversationID: ConversationKey? {
         get { detailNavigation.conversation }
         nonmutating set { detailNavigation.conversation = newValue }
@@ -426,6 +427,9 @@ struct AuthenticatedShell: View {
             reportVisibleConversation()
         }
         .onChange(of: visibleConversation) { _, _ in reportVisibleConversation() }
+        .onChange(of: readScopeSelection) { previous, _ in
+            if let previous { conversationReadRoute.leave(previous) }
+        }
         .onChange(of: headerThreadKey, initial: true) { _, key in
             guard threadSubscription?.key != key else { return }
             threadSubscription = key.flatMap { key in
@@ -480,6 +484,7 @@ struct AuthenticatedShell: View {
         #endif
         .modifier(ImageDetailPresentation(messages: chatStore.conversationMessages))
         .environment(\.voicePlaybackHeaderRoute, voiceHeaderRoute)
+        .environment(\.conversationReadRoute, conversationReadRoute)
     }
 
     private var inspectorContent: some View {
@@ -1853,6 +1858,26 @@ struct AuthenticatedShell: View {
     private var headerNotificationChat: ChatListItem? {
         guard threadPath.isEmpty, let chat = selectedInfoChat else { return nil }
         return chatStore.notificationChatSnapshot(chat)
+    }
+
+    /// Covers such as search, records, or settings do not replace the read scope.
+    private var readScopeSelection: ConversationKey? {
+        for route in detailRoutes.reversed() {
+            switch route {
+            case .thread(let key):
+                return key
+            case .group(.thread(let chat, let root)):
+                return .init(chatID: chat.id, threadID: root.id.description)
+            case .group(.source(let chat, let message)),
+                .destination(.message(let chat, let message)):
+                return .init(chatID: chat.id, threadID: message.replyRootId)
+            case .destination(.conversation(let chat)):
+                return .init(chatID: chat.id)
+            case .group(.info), .group(.search), .destination(.records):
+                continue
+            }
+        }
+        return selectedConversationID
     }
 
     private var visibleConversation: ConversationKey? {

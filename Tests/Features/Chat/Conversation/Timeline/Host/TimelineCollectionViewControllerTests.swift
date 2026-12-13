@@ -1002,7 +1002,7 @@
             }
         }
 
-        func testUnreadMarkerAndReadTrackingRespectFloatingOverlays() async throws {
+        func testUnreadMarkerAndReadBoundaryRespectFloatingOverlays() async throws {
             let messages = try (0..<16).map {
                 try TimelineTestFixtures.message(
                     id: UInt64($0 + 1), senderID: 2, at: $0, text: "Visible message \($0)")
@@ -1016,13 +1016,10 @@
             )
             let store = ConversationMessageStore()
             store.replacePending(chatID: "chat", with: [pending])
-            var reads: [MessageID] = []
             let model = ConversationTimelineModel(
                 chatID: "chat", currentUserID: 1, isGroupChat: false,
                 source: BubbleSource(page: try TimelineTestFixtures.page(messages)),
-                messageStore: store,
-                markRead: { reads.append($0) }
-            )
+                messageStore: store)
             let parent = UIViewController()
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
             let window = UIWindow(windowScene: scene)
@@ -1078,53 +1075,6 @@
                 collection.contentOffset.y + collection.bounds.height - controller.composerInset,
                 accuracy: 1,
                 "A second jump must reach the actual bottom.")
-
-            // The viewport checks below simulate rereading after an explicit mark-unread.
-            model.resetReadWatermark(to: messages[3].id)
-
-            func frame(_ messageIndex: Int) throws -> CGRect {
-                let index = try XCTUnwrap(
-                    model.rows.firstIndex { $0.messageID == messages[messageIndex].id })
-                return try XCTUnwrap(
-                    collection.layoutAttributesForItem(at: IndexPath(item: index, section: 0))
-                ).frame
-            }
-            func show(top: CGFloat, bottom: CGFloat) async throws {
-                model.setReadTrackingActive(false)
-                controller.view.frame.size.height =
-                    bottom - top + controller.headerInset + controller.composerInset
-                parent.view.layoutIfNeeded()
-                controller.viewDidLayoutSubviews()
-                try await Task.sleep(for: .milliseconds(100))
-                controller.scrollViewWillBeginDragging(collection)
-                collection.setContentOffset(
-                    CGPoint(x: 0, y: top - controller.headerInset), animated: false)
-                collection.layoutIfNeeded()
-                controller.scrollViewDidScroll(collection)
-                controller.scrollViewDidEndDragging(collection, willDecelerate: false)
-                model.setReadTrackingActive(true)
-            }
-
-            let partial = try frame(6)
-            try await show(
-                top: partial.minY + partial.height / 4, bottom: partial.maxY - partial.height / 4)
-            try await Task.sleep(for: .milliseconds(650))
-            XCTAssertEqual(
-                reads, [messages[6].id],
-                "A message visible between the overlays is read even when the row is clipped.")
-
-            try await show(top: try frame(5).midY, bottom: try frame(8).midY)
-            try await Task.sleep(for: .milliseconds(650))
-            XCTAssertEqual(
-                reads, [messages[6].id, messages[8].id],
-                "Read through the last intersecting row, excluding rows wholly behind the composer."
-            )
-
-            try await show(top: try frame(14).midY, bottom: collection.contentSize.height)
-            try await Task.sleep(for: .milliseconds(650))
-            XCTAssertEqual(
-                reads, [messages[6].id, messages[8].id, messages[15].id],
-                "Pending rows cannot advance read progress.")
         }
 
         func testReactionVisibilityAndRevealUseReactionRegionNotTallMessageBody() async throws {

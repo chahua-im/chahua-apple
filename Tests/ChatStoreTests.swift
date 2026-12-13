@@ -6500,7 +6500,7 @@ final class ChatStoreTests: XCTestCase {
         let viewport = TimelineViewport(
             firstVisibleIndex: 0, lastVisibleIndex: model.rows.count - 1,
             distanceToTop: 0, distanceToBottom: 0, height: 400,
-            visibleMessageIDs: [message.id])
+            visibleMessageIDs: [message.id], visibleMessageEndIDs: [message.id])
         model.viewportDidChange(viewport, reason: .layout, revision: model.updates.value.revision)
         await store.performListAction(.markUnread, conversation: .init(chatID: "chat"))
         model.viewportDidChange(viewport, reason: .layout, revision: model.updates.value.revision)

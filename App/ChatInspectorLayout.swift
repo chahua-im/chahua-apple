@@ -26,6 +26,9 @@ struct ChatInspectorLayout<Detail: View, Inspector: View>: View {
         let presentsInline = presentedInline ?? fitsInline
         HStack(spacing: Self.gap) {
             detail()
+                .transformEnvironment(\.isConversationReadCovered) {
+                    $0 = $0 || (isPresented && !presentsInline && overlaysWhenNarrow)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if isPresented && presentsInline {
                 inspector()

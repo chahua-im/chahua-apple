@@ -223,7 +223,10 @@
                 collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             ])
             collectionView.dataSource = self
-            collectionView.windowDidChange = { [weak self] in self?.reportVoiceViewport() }
+            collectionView.windowDidChange = { [weak self] in
+                self?.reportReadVisibility()
+                self?.reportVoiceViewport()
+            }
             collectionView.delegate = self
             collectionView.keyboardDismissMode = .interactive
             // SwiftUI supplies the header/composer clearance explicitly, including the
@@ -243,6 +246,13 @@
             NotificationCenter.default.addObserver(
                 self, selector: #selector(environmentChanged), name: .NSSystemTimeZoneDidChange,
                 object: nil)
+            for name in [
+                UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification,
+                UIWindow.didBecomeVisibleNotification, UIWindow.didBecomeHiddenNotification,
+            ] {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(readWindowChanged(_:)), name: name, object: nil)
+            }
         }
 
         private func applyConversationBackground() {
@@ -271,12 +281,14 @@
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             isDisappearing = false
+            reportReadVisibility()
             reportVoiceViewport()
         }
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
             isDisappearing = true
+            model.suspendReadViewport()
             voiceReporter.report(false)
         }
 
@@ -550,7 +562,10 @@
         func tearDown() {
             isTornDown = true
             voiceReporter.target = nil
-            if model.selectionViewportSource === self { model.selectionViewportSource = nil }
+            if model.selectionViewportSource === self {
+                model.suspendReadViewport()
+                model.selectionViewportSource = nil
+            }
             viewportHandoffGeneration += 1
             pendingViewportContext = nil
             pendingCompletionID = nil
@@ -1255,6 +1270,33 @@
             voiceReporter.report(region: region, in: viewport)
         }
 
+        private var allowsReadTracking: Bool {
+            guard !isDisappearing, let window = view.window, window.isKeyWindow else {
+                return false
+            }
+            var ancestor: UIView? = collectionView
+            while let current = ancestor {
+                if current.isHidden { return false }
+                ancestor = current.superview
+            }
+            return true
+        }
+
+        @objc private func readWindowChanged(_ notification: Notification) {
+            guard let window = notification.object as? UIWindow, window === view.window else {
+                return
+            }
+            reportReadVisibility()
+        }
+
+        private func reportReadVisibility() {
+            if allowsReadTracking {
+                reportViewport(reason: .layout)
+            } else {
+                model.suspendReadViewport()
+            }
+        }
+
         private func reportViewport(
             reason: TimelineViewportChangeReason,
             visibleItems items: [UICollectionViewLayoutAttributes]? = nil
@@ -1269,20 +1311,25 @@
             position = capturePosition(visibleItems: visibleItems)
             let visible = visibleItems.map(\.indexPath.item)
             let orderedItems = visibleItems.sorted { $0.indexPath < $1.indexPath }
-            let visibleMessageIDs =
-                orderedItems
-                .compactMap { rows[$0.indexPath.item].messageID }
             let unobscured = unobscuredViewport
-            let visibleReactionMessageIDs =
-                orderedItems
-                .compactMap { item -> MessageID? in
-                    let row = rows[item.indexPath.item]
-                    guard let id = row.messageID,
-                        let region = preparedRows[row.id]?.layout.reactionRegion(in: item.frame)
-                    else { return nil }
-                    let intersection = region.intersection(unobscured)
-                    return intersection.width > 0 && intersection.height > 0 ? id : nil
+            var visibleMessageIDs: [MessageID] = []
+            var visibleMessageEndIDs: [MessageID] = []
+            var visibleReactionMessageIDs: [MessageID] = []
+            for item in orderedItems {
+                let row = rows[item.indexPath.item]
+                guard let id = row.messageID else { continue }
+                visibleMessageIDs.append(id)
+                guard let layout = preparedRows[row.id]?.layout else { continue }
+                if layout.isMessageEndVisible(in: item.frame, viewport: unobscured) {
+                    visibleMessageEndIDs.append(id)
                 }
+                if let region = layout.reactionRegion(in: item.frame) {
+                    let intersection = region.intersection(unobscured)
+                    if intersection.width > 0 && intersection.height > 0 {
+                        visibleReactionMessageIDs.append(id)
+                    }
+                }
+            }
             let height = max(
                 0,
                 collectionView.bounds.height - collectionView.adjustedContentInset.top
@@ -1296,9 +1343,12 @@
                 lastVisibleIndex: visible.max(),
                 distanceToTop: top,
                 distanceToBottom: maxTop - top,
-                height: height,
+                height: unobscured.height,
                 visibleMessageIDs: visibleMessageIDs,
-                visibleReactionMessageIDs: visibleReactionMessageIDs)
+                visibleMessageEndIDs: visibleMessageEndIDs,
+                allowsReadTracking: allowsReadTracking,
+                visibleReactionMessageIDs: visibleReactionMessageIDs,
+                scrollOffsetY: collectionView.contentOffset.y)
             viewportHandoffGeneration += 1
             let generation = viewportHandoffGeneration
             let revision = installedRevision
@@ -1332,6 +1382,7 @@
                             && !collectionView.isDecelerating)
                 else { return }
                 var report = viewport
+                report.allowsReadTracking = report.allowsReadTracking && allowsReadTracking
                 if reportReason == .user, actions.isSelectingMessages {
                     report.userScrollDelta = pendingSelectionDelta
                     pendingSelectionDelta = 0

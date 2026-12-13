@@ -696,7 +696,7 @@
             XCTAssertEqual(pasteboard.string(forType: .string), "second")
         }
 
-        func testUnreadMarkerAndReadTrackingRespectViewportAndFloatingChrome() async throws {
+        func testUnreadMarkerAndReadBoundaryRespectFloatingChrome() async throws {
             let messages = try (0..<16).map {
                 try TimelineTestFixtures.message(
                     id: UInt64($0 + 1), senderID: 2, at: $0, text: "Visible message \($0)")
@@ -711,12 +711,9 @@
             let store = ConversationMessageStore()
             store.replacePending(chatID: "chat", with: [pending])
             let page = try TimelineTestFixtures.page(messages)
-            var reads: [MessageID] = []
             let model = ConversationTimelineModel(
                 chatID: "chat", currentUserID: 1, isGroupChat: false,
-                source: HistorySource(initial: page, older: page), messageStore: store,
-                markRead: { reads.append($0) }
-            )
+                source: HistorySource(initial: page, older: page), messageStore: store)
             let controller = TimelineTableViewController(model: model)
             controller.headerInset = 96
             controller.composerInset = 80
@@ -727,7 +724,6 @@
             window.isReleasedWhenClosed = false
             window.contentViewController = controller
             window.setContentSize(NSSize(width: 400, height: 400))
-            window.orderFront(nil)
             defer {
                 model.close()
                 window.close()
@@ -763,55 +759,6 @@
                 table.bounds.maxY, scroll.documentVisibleRect.maxY - controller.composerInset,
                 accuracy: 1,
                 "A second jump must reach the actual bottom.")
-
-            // The viewport checks below simulate rereading after an explicit mark-unread.
-            model.resetReadWatermark(to: messages[3].id)
-
-            func frame(_ messageIndex: Int) throws -> NSRect {
-                let index = try XCTUnwrap(
-                    model.rows.firstIndex { $0.messageID == messages[messageIndex].id })
-                return table.rect(ofRow: index)
-            }
-            func show(top: CGFloat, bottom: CGFloat) async throws {
-                model.setReadTrackingActive(false)
-                window.setContentSize(
-                    NSSize(
-                        width: 400,
-                        height: bottom - top + controller.headerInset + controller.composerInset))
-                controller.view.layoutSubtreeIfNeeded()
-                controller.viewDidLayout()
-                try await waitForDisplay(controller, model: model)
-                NotificationCenter.default.post(
-                    name: NSScrollView.willStartLiveScrollNotification, object: scroll)
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: top - controller.headerInset))
-                scroll.reflectScrolledClipView(scroll.contentView)
-                NotificationCenter.default.post(
-                    name: NSScrollView.didLiveScrollNotification, object: scroll)
-                NotificationCenter.default.post(
-                    name: NSScrollView.didEndLiveScrollNotification, object: scroll)
-                model.setReadTrackingActive(true)
-            }
-
-            let partial = try frame(6)
-            try await show(
-                top: partial.minY + partial.height / 4, bottom: partial.maxY - partial.height / 4)
-            try await Task.sleep(for: .milliseconds(650))
-            XCTAssertEqual(
-                reads, [messages[6].id],
-                "A message in the unobscured viewport is read even when the row is clipped.")
-
-            try await show(top: try frame(5).midY, bottom: try frame(8).midY)
-            try await Task.sleep(for: .milliseconds(650))
-            XCTAssertEqual(
-                reads, [messages[6].id, messages[8].id],
-                "Read through the last intersecting row, excluding rows wholly behind the composer."
-            )
-
-            try await show(top: try frame(14).midY, bottom: table.bounds.maxY)
-            try await Task.sleep(for: .milliseconds(650))
-            XCTAssertEqual(
-                reads, [messages[6].id, messages[8].id, messages[15].id],
-                "Pending rows cannot advance read progress.")
         }
 
         func testReactionVisibilityAndRevealUseReactionRegionNotTallMessageBody() async throws {

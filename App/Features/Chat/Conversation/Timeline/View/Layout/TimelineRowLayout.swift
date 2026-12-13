@@ -29,6 +29,17 @@ struct TimelineRowLayout {
 
     func frame(for section: TimelineSectionID) -> CGRect? { frames[section] }
 
+    /// The bubble's end, not the row's trailing padding or its separate reactions.
+    func isMessageEndVisible(in rowFrame: CGRect, viewport: CGRect) -> Bool {
+        guard let body = frames[.bubble] ?? frames[.standalone], !body.isEmpty else {
+            return false
+        }
+        let end = body.maxY + rowFrame.minY
+        return end > viewport.minY && end <= viewport.maxY
+            && body.maxX + rowFrame.minX > viewport.minX
+            && body.minX + rowFrame.minX < viewport.maxX
+    }
+
     /// Row-local reaction geometry shared by native visibility and reveal handling.
     func reactionRegion(in rowFrame: CGRect) -> CGRect? {
         guard let frame = frames[.reactions], frame.width > 0, frame.height > 0 else {
