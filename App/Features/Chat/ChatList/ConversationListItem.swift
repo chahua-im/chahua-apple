@@ -84,9 +84,8 @@ struct ConversationTabBadges: Equatable {
     }
 
     func accessibilityValue(for scope: ConversationListScope) -> String {
-        let attention = attentionCount(for: scope)
-        if attention > 0 {
-            return AppLanguage.localized("\(attention) unread mentions and replies")
+        if attentionCount(for: scope) > 0 {
+            return AppLanguage.localized("Unread mentions and replies")
         }
         let count = self[scope]
         guard count > 0 else { return "" }

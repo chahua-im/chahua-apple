@@ -107,6 +107,127 @@ final class ChatStore: ObservableObject {
     private var presenceRequestID: UInt64?
     static let unreadSummaryViews = ConversationTabBadges.unreadViews
     private static let unreadSummaryKeys = Set(unreadSummaryViews.map(\.key))
+    private var unreadSyncConfirmedForAccount = false
+    private lazy var unreadSync = AccountUnreadStore(
+        snapshot: { [weak self] after in
+            guard let self else { throw CancellationError() }
+            return try await self.performGroupRequest(generation: self.generation) {
+                try await self.apiClient.getUnreadSnapshot(limit: nil, after: after)
+            }
+        },
+        selection: { [weak self] conversations in
+            guard let self else { throw CancellationError() }
+            return try await self.performGroupRequest(generation: self.generation) {
+                try await self.apiClient.getUnreadStates(conversations: conversations)
+            }
+        },
+        publishStates: { [weak self] mutations in self?.acceptSynchronizedUnread(mutations) },
+        publishBadges: { [weak self] badges in self?.acceptSynchronizedBadges(badges) })
+
+    var unreadSyncMode: AccountUnreadStore.Mode { unreadSync.mode }
+
+    func beginUnreadSyncAttempt() { unreadSync.begin() }
+
+    func endUnreadSyncAttempt() {
+        let wasActive = unreadSync.mode == .active
+        unreadSync.end()
+        if wasActive {
+            state.mainUnread = nil
+            state.appBadgeCount = nil
+            state.conversationUnreadSummaries = []
+        }
+    }
+
+    func negotiateUnreadSync(active: Bool) {
+        if active {
+            clearConversationWatches()
+            state.appBadgeCount = nil
+            state.conversationUnreadSummaries = []
+            unreadSyncConfirmedForAccount = true
+        }
+        unreadSync.negotiate(active: active, canRepair: syncMode != .active || syncResumed)
+        if active { unreadSync.watch(conversationStateScope) } else { fallbackConversationStates() }
+        pendingReadSweepRequested = true
+        replayPendingReads()
+    }
+
+    func recoverUnreadSync() { unreadSync.refresh() }
+
+    private func usingUnreadSync() async throws -> Bool {
+        if unreadSync.mode == .disconnected, unreadSyncConfirmedForAccount {
+            // Wait for another confirmed socket rather than replaying through a
+            // deprecated endpoint during a gap in authoritative state delivery.
+            throw APIError.unavailable
+        }
+        let requestGeneration = generation
+        let connection = unreadSync.connectionRevision
+        do {
+            return try await unreadSync.confirmed()
+        } catch is CancellationError
+            where !Task.isCancelled && generation == requestGeneration
+            && unreadSync.connectionRevision != connection
+        {
+            throw APIError.unavailable
+        }
+    }
+
+    private func unreadScope(_ key: ConversationKey) -> ConversationRef {
+        .init(chatId: key.chatID, threadId: key.threadID.flatMap(MessageID.init))
+    }
+
+    private func acceptSynchronizedBadges(_ badges: AccountUnreadStore.Badges) {
+        guard
+            state.appBadgeCount != badges.icon || state.mainUnread != badges.back
+                || state.conversationUnreadSummaries != badges.summaries
+        else { return }
+        var snapshot = state
+        snapshot.appBadgeCount = badges.icon
+        snapshot.mainUnread = badges.back
+        snapshot.conversationUnreadSummaries = badges.summaries
+        state = snapshot
+    }
+
+    private func acceptSynchronizedUnread(_ mutations: [AccountUnreadStore.Mutation]) {
+        for mutation in mutations {
+            let scope = mutation.scope
+            let key = ConversationKey(chatID: scope.chatId, threadID: scope.threadId?.description)
+            if let value = mutation.state {
+                if historyCache?.accessRevoked(key.chatID) == true { continue }
+                deniedReadScopes.remove(key)
+                let previous = confirmedReadCursors[key]
+                if let previous, let cursor = value.lastReadMessageId, cursor > previous,
+                    readAcknowledgements[key] == nil
+                {
+                    clearPendingRead(key, through: cursor)
+                    onNotificationRead?(key, cursor)
+                }
+                if conversationReadStates[key] != nil || previous != nil || mutation.rewound
+                    || conversationStateScope.contains(scope)
+                {
+                    applyReadState(
+                        value.readState, chatID: key.chatID, threadID: key.threadID,
+                        resetWatermark: mutation.rewound)
+                }
+            } else {
+                guard deniedReadScopes.insert(key).inserted else { continue }
+                if key.threadID == nil {
+                    if historyCache?.accessRevoked(key.chatID) != true {
+                        removeGroupFromLists(chatID: key.chatID)
+                    }
+                } else {
+                    invalidatePendingRead(key)
+                    confirmedReadCursors.removeValue(forKey: key)
+                    state.threads.removeAll { $0.conversationKey == key }
+                    state.archivedThreads.removeAll { $0.conversationKey == key }
+                    removeCachedListRow(key)
+                    applyReadState(
+                        .init(lastReadMessageId: nil, unreadCount: 0),
+                        chatID: key.chatID, threadID: key.threadID)
+                    conversationReadStates.removeValue(forKey: key)
+                }
+            }
+        }
+    }
     /// Main-list eligibility and counting unit come from one authoritative snapshot,
     /// regardless of the route (including Archive) or independently delivered settings.
     func backBadgeCount(excludingChatID chatID: String?) -> Int {
@@ -217,6 +338,7 @@ final class ChatStore: ObservableObject {
             {
                 state.notificationDefaults = .init(
                     muteGroupChatsByDefault: groups, muteDirectChatsByDefault: direct)
+                unreadSync.applyDefaults(state.notificationDefaults)
             }
             // Pending rows carry the sender captured in their projection.
             for key in outgoingQueue.snapshots.keys {
@@ -708,6 +830,7 @@ final class ChatStore: ObservableObject {
         }
         foregroundActive = active
         outgoingQueue.requestForegroundActive(active)
+        if active { recoverUnreadSync() }
         if !active {
             drafts.scheduleBackgroundFlush()
             stateFallbackTask?.cancel()
@@ -776,6 +899,7 @@ final class ChatStore: ObservableObject {
 
     func refreshConversations(chats: Bool, threads: Bool, archived: Bool) async {
         guard canRetryHistory() else { return }
+        unreadSync.refresh(replacing: true)
         await requestAccountListSync(
             forced: true, ignoringPath: true,
             lists: ListKind.selected(chats: chats, threads: threads, archived: archived))
@@ -1027,7 +1151,7 @@ final class ChatStore: ObservableObject {
     private func nativeListFence(staging: Bool, legacy: Bool = false) -> NativeListFence {
         .init(
             list: staging ? nil : listStateRevision, mutation: listMutationRevision,
-            read: legacy ? 0 : readStateVersion,
+            read: legacy || unreadSync.mode == .active ? 0 : readStateVersion,
             receipt: legacy ? 0 : listReadReceipts.currentRevision,
             notification: notificationRevision, defaults: defaultsRevision,
             settings: membershipSettingsRevision, membership: legacy ? 0 : membershipRevision)
@@ -1235,6 +1359,7 @@ final class ChatStore: ObservableObject {
                 }
                 if installs {
                     state.notificationDefaults = page.notificationSettings
+                    unreadSync.applyDefaults(page.notificationSettings)
                     if case .staged = token.request {
                         membershipStates.removeAll()
                         membershipRevision += 1
@@ -1242,16 +1367,18 @@ final class ChatStore: ObservableObject {
                     publishListRemovals(page.removed)
                     for chat in page.chats {
                         publishNativeListRead(
-                            chat.read, readVersion: before.read, receiptVersion: receiptVersion)
+                            chat.read, readVersion: before.read, receiptVersion: receiptVersion,
+                            personalRevision: page.personalRevision)
                     }
                     for thread in page.threads {
                         publishNativeListRead(
                             thread.read, readVersion: before.read, receiptVersion: receiptVersion,
-                            direct: thread.chatKind == .dm)
+                            personalRevision: page.personalRevision, direct: thread.chatKind == .dm)
                     }
                     for patch in page.readOnlyPatches {
                         publishNativeListRead(
-                            patch, readVersion: before.read, receiptVersion: receiptVersion)
+                            patch, readVersion: before.read, receiptVersion: receiptVersion,
+                            personalRevision: page.personalRevision)
                     }
                     if !page.chats.isEmpty || !page.threads.isEmpty || !page.removed.isEmpty
                         || !page.unreadStates.isEmpty || token.state.stagingToken != nil
@@ -1318,7 +1445,8 @@ final class ChatStore: ObservableObject {
     }
 
     private func publishNativeListRead(
-        _ read: ListReadState, readVersion: Int, receiptVersion: Int, direct: Bool? = nil
+        _ read: ListReadState, readVersion: Int, receiptVersion: Int, personalRevision: Int64,
+        direct: Bool? = nil
     ) {
         let key = read.key
         guard historyCache?.accessRevoked(key.chatID) != true else { return }
@@ -1335,6 +1463,7 @@ final class ChatStore: ObservableObject {
         if read.state.category != .group, direct != false {
             acceptNativeListReceipt(
                 read.peerLastReadMessageId, key: key, version: receiptVersion,
+                personalRevision: personalRevision,
                 knownOnly: direct != true && read.state.category == .thread
                     && read.peerLastReadMessageId == nil)
         }
@@ -1345,7 +1474,9 @@ final class ChatStore: ObservableObject {
             if let threadID = reference.threadId {
                 let key = ConversationKey(chatID: reference.chatId, threadID: threadID.description)
                 cacheMembership(.init(subscribed: false, archived: false), key: key)
+                unreadSync.membership(reference, status: .init(subscribed: false, archived: false))
             } else {
+                unreadSync.revoke(reference.chatId)
                 notificationSnapshots.removeValue(forKey: reference.chatId)
                 for key in membershipStates.keys.filter({ $0.chatID == reference.chatId }) {
                     cacheMembership(.init(subscribed: false, archived: false), key: key)
@@ -1364,6 +1495,7 @@ final class ChatStore: ObservableObject {
             defaults != state.notificationDefaults
         {
             state.notificationDefaults = defaults
+            unreadSync.applyDefaults(defaults)
         }
     }
 
@@ -1576,7 +1708,7 @@ final class ChatStore: ObservableObject {
                 let prefixCount = seen.count
                 let scope = list.cacheScope
                 let items: [CachedConversation]
-                var snapshot: ChatState
+                let mergeRows: (inout ChatState, Bool) -> Bool
                 switch list {
                 case .chats, .archivedChats:
                     let response = try await fetchChatList(list, after: cursor)
@@ -1611,25 +1743,20 @@ final class ChatStore: ObservableObject {
                     // Settings/policies accepted above already filter the current page and
                     // earlier rows. A different refresh still has to revalidate its baseline.
                     dirtyLists.remove(list)
-                    snapshot = state
-                    if list.archived {
-                        snapshot.archivedChats = mergeListPage(
-                            rows, into: snapshot.archivedChats, prefixCount: prefixCount,
-                            keys: keys, complete: cursor == nil, key: \.id)
-                        if snapshot.chats.contains(where: { keys.contains($0.id) }) {
-                            snapshot.chats.removeAll { keys.contains($0.id) }
-                            listStateRevision += 1
-                        }
-                    } else {
-                        snapshot.chats = mergeListPage(
-                            rows, into: snapshot.chats, prefixCount: prefixCount,
-                            keys: keys, complete: cursor == nil, key: \.id)
-                        if snapshot.archivedChats.contains(where: { keys.contains($0.id) }) {
-                            snapshot.archivedChats.removeAll { keys.contains($0.id) }
-                            listStateRevision += 1
-                        }
-                    }
                     items = rows.map(CachedConversation.chat)
+                    mergeRows = { snapshot, complete in
+                        let target: WritableKeyPath<ChatState, [ChatListItem]> =
+                            list.archived ? \.archivedChats : \.chats
+                        let opposite: WritableKeyPath<ChatState, [ChatListItem]> =
+                            list.archived ? \.chats : \.archivedChats
+                        snapshot[keyPath: target] = self.mergeListPage(
+                            rows, into: snapshot[keyPath: target], prefixCount: prefixCount,
+                            keys: keys, complete: complete, key: \.id)
+                        guard snapshot[keyPath: opposite].contains(where: { keys.contains($0.id) })
+                        else { return false }
+                        snapshot[keyPath: opposite].removeAll { keys.contains($0.id) }
+                        return true
+                    }
                 case .threads, .archivedThreads:
                     let response = try await fetchThreadList(list, before: cursor)
                     try checkListSnapshot(
@@ -1656,38 +1783,26 @@ final class ChatStore: ObservableObject {
                         acceptListReadReceipt(.thread(row), version: receiptVersion)
                         cacheMembership(.init(subscribed: true, archived: row.archived), key: key)
                     }
-                    snapshot = state
-                    if list.archived {
-                        snapshot.archivedThreads = mergeListPage(
-                            rows, into: snapshot.archivedThreads, prefixCount: prefixCount,
-                            keys: keys, complete: cursor == nil, key: \.conversationKey)
-                        if snapshot.threads.contains(where: { keys.contains($0.conversationKey) }) {
-                            snapshot.threads.removeAll { keys.contains($0.conversationKey) }
-                            listStateRevision += 1
-                        }
-                    } else {
-                        snapshot.threads = mergeListPage(
-                            rows, into: snapshot.threads, prefixCount: prefixCount,
-                            keys: keys, complete: cursor == nil, key: \.conversationKey)
-                        if snapshot.archivedThreads.contains(where: {
-                            keys.contains($0.conversationKey)
-                        }) {
-                            snapshot.archivedThreads.removeAll { keys.contains($0.conversationKey) }
-                            listStateRevision += 1
-                        }
-                    }
                     items = rows.map(CachedConversation.thread)
+                    mergeRows = { snapshot, complete in
+                        let target: WritableKeyPath<ChatState, [ThreadListItem]> =
+                            list.archived ? \.archivedThreads : \.threads
+                        let opposite: WritableKeyPath<ChatState, [ThreadListItem]> =
+                            list.archived ? \.threads : \.archivedThreads
+                        snapshot[keyPath: target] = self.mergeListPage(
+                            rows, into: snapshot[keyPath: target], prefixCount: prefixCount,
+                            keys: keys, complete: complete, key: \.conversationKey)
+                        guard
+                            snapshot[keyPath: opposite].contains(where: {
+                                keys.contains($0.conversationKey)
+                            })
+                        else { return false }
+                        snapshot[keyPath: opposite].removeAll { keys.contains($0.conversationKey) }
+                        return true
+                    }
                 }
 
                 let complete = cursor == nil
-                snapshot.listAvailability[scope] = .server(complete: complete || initiallyLoaded)
-                if complete {
-                    snapshot[keyPath: list.phase] = .loaded
-                    snapshot[keyPath: list.refreshFailed] = false
-                    snapshot.savedListCursors[scope] = nil
-                    snapshot.savedListPagePhases[scope] = .loaded
-                    snapshot.savedListHasMore.remove(scope)
-                }
                 let membership = complete ? seen : nil
                 if let historyCache {
                     // Other legacy scopes can accept their own snapshots while this
@@ -1720,6 +1835,18 @@ final class ChatStore: ObservableObject {
                         dirtyLists.insert(list)
                         throw CancellationError()
                     }
+                }
+                // Other scopes can publish while the cache write is suspended.
+                // Merge into current state instead of restoring an older whole-account snapshot.
+                var snapshot = state
+                if mergeRows(&snapshot, complete) { listStateRevision += 1 }
+                snapshot.listAvailability[scope] = .server(complete: complete || initiallyLoaded)
+                if complete {
+                    snapshot[keyPath: list.phase] = .loaded
+                    snapshot[keyPath: list.refreshFailed] = false
+                    snapshot.savedListCursors[scope] = nil
+                    snapshot.savedListPagePhases[scope] = .loaded
+                    snapshot.savedListHasMore.remove(scope)
                 }
                 state = snapshot
                 scheduleNotificationExpiry()
@@ -1875,6 +2002,7 @@ final class ChatStore: ObservableObject {
                 else { return }
                 // Move only after server acceptance and retain any read/preview updates
                 // received while the mutation was in flight.
+                unreadSync.setArchive(unreadScope(conversation), archived: archived)
                 switch item {
                 case .chat(let original):
                     let latest = chat(id: original.id) ?? original
@@ -1910,8 +2038,17 @@ final class ChatStore: ObservableObject {
                 guard generation == requestGeneration, canFetchHistory else { return }
                 let response = try await apiClient.markChatUnread(chatID: conversation.chatID)
                 guard generation == requestGeneration else { return }
-                applyReadState(
-                    response, chatID: conversation.chatID, threadID: nil, resetWatermark: true)
+                if unreadSync.mode == .active
+                    || unreadSyncConfirmedForAccount && unreadSync.mode != .legacy
+                {
+                    // The legacy mutation response lacks a personal revision. Its
+                    // socket event or fresh selection supplies the authoritative rewind.
+                    invalidatePendingRead(conversation)
+                    unreadSync.invalidate(unreadScope(conversation))
+                } else {
+                    applyReadState(
+                        response, chatID: conversation.chatID, threadID: nil, resetWatermark: true)
+                }
             }
             if action != .markRead { listStateRevision += 1 }
             if conversation.threadID != nil, action == .archive || action == .unarchive {
@@ -1954,6 +2091,7 @@ final class ChatStore: ObservableObject {
     }
 
     private func applyMembership(_ status: ThreadSubscriptionStatus, key: ConversationKey) {
+        unreadSync.membership(unreadScope(key), status: status)
         guard membershipStates[key] != status else { return }
         cacheMembership(status, key: key)
         listStateRevision += 1
@@ -2038,7 +2176,8 @@ final class ChatStore: ObservableObject {
     }
 
     private func install(_ chat: ChatListItem) {
-        let chat = displayFilteredSnapshot(chat)
+        let read = unreadSync.value(.init(chatId: chat.id))?.readState
+        let chat = displayFilteredSnapshot(read.map { chat.withReadState($0) } ?? chat)
         let previousExpiry = self.chat(id: chat.id)?.mutedUntil
         conversationReadStates[.init(chatID: chat.id)] = .init(
             lastReadMessageId: chat.lastReadMessageId, unreadCount: chat.unreadCount,
@@ -2063,7 +2202,8 @@ final class ChatStore: ObservableObject {
     }
 
     private func install(_ thread: ThreadListItem) {
-        let thread = displayFilteredSnapshot(thread)
+        let read = unreadSync.value(unreadScope(thread.conversationKey))?.readState
+        let thread = displayFilteredSnapshot(read.map { thread.withReadState($0) } ?? thread)
         conversationReadStates[thread.conversationKey] = .init(
             lastReadMessageId: thread.lastReadMessageId, unreadCount: thread.unreadCount,
             unreadMentions: thread.unreadMentions, unreadReactions: thread.unreadReactions)
@@ -2351,12 +2491,13 @@ final class ChatStore: ObservableObject {
             publishListRemovals(entries.removed)
             for chat in entries.chats {
                 publishNativeListRead(
-                    chat.read, readVersion: fence.read, receiptVersion: receiptVersion)
+                    chat.read, readVersion: fence.read, receiptVersion: receiptVersion,
+                    personalRevision: entries.personalRevision)
             }
             for thread in entries.threads {
                 publishNativeListRead(
                     thread.read, readVersion: fence.read, receiptVersion: receiptVersion,
-                    direct: thread.chatKind == .dm)
+                    personalRevision: entries.personalRevision, direct: thread.chatKind == .dm)
             }
         }
         try await reloadInstalledLists(generation: expected, receiptVersion: receiptVersion)
@@ -2595,6 +2736,7 @@ final class ChatStore: ObservableObject {
         case .messageSyncResumed:
             guard !syncResumed else { throw MessageSyncStreamError.unexpectedFrame }
             syncResumed = true
+            unreadSync.resume()
             if syncPreviewGate == .waitingForReplay {
                 syncPreviewGate = .open
                 publishDeferredSyncPreviews()
@@ -2668,6 +2810,7 @@ final class ChatStore: ObservableObject {
         case .noBaseline, .expired, .tooLarge: purge = false
         }
         syncCoveredChats.remove(chatID)
+        if syncResumed { unreadSync.invalidateChat(chatID) }
         conversationMessages.changes.send(.syncHistoryInvalidated(chatID: chatID, purge: purge))
         if purge {
             membershipPolicyRevisions[chatID, default: 0] += 1
@@ -2814,6 +2957,7 @@ final class ChatStore: ObservableObject {
         case .chatSettingsChanged(let settings):
             acceptChatSettings(settings)
         case .membershipMessagePolicyChanged(let payload):
+            unreadSync.invalidateChat(payload.chatId)
             historyCache?.invalidatePolicy(chatID: payload.chatId)
             membershipPolicies.removeValue(forKey: payload.chatId)
             conversationMessages.setMembershipPolicy(
@@ -2824,6 +2968,7 @@ final class ChatStore: ObservableObject {
             groupInfoInvalidations.insert(payload.chatId)
             invalidateMembershipVisibility(chatID: payload.chatId)
         case .chatMembershipChanged(let payload):
+            unreadSync.invalidateChat(payload.chatId, restore: true)
             invalidateSendPermissions(chatID: payload.chatId)
             historyCache?.invalidatePolicy(chatID: payload.chatId)
             membershipPolicies.removeValue(forKey: payload.chatId)
@@ -2850,6 +2995,7 @@ final class ChatStore: ObservableObject {
                 conversationMessages.apply(event, persistent: false)
             }
             let key = ConversationKey(chatID: payload.chatId, threadID: payload.threadRootId)
+            unreadSync.threadActivity(unreadScope(key), empty: payload.replyCount == 0)
             rowRevisions[key, default: 0] += 1
             listStateRevision += 1
             if let current = thread(chatID: key.chatID, threadID: payload.threadRootId) {
@@ -2863,6 +3009,7 @@ final class ChatStore: ObservableObject {
                 fallbackConversationStates(key)
             }
         case .chatArchiveStateChanged(let payload):
+            unreadSync.setArchive(.init(chatId: payload.chatId), archived: payload.archived)
             if let chat = chat(id: payload.chatId) {
                 applyArchiveState(to: chat, archived: payload.archived)
             }
@@ -2874,6 +3021,7 @@ final class ChatStore: ObservableObject {
         case .notificationSettingsChanged(let payload):
             defaultsRevision += 1
             state.notificationDefaults = payload
+            unreadSync.applyDefaults(payload)
             persistNotificationDefaults(payload)
             listStateRevision += 1
             notificationPreferenceChanges.send()
@@ -2888,12 +3036,14 @@ final class ChatStore: ObservableObject {
             if let status = payload.status {
                 applyMembership(status, key: key)
             } else {
+                unreadSync.invalidate(unreadScope(key))
                 membershipStates.removeValue(forKey: key)
                 membershipRevision += 1
                 threadSubscriptionInvalidations.send(key)
                 reconcileRow(key)
             }
         case .notification(let payload):
+            unreadSync.notification(payload)
             if !conversationStateReady(
                 chatID: payload.chatId, threadID: payload.threadRootId?.description)
             {
@@ -2906,16 +3056,9 @@ final class ChatStore: ObservableObject {
                 reactions: payload.notificationType == .reaction,
                 reactionMessageID: payload.notificationType == .reaction ? payload.messageId : nil)
         case .readReceiptChanged(let payload):
-            if payload.privacyChanged == true || payload.readerUid == nil
-                || payload.readerUid != currentUserProfile?.uid
-            {
-                refreshListReadReceipts(
-                    chatID: payload.chatId, threadID: payload.threadRootId?.description,
-                    clear: payload.privacyChanged == true || payload.readerUid == nil)
-            }
-            for model in visibleTimelines() where model.chatID == payload.chatId {
-                model.readReceiptChanged(payload)
-            }
+            applyReceiptEvent(payload, currentUserID: currentUserID)
+        case .conversationReadStateChanged(let payload):
+            unreadSync.personal(payload.change)
         case .friendRequestResolved, .friendshipRemoved:
             if case .friendRequestResolved(let payload) = event {
                 invalidateSendPermissions(peerUID: payload.byUid)
@@ -2957,7 +3100,7 @@ final class ChatStore: ObservableObject {
             break
         case .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
             .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed, .unreadSyncHello,
-            .conversationReadStateChanged, .unknown:
+            .unknown:
             break
         }
     }
@@ -2985,7 +3128,24 @@ final class ChatStore: ObservableObject {
             } else {
                 deletion = normalized.isDeleted
             }
-            if deletion { discardDeletedReadTargets(chatID: chatID, ids: [normalized.id]) }
+            if deletion {
+                discardDeletedReadTargets(chatID: chatID, ids: [normalized.id])
+                unreadSync.delete(
+                    .init(chatId: chatID, threadId: normalized.replyRootId.flatMap(MessageID.init)),
+                    ids: [normalized.id])
+            } else {
+                // MessageSync owns message events on a confirmed message stream.
+                // Replay events can already be reflected in the HTTP snapshot.
+                if !cache || syncMode != .active {
+                    let appeared: Bool
+                    if case .message = event { appeared = true } else { appeared = false }
+                    unreadSync.message(
+                        normalized, appeared: appeared, replay: !cache && !syncResumed,
+                        memberVisible: !conversationMessages.hidesMembershipMessages(
+                            chatID: chatID),
+                        uid: currentUserID)
+                }
+            }
             let disposition =
                 deletion
                 ? await outgoingQueue.acceptDeletion(normalized, cacheHistory: cache)
@@ -3013,6 +3173,7 @@ final class ChatStore: ObservableObject {
             conversationMessages.apply(normalized)
         case .messagesBulkDeleted(let payload):
             let ids = Set(payload.messageIds)
+            unreadSync.bulkDelete(payload, repliesOnly: !cache && payload.threadRootIds != nil)
             discardDeletedReadTargets(chatID: chatID, ids: ids)
             for audio in outgoingQueue.acknowledgedPendingAudioMessages
             where audio.chatId == chatID && ids.contains(audio.id) {
@@ -3099,6 +3260,9 @@ final class ChatStore: ObservableObject {
             )
             guard generation == requestGeneration else { return false }
             historyCache?.accept(.messageUpdated(updated), fromSocket: false)
+            unreadSync.invalidate(
+                .init(chatId: updated.chatId, threadId: updated.replyRootId.flatMap(MessageID.init))
+            )
             conversationMessages.apply(.messageUpdated(updated))
             pins.applyRealtimeEvent(.messageUpdated(updated))
             receivePreview(updated, isNew: false)
@@ -3145,6 +3309,11 @@ final class ChatStore: ObservableObject {
             guard generation == requestGeneration else { return false }
             if disposition == .unrelated {
                 historyCache?.accept(.messageDeleted(message), fromSocket: false)
+                unreadSync.delete(
+                    .init(
+                        chatId: message.chatId,
+                        threadId: message.replyRootId.flatMap(MessageID.init)),
+                    ids: [message.id])
                 applyMessageDeletion(message)
             }
             return true
@@ -3576,9 +3745,50 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    private func applyReceiptEvent(_ payload: ReadReceiptChangedPayload, currentUserID: Int32) {
+        guard historyCache?.accessRevoked(payload.chatId) != true else { return }
+        let clear = payload.privacyChanged == true || payload.readerUid == nil
+        guard clear || payload.readerUid != currentUserID else { return }
+        let root = payload.threadRootId?.description
+        if unreadSync.mode == .active, !clear,
+            let cursor = payload.peerLastReadMessageId, let revision = payload.personalRevision
+        {
+            let key = ConversationKey(chatID: payload.chatId, threadID: root)
+            if knownChatKind(chatID: key.chatID) == .group { return }
+            guard unreadSync.acceptReceipt(revision, at: unreadScope(key)) else { return }
+            let version = listReadReceipts.snapshot()
+            acceptNativeListReceipt(cursor, key: key, version: version, fromEvent: true)
+            historyCache?.submit(required: true) { store, epoch in
+                try await store.cacheListReceipt(cursor, for: key, epoch: epoch)
+            }
+        } else {
+            refreshListReadReceipts(chatID: payload.chatId, threadID: root, clear: clear)
+            for model in visibleTimelines() where model.chatID == payload.chatId {
+                if clear {
+                    model.refreshReadReceipt(clear: true)
+                } else {
+                    model.readReceiptChanged(payload)
+                }
+            }
+        }
+    }
+
     private func acceptNativeListReceipt(
-        _ value: MessageID?, key: ConversationKey, version: Int, knownOnly: Bool = false
+        _ value: MessageID?, key: ConversationKey, version: Int, personalRevision: Int64? = nil,
+        knownOnly: Bool = false, fromEvent: Bool = false
     ) {
+        if !fromEvent, unreadSync.mode == .active {
+            let scope = unreadScope(key)
+            guard version >= listReadReceipts.currentVersion(for: key) else { return }
+            if let personalRevision {
+                guard unreadSync.acceptReceipt(personalRevision, at: scope, absolute: true) else {
+                    return
+                }
+            } else if unreadSync.hasReceiptRevision(at: scope) {
+                // A cache row carries no revision and can predate a live receipt.
+                return
+            }
+        }
         let models = visibleTimelines().filter {
             $0.chatID == key.chatID && (key.threadID == nil || $0.threadID == key.threadID)
         }
@@ -3610,8 +3820,8 @@ final class ChatStore: ObservableObject {
     }
 
     private func updateReadState(for model: ConversationTimelineModel) {
-        if let cached = conversationReadStates[
-            .init(chatID: model.chatID, threadID: model.threadID)]
+        let key = ConversationKey(chatID: model.chatID, threadID: model.threadID)
+        if let cached = unreadSync.value(unreadScope(key))?.readState ?? conversationReadStates[key]
         {
             model.updateReadState(
                 unreadCount: cached.unreadCount, lastReadMessageID: cached.lastReadMessageId)
@@ -3737,6 +3947,7 @@ final class ChatStore: ObservableObject {
         statesRequestID = nil
         statesFullRequestID = nil
         conversationStateScope = selected
+        unreadSync.watch(selected)
         conversationStateScopeChanges.send(())
         fallbackConversationStates()
     }
@@ -3759,7 +3970,7 @@ final class ChatStore: ObservableObject {
     func clearConversationWatches() {
         unreadRequestID = nil
         unreadFullRequestID = nil
-        if state.mainUnread != nil { state.mainUnread = nil }
+        if unreadSync.mode != .active, state.mainUnread != nil { state.mainUnread = nil }
         statesRequestID = nil
         statesFullRequestID = nil
         watchedConversations.removeAll()
@@ -3772,13 +3983,17 @@ final class ChatStore: ObservableObject {
     }
 
     func conversationStateReady(chatID: String, threadID: String?) -> Bool {
-        state.realtimeStatus == .connected && statesRequestID != nil
+        if unreadSync.mode == .active {
+            return unreadSync.isReady(unreadScope(.init(chatID: chatID, threadID: threadID)))
+        }
+        return state.realtimeStatus == .connected && statesRequestID != nil
             && statesFullRequestID == statesRequestID
             && readyConversations.contains(.init(chatID: chatID, threadID: threadID))
     }
 
     private func acceptUnread(_ payload: ConversationUnreadPayload) {
-        guard state.realtimeStatus == .connected, localStateWrites.isEmpty,
+        guard unreadSync.mode != .active, state.realtimeStatus == .connected,
+            localStateWrites.isEmpty,
             payload.requestId == unreadRequestID,
             payload.full || unreadFullRequestID == payload.requestId
         else { return }
@@ -3805,7 +4020,8 @@ final class ChatStore: ObservableObject {
     }
 
     private func acceptConversationStates(_ payload: ConversationStatesPayload) {
-        guard state.realtimeStatus == .connected, payload.requestId == statesRequestID,
+        guard unreadSync.mode != .active, state.realtimeStatus == .connected,
+            payload.requestId == statesRequestID,
             payload.full || statesFullRequestID == payload.requestId
         else { return }
         if payload.full {
@@ -3886,7 +4102,25 @@ final class ChatStore: ObservableObject {
         chatID: String, threadID: String?, ignoringWatch: Bool, requireFresh: Bool = false
     ) async throws -> ReadStateResponse {
         guard networkAuthorized else { throw CancellationError() }
+        let requestGeneration = generation
         let key = ConversationKey(chatID: chatID, threadID: threadID)
+        let usesSync = try await usingUnreadSync()
+        guard generation == requestGeneration, networkAuthorized else { throw CancellationError() }
+        if usesSync {
+            let thread = try activityThreadID(threadID)
+            let scope = ConversationRef(chatId: chatID, threadId: thread)
+            let attempt = unreadSync.connectionRevision
+            _ = try await unreadSync.read(scope, fresh: ignoringWatch || requireFresh)
+            guard generation == requestGeneration, unreadSync.connectionRevision == attempt else {
+                throw CancellationError()
+            }
+            unreadSync.flush()
+            guard let value = unreadSync.value(scope) else {
+                throw APIError.http(status: 404, body: Data())
+            }
+            cacheReadState(value.readState, key: key)
+            return value.readState
+        }
         if !ignoringWatch, conversationStateReady(chatID: chatID, threadID: threadID),
             let cached = conversationReadStates[key]
         {
@@ -3902,7 +4136,8 @@ final class ChatStore: ObservableObject {
             }
             return try await apiClient.chatReadState(chatID: chatID)
         }
-        guard networkAuthorized, rowRevisions[key, default: 0] == revision,
+        guard networkAuthorized, unreadSync.mode != .active,
+            rowRevisions[key, default: 0] == revision,
             localStateWrites[key] == nil,
             !requireFresh || readStateVersions[key, default: 0] == scopeReadVersion
         else {
@@ -3925,6 +4160,17 @@ final class ChatStore: ObservableObject {
 
     private func fallbackConversationStates(_ key: ConversationKey? = nil) {
         guard foregroundActive, canFetchHistory else { return }
+        if unreadSync.mode == .active {
+            if let key {
+                unreadSync.ensure(unreadScope(key))
+            } else {
+                unreadSync.watch(conversationStateScope)
+            }
+            return
+        }
+        guard unreadSync.mode != .pending,
+            !unreadSyncConfirmedForAccount || unreadSync.mode == .legacy
+        else { return }
         if let key {
             fallbackKeys.insert(key)
         } else {
@@ -4040,6 +4286,13 @@ final class ChatStore: ObservableObject {
                 chatID: chatID, threadID: root, readThrough: readThrough)
         }
         guard foregroundActive else { throw CancellationError() }
+        // The write's response has no revision. On an opted-in socket don't
+        // overwrite a newer reaction push (or message advance) with its count.
+        if unreadSync.mode == .active || unreadSyncConfirmedForAccount && unreadSync.mode != .legacy
+        {
+            unreadSync.invalidate(unreadScope(key))
+            return response
+        }
         // Reaction acknowledgement never advances the ordinary message read cursor.
         if let threadID, let thread = thread(chatID: chatID, threadID: threadID) {
             applyReadState(
@@ -4592,6 +4845,7 @@ final class ChatStore: ObservableObject {
         let membershipChanged =
             membershipChatSettings?.showMembershipMessages != settings.showMembershipMessages
         membershipChatSettings = settings
+        unreadSync.applySettings(settings)
         membershipSettingsRevision += 1
         if currentUserProfile?.showMembershipMessages != settings.showMembershipMessages
             || currentUserProfile?.showUnreadMessageCount != settings.showUnreadMessageCount
@@ -5116,6 +5370,7 @@ final class ChatStore: ObservableObject {
                 guard revision == self.defaultsRevision else { continue }
                 self.defaultsRevision += 1
                 self.state.notificationDefaults = response
+                self.unreadSync.applyDefaults(response)
                 self.persistNotificationDefaults(response)
                 self.notificationPreferenceChanges.send()
             }
@@ -5151,6 +5406,7 @@ final class ChatStore: ObservableObject {
             }
             guard defaultsRevision == revision else { return }
             state.notificationDefaults = response
+            unreadSync.applyDefaults(response)
             persistNotificationDefaults(response)
             listStateRevision += 1
             notificationPreferenceChanges.send()
@@ -5183,6 +5439,7 @@ final class ChatStore: ObservableObject {
     ) {
         for chatID in payload.chatIds {
             if let revision, notificationVersions[chatID, default: 0] > revision { continue }
+            unreadSync.clearNotification(.init(chatId: chatID))
             notificationRevision += 1
             notificationVersions[chatID] = notificationRevision
             if let chat = chat(id: chatID) {
@@ -5203,6 +5460,7 @@ final class ChatStore: ObservableObject {
     }
 
     private func acceptNotificationSetting(_ response: ChatNotificationSettingResponse) {
+        unreadSync.setNotification(response)
         notificationSnapshots[response.chatId] = response
         if let current = chat(id: response.chatId) {
             // Notification snapshots must not roll back an independent archive mutation.
@@ -5224,6 +5482,7 @@ final class ChatStore: ObservableObject {
 
     private func removeGroupFromLists(chatID: String) {
         historyCache?.revoke(chatID)
+        unreadSync.revoke(chatID)
         deferredSyncPreviews = deferredSyncPreviews.filter { $0.key.chatID != chatID }
         syncCoveredChats.remove(chatID)
         pins.invalidate(chatID: chatID)
@@ -5511,7 +5770,11 @@ final class ChatStore: ObservableObject {
 
     @discardableResult
     func replayPendingReads() -> Task<Void, Never>? {
-        guard canFetchHistory, foregroundActive, historyCache?.isAvailable == true else {
+        guard canFetchHistory, foregroundActive, historyCache?.isAvailable == true,
+            unreadSync.mode != .pending,
+            !unreadSyncConfirmedForAccount || unreadSync.mode == .active
+                || unreadSync.mode == .legacy
+        else {
             return nil
         }
         if pendingReadSweepVersion != readNetworkVersion { pendingReadSweepRequested = true }
@@ -5822,6 +6085,42 @@ final class ChatStore: ObservableObject {
             let scope = AppDiagnostics.scope(chatID: key.chatID, threadID: key.threadID)
             AppDiagnostics.shared.record(
                 .timeline, "\(scope) read request target=\(AppDiagnostics.message(messageID))")
+            let usesSync = try await usingUnreadSync()
+            guard generation == requestGeneration, networkAuthorized,
+                readResetVersions[key, default: 0] == resetVersion,
+                automatic.map({ canSendReadIntent(key, $0, generation: requestGeneration) }) ?? true
+            else { throw CancellationError() }
+            if usesSync {
+                let thread = try activityThreadID(key.threadID)
+                let scope = ConversationRef(chatId: key.chatID, threadId: thread)
+                let attempt = unreadSync.connectionRevision
+                let progress: AdvanceReadResponse
+                do {
+                    progress = try await apiClient.advanceRead(
+                        conversation: scope, messageID: messageID)
+                } catch {
+                    if attempt == unreadSync.connectionRevision, Self.isTransientReadFailure(error)
+                    {
+                        unreadSync.invalidate(scope)
+                    }
+                    throw error
+                }
+                guard generation == requestGeneration, networkAuthorized else {
+                    throw CancellationError()
+                }
+                guard attempt == unreadSync.connectionRevision else { throw APIError.unavailable }
+                let accepted = unreadSync.personal(
+                    .advanced(conversation: scope, progress: progress))
+                unreadSync.flush()
+                let cursor =
+                    accepted
+                    ? progress.lastReadMessageId : unreadSync.value(scope)?.lastReadMessageId
+                if let cursor {
+                    clearPendingRead(key, through: cursor)
+                    onNotificationRead?(key, cursor)
+                }
+                return
+            }
             let response: ReadStateResponse
             if let threadID = key.threadID {
                 response = try await apiClient.markThreadRead(
@@ -5830,7 +6129,7 @@ final class ChatStore: ObservableObject {
                 response = try await apiClient.markChatRead(
                     chatID: key.chatID, messageID: messageID)
             }
-            guard networkAuthorized, generation == requestGeneration,
+            guard networkAuthorized, generation == requestGeneration, unreadSync.mode != .active,
                 readResetVersions[key, default: 0] == resetVersion,
                 automatic.map({ readIntentIsCurrent(key, $0) }) ?? true
             else { throw CancellationError() }
@@ -5889,6 +6188,9 @@ final class ChatStore: ObservableObject {
     private func resolveReadSnapshot(
         _ response: ReadStateResponse, key: ConversationKey, version: Int
     ) -> ReadStateResponse {
+        if unreadSync.mode == .active {
+            return unreadSync.value(unreadScope(key))?.readState ?? response
+        }
         if readStateVersions[key, default: 0] > version,
             let cached = conversationReadStates[key]
         {
@@ -5924,7 +6226,7 @@ final class ChatStore: ObservableObject {
         advanceReadStateVersion(for: key)
         if resetWatermark || rewound {
             readFences.removeValue(forKey: key)
-            if resetWatermark || readAcknowledgements[key] == nil
+            if resetWatermark || unreadSync.mode == .active || readAcknowledgements[key] == nil
                 || readAcknowledgements[key].map({
                     guard let watched = $0.watchedThrough else { return false }
                     return watched >= $0.requestedCursor
@@ -5989,6 +6291,8 @@ final class ChatStore: ObservableObject {
 
     func reset() {
         endMessageSyncAttempt()
+        unreadSync.reset()
+        unreadSyncConfirmedForAccount = false
         listDifferenceSupported = nil
         displayPreferences.activate(uid: nil)
         generation += 1

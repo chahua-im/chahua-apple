@@ -27,6 +27,61 @@ final class RealtimeCoordinatorTests: XCTestCase {
         await eventually { store.syncResumed }
     }
 
+    func testUnreadHelloIsIndependentAndSuppressesBothLegacyWatches() async {
+        let api = RealtimeTestHTTP()
+        await api.setUnreadSnapshot(
+            .init(
+                sharedRevision: 1, personalRevision: 1, complete: true, collections: [],
+                contributions: []))
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        let socket = RealtimeTestSocket()
+        let provider = RealtimeTestProvider(sockets: [socket])
+        let coordinator = RealtimeCoordinator(provider: provider, store: store, onInvalidToken: {})
+        defer { coordinator.setSession(uid: nil) }
+        coordinator.setSession(uid: 1)
+        await socket.emit(.messageSyncHello(1))
+        await eventually { await socket.frames.contains(.resume([], true, nil)) }
+        let watchesAfterMessageHello = await socket.unreadWatches.count
+        let statesAfterMessageHello = await socket.stateWatches.count
+        let requested = await provider.unreadCapabilities
+        XCTAssertEqual(requested, [1])
+        XCTAssertEqual(watchesAfterMessageHello, 0)
+        XCTAssertEqual(statesAfterMessageHello, 0)
+
+        await socket.emit(.unreadSyncHello(1))
+        await socket.emit(.messageSyncResumed)
+        await eventually { store.state.appBadgeCount == 0 && store.state.mainUnread != nil }
+        let scene = UUID()
+        coordinator.setSceneActive(id: scene, active: true)
+        store.setConversationStateScope([.init(chatId: "1")], for: UUID())
+        await eventually { await socket.frames.contains(.appState(.active)) }
+        let legacyUnread = await socket.unreadWatches.count
+        let legacyStates = await socket.stateWatches.count
+        XCTAssertEqual(legacyUnread, 0)
+        XCTAssertEqual(legacyStates, 0)
+    }
+
+    func testUnreadOnlyHelloDoesNotRequireMessageSync() async {
+        let api = RealtimeTestHTTP()
+        await api.setUnreadSnapshot(
+            .init(
+                sharedRevision: 1, personalRevision: 1, complete: true, collections: [],
+                contributions: []))
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        let socket = RealtimeTestSocket()
+        let coordinator = RealtimeCoordinator(
+            provider: RealtimeTestProvider(sockets: [socket]), store: store, onInvalidToken: {})
+        defer { coordinator.setSession(uid: nil) }
+        coordinator.setSession(uid: 1)
+        await socket.emit(.unreadSyncHello(1))
+        await eventually { store.state.mainUnread != nil }
+        XCTAssertEqual(store.syncMode, .legacy)
+        let oldWatches = await socket.unreadWatches
+        XCTAssertTrue(oldWatches.isEmpty)
+    }
+
     func testFirstPongSelectsLegacyAndLateHelloReconnectsInSyncMode() async {
         let api = RealtimeTestHTTP()
         let store = ChatStore(
@@ -1175,6 +1230,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
         coordinator.setSession(uid: 1)
         defer { coordinator.setSession(uid: nil) }
         store.setPresenceScope(PresenceScope(userIDs: [2]), for: UUID())
+        await socket.emit(.pong)
         await eventually { !coordinator.needsRecovery && store.state.realtimeStatus == .connected }
         await eventually { await socket.latestWatch?.userIDs == [2] }
         await eventually { await socket.unreadWatches.last?.appBadge == true }
@@ -1652,6 +1708,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
         // List snapshots publish before the recovery task joins its child requests.
         // A healthy resume starts only after that initial recovery has completed.
         await eventually { !coordinator.needsRecovery }
+        await socket.emit(.pong)
         await eventually { await socket.unreadWatches.last?.appBadge == true }
         let initialWatch = await socket.unreadWatches.last
         let initial = try XCTUnwrap(initialWatch)
@@ -1728,6 +1785,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
         coordinator.setSession(uid: 1)
         defer { coordinator.setSession(uid: nil) }
         store.setPresenceScope(.init(userIDs: [2], chatIDs: ["7"]), for: UUID())
+        await socket.emit(.pong)
         await eventually { await socket.latestWatch?.userIDs == [2] }
         await eventually { await socket.unreadWatches.last != nil }
         let presenceWatch = await socket.latestWatch
@@ -1820,6 +1878,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
                 provider: RealtimeTestProvider(sockets: [socket]), store: store, onInvalidToken: {})
             coordinator.setSession(uid: 1)
             defer { coordinator.setSession(uid: nil) }
+            await socket.emit(.pong)
             await eventually { await socket.unreadWatches.last?.appBadge == true }
             let latestWatch = await socket.unreadWatches.last
             let watch = try XCTUnwrap(latestWatch)
@@ -1848,6 +1907,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
             coordinator.setSceneActive(id: scene, active: true)
             coordinator.setSession(uid: 1)
             defer { coordinator.setSession(uid: nil) }
+            await socket.emit(.pong)
             await eventually { await socket.unreadWatches.last?.appBadge == true }
             let initialWatch = await socket.unreadWatches.last
             let initial = try XCTUnwrap(initialWatch)
@@ -1887,6 +1947,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
         let consumer = UUID()
         let initialScope = [ConversationRef(chatId: "chat")]
         store.setConversationStateScope(initialScope, for: consumer)
+        await first.emit(.pong)
         await provider.releaseOpen()
         await eventually { await first.stateWatches.last?.conversations == initialScope }
         await eventually {
@@ -1916,6 +1977,7 @@ final class RealtimeCoordinatorTests: XCTestCase {
         await eventually { await first.stateWatches.last?.conversations == initialScope }
         coordinator.setSession(uid: 2)
         await eventually { await provider.opens == 2 }
+        await second.emit(.pong)
         await provider.releaseOpen()
         await eventually { await second.stateWatches.last?.conversations == [] }
         XCTAssertTrue(
@@ -2124,6 +2186,7 @@ private actor RealtimeTestProvider: RealtimeConnectionProviding {
     private var openings: [CheckedContinuation<Void, Never>] = []
     private(set) var opens = 0
     private(set) var completedOpens = 0
+    private(set) var unreadCapabilities: [Int?] = []
     init(sockets: [RealtimeTestSocket], holdOpen: Bool = false) {
         results = sockets.map { .success($0) }
         self.holdOpen = holdOpen
@@ -2133,6 +2196,7 @@ private actor RealtimeTestProvider: RealtimeConnectionProviding {
         self.holdOpen = holdOpen
     }
     func openRealtimeConnection(unreadSync: Int?) async throws -> any RealtimeConnection {
+        unreadCapabilities.append(unreadSync)
         opens += 1
         let result = results.isEmpty ? .failure(APIError.unavailable) : results.removeFirst()
         if holdOpen { await withCheckedContinuation { openings.append($0) } }
@@ -2378,10 +2442,14 @@ private actor RealtimeTestHTTP: ChahuaAPIClient, SessionAuthenticating {
     func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
         throw APIError.unavailable
     }
+    private var unreadSnapshot: UnreadSnapshotResponse?
+    func setUnreadSnapshot(_ snapshot: UnreadSnapshotResponse) { unreadSnapshot = snapshot }
+
     func getUnreadSnapshot(limit: Int?, after: ConversationRef?) async throws
         -> UnreadSnapshotResponse
     {
-        throw APIError.unavailable
+        guard let unreadSnapshot else { throw APIError.unavailable }
+        return unreadSnapshot
     }
     func getUnreadStates(conversations: [ConversationRef]) async throws -> UnreadStatesResponse {
         throw APIError.unavailable

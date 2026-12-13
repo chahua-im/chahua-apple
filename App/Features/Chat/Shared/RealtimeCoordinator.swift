@@ -29,6 +29,8 @@ final class RealtimeCoordinator: ObservableObject {
     private var reconnectDelay: Task<Void, Error>?
     private var networkOpportunity = true
     private var heartbeat: Task<Void, Never>?
+    private var unreadProbe: Task<Void, Never>?
+    private var unreadProbeSent = false
     private var stableConnection: Task<Void, Never>?
     private var pendingSend: Task<Void, Never>?
     private var pongDeadline: Task<Void, Never>?
@@ -136,6 +138,7 @@ final class RealtimeCoordinator: ObservableObject {
         if restored || !available { reconnectDelay?.cancel() }
         if available {
             startIfNeeded()
+            if restored { store.recoverUnreadSync() }
             if connection != nil, needsRecovery { startRecovery(generation: generation) }
         }
     }
@@ -203,10 +206,11 @@ final class RealtimeCoordinator: ObservableObject {
             let currentAttempt = attempt
             let isReconnect = hasConnected
             var opened = false
+            store.beginUnreadSyncAttempt()
             do {
                 // Opening authenticates only. Read activity after the asynchronous
                 // handshake so a focus change during opening cannot advertise active.
-                let socket = try await provider.openRealtimeConnection(unreadSync: nil)
+                let socket = try await provider.openRealtimeConnection(unreadSync: 1)
                 guard generation == currentGeneration, !Task.isCancelled else {
                     await socket.close()
                     return
@@ -223,7 +227,7 @@ final class RealtimeCoordinator: ObservableObject {
                     .appState(appState), on: socket, generation: currentGeneration,
                     attempt: currentAttempt)
                 schedulePresenceWatch()
-                scheduleConversationWatches(includeUnread: true)
+                startUnreadProbe(socket, generation: currentGeneration, attempt: currentAttempt)
                 startHeartbeat(socket, generation: currentGeneration, attempt: currentAttempt)
                 startStableReset(generation: currentGeneration, attempt: currentAttempt)
                 startRecovery(generation: currentGeneration)
@@ -232,13 +236,26 @@ final class RealtimeCoordinator: ObservableObject {
                     guard generation == currentGeneration, attempt == currentAttempt,
                         !Task.isCancelled
                     else { break }
-                    if store.syncMode == .pending {
-                        if case .messageSyncHello(let version) = event {
-                            guard version == 1 else { throw MessageSyncStreamError.unexpectedFrame }
-                            try await store.startMessageSync()
-                            continue
+                    if case .messageSyncHello(let version) = event {
+                        guard version == 1, store.syncMode == .pending else {
+                            throw MessageSyncStreamError.unexpectedFrame
                         }
-                        store.useLegacyRealtime()
+                        try await store.startMessageSync()
+                        // The unread hello may be next. MessageSync confirmation
+                        // says nothing about support for unread sync on this socket.
+                        continue
+                    }
+                    if store.syncMode == .pending { store.useLegacyRealtime() }
+                    if case .unreadSyncHello(let version) = event {
+                        guard store.unreadSyncMode == .pending else {
+                            throw MessageSyncStreamError.unexpectedFrame
+                        }
+                        finishUnreadNegotiation(confirmed: version == 1)
+                        continue
+                    }
+                    // All recognized hello frames precede ordinary frames.
+                    if store.unreadSyncMode == .pending {
+                        finishUnreadNegotiation(confirmed: false)
                     }
                     switch event {
                     case .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
@@ -268,6 +285,10 @@ final class RealtimeCoordinator: ObservableObject {
             guard generation == currentGeneration, !Task.isCancelled else { return }
             store.historyCache?.setSocketAttempt(nil)
             store.endMessageSyncAttempt()
+            store.endUnreadSyncAttempt()
+            unreadProbe?.cancel()
+            unreadProbe = nil
+            unreadProbeSent = false
             recovery?.cancel()
             recovery = nil
             if !activeScenes.isEmpty {
@@ -318,6 +339,30 @@ final class RealtimeCoordinator: ObservableObject {
         }
     }
 
+    private func finishUnreadNegotiation(confirmed: Bool) {
+        unreadProbe?.cancel()
+        unreadProbe = nil
+        store.negotiateUnreadSync(active: confirmed)
+        if !confirmed { scheduleConversationWatches(includeUnread: true) }
+    }
+
+    private func startUnreadProbe(
+        _ socket: any RealtimeConnection, generation currentGeneration: Int,
+        attempt currentAttempt: Int
+    ) {
+        // Legacy servers may send nothing until prompted. A pong is an ordered
+        // fallback boundary even if the old server has no presence scope.
+        unreadProbe = Task { [weak self, sleep] in
+            do { try await sleep(.milliseconds(250)) } catch { return }
+            guard let self, !Task.isCancelled, self.generation == currentGeneration,
+                self.attempt == currentAttempt, self.store.unreadSyncMode == .pending
+            else { return }
+            self.enqueuePresence(
+                .negotiationPing, on: socket, generation: currentGeneration, attempt: currentAttempt
+            )
+        }
+    }
+
     /// Coalesce a list's appearance callbacks without cancelling a transport send.
     private func schedulePresenceWatch() {
         guard presenceWatchTask == nil else { return }
@@ -342,13 +387,16 @@ final class RealtimeCoordinator: ObservableObject {
     /// Share the ordered send queue with presence and heartbeats. A local read
     /// republishes the scope with a new ID so an older snapshot cannot undo it.
     private func scheduleConversationWatches(includeUnread: Bool = false) {
+        guard store.unreadSyncMode == .legacy else { return }
         unreadWatchPending = unreadWatchPending || includeUnread
         guard conversationWatchTask == nil else { return }
         conversationWatchTask = Task { [weak self] in
             await Task.yield()
             guard let self, !Task.isCancelled else { return }
             self.conversationWatchTask = nil
-            guard self.uid != nil, let socket = self.connection else { return }
+            guard self.uid != nil, let socket = self.connection,
+                self.store.unreadSyncMode == .legacy
+            else { return }
             let active = !self.activeScenes.isEmpty
             if self.unreadWatchPending {
                 self.unreadWatchPending = false
@@ -379,6 +427,7 @@ final class RealtimeCoordinator: ObservableObject {
     private enum PresenceFrame {
         case appState(RealtimeAppState)
         case ping
+        case negotiationPing
         case watch(UInt64, PresenceScope)
         case unread(UInt32, [ConversationView], Bool)
         case conversationStates(UInt32, [ConversationRef])
@@ -416,6 +465,10 @@ final class RealtimeCoordinator: ObservableObject {
                 case .conversationStates(let requestID, let conversations):
                     try await socket.sendWatchConversationStates(
                         requestID: requestID, conversations: conversations)
+                case .negotiationPing:
+                    guard self.store.unreadSyncMode == .pending, !self.awaitingPong else { return }
+                    self.unreadProbeSent = true
+                    try await socket.sendPing(state: self.appState)
                 case .ping:
                     // A simultaneous heartbeat must never reset an outstanding
                     // deadline; both timers can wake together after suspension.
@@ -425,7 +478,11 @@ final class RealtimeCoordinator: ObservableObject {
                     }
                     self.armPongDeadline(
                         socket, generation: currentGeneration, attempt: currentAttempt)
-                    try await socket.sendPing(state: self.appState)
+                    // Check the outstanding startup probe instead of sending
+                    // a second ping while the first is still unanswered.
+                    if self.store.unreadSyncMode != .pending || !self.unreadProbeSent {
+                        try await socket.sendPing(state: self.appState)
+                    }
                 }
             } catch {
                 AppDiagnostics.shared.record(.realtime, "send \(AppDiagnostics.failure(error))")
@@ -446,6 +503,7 @@ final class RealtimeCoordinator: ObservableObject {
                 if self.generation == currentGeneration, !Task.isCancelled { self.recovery = nil }
             }
             self.store.replayPendingReads()
+            self.store.recoverUnreadSync()
             // Request/profile/block resources are not replayed by the websocket. Refresh
             // mounted social destinations alongside conversation recovery after an outage.
             self.store.socialInvalidations.send(())
@@ -511,6 +569,10 @@ final class RealtimeCoordinator: ObservableObject {
     private func stop() {
         store.historyCache?.setSocketAttempt(nil)
         store.endMessageSyncAttempt()
+        store.endUnreadSyncAttempt()
+        unreadProbe?.cancel()
+        unreadProbe = nil
+        unreadProbeSent = false
         generation += 1
         runner?.cancel()
         reconnectDelay?.cancel()

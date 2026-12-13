@@ -3292,6 +3292,78 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(reads, ["chat::19"])
     }
 
+    func testNegotiatedOfflineReplayUsesScopedAdvanceAndClearsOnlyConfirmedTarget() async throws {
+        let key = ConversationKey(chatID: "1", threadID: "10")
+        let scope = ConversationRef(chatId: key.chatID, threadId: MessageID(10))
+        let base = MessageID(11)
+        let target = MessageID(19)
+        let api = FakeChatAPI()
+        await api.configureUnread(
+            state: .init(
+                conversation: scope, category: .thread, archived: false, muted: false,
+                subscribed: true, lastReadMessageId: base, unreadMessageCount: 1),
+            progress: .init(lastReadMessageId: target, caughtUp: true, personalRevision: 2))
+        let message = try TimelineTestFixtures.message(
+            id: target.rawValue, chatID: key.chatID, senderID: 2, at: 19,
+            fields: ["replyRootId": "10"])
+        await api.setNotificationMessage(message)
+        let (store, _, cache, db) = try await makeDurableReadStore(api: api)
+        defer { store.reset() }
+
+        try await db.recordPendingRead(key, base: base, target: target)
+        store.beginUnreadSyncAttempt()
+        XCTAssertNil(store.replayPendingReads(), "Wait for connection-specific confirmation")
+        store.negotiateUnreadSync(active: true)
+        let replay = try XCTUnwrap(store.replayPendingReads())
+        await replay.value
+
+        let legacyReads = await api.recordedReadRequests()
+        let legacyStates = await api.recordedStateRequests()
+        let advances = await api.advanceUnreadRequests
+        let saved = try await cache.read { try await $0.pendingRead(key) }
+        XCTAssertTrue(legacyReads.isEmpty)
+        XCTAssertTrue(legacyStates.isEmpty)
+        XCTAssertEqual(advances.map(\.scope), [scope])
+        XCTAssertEqual(advances.map(\.target), [target])
+        XCTAssertNil(saved)
+    }
+
+    func testNegotiatedPeerCursorDoesNotRegressAndClearsOnPrivacy() async throws {
+        let api = FakeChatAPI()
+        let row = ChatListItem(id: "1", unreadCount: 0, archived: false, kind: .dm)
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        defer { store.reset() }
+        store.retainChatForNavigation(row)
+        store.beginUnreadSyncAttempt()
+        store.negotiateUnreadSync(active: true)
+        let key = ConversationKey(chatID: row.id)
+        let cursor = MessageID(7)
+        await store.applyRealtimeEvent(
+            .readReceiptChanged(
+                .init(
+                    chatId: row.id, readerUid: 2, peerLastReadMessageId: cursor, personalRevision: 9
+                )),
+            currentUserID: 1)
+        await store.applyRealtimeEvent(
+            .readReceiptChanged(
+                .init(
+                    chatId: row.id, readerUid: 2, peerLastReadMessageId: MessageID(6),
+                    personalRevision: 7)),
+            currentUserID: 1)
+        XCTAssertEqual(store.listReadReceipts.values[key], cursor)
+        await store.applyRealtimeEvent(
+            .readReceiptChanged(.init(chatId: row.id, privacyChanged: true)),
+            currentUserID: 1)
+        await store.applyRealtimeEvent(
+            .readReceiptChanged(
+                .init(
+                    chatId: row.id, readerUid: 2, peerLastReadMessageId: cursor, personalRevision: 9
+                )),
+            currentUserID: 1)
+        XCTAssertNil(store.listReadReceipts.values[key])
+    }
+
     func testDurableReadDiscardsRewoundBaseAndRefetchesAfterMissingTarget() async throws {
         let key = ConversationKey(chatID: "chat")
         let base = MessageID(5)
@@ -7969,20 +8041,37 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
         return try entryResults.removeFirst().get()
     }
 
+    private var unreadState: UnreadState?
+    private var unreadProgress: AdvanceReadResponse?
+    private(set) var advanceUnreadRequests: [(scope: ConversationRef, target: MessageID)] = []
+
+    func configureUnread(state: UnreadState, progress: AdvanceReadResponse) {
+        unreadState = state
+        unreadProgress = progress
+    }
+
     func getUnreadSnapshot(limit: Int?, after: ConversationRef?) async throws
         -> UnreadSnapshotResponse
     {
-        throw APIError.unavailable
+        guard let unreadState else { throw APIError.unavailable }
+        return .init(
+            sharedRevision: 1, personalRevision: 1, complete: true, collections: [],
+            contributions: [unreadState])
     }
 
     func getUnreadStates(conversations: [ConversationRef]) async throws -> UnreadStatesResponse {
-        throw APIError.unavailable
+        guard let unreadState else { throw APIError.unavailable }
+        return .init(
+            sharedRevision: 1, personalRevision: 1,
+            states: conversations.contains(unreadState.conversation) ? [unreadState] : [])
     }
 
     func advanceRead(conversation: ConversationRef, messageID: MessageID) async throws
         -> AdvanceReadResponse
     {
-        throw APIError.unavailable
+        advanceUnreadRequests.append((conversation, messageID))
+        guard let unreadProgress else { throw APIError.unavailable }
+        return unreadProgress
     }
 
     func listChats(query: ListChatsQuery) async throws -> ListChatsResponse {
