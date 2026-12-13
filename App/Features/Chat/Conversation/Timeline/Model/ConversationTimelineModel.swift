@@ -293,6 +293,27 @@ final class ConversationTimelineModel: ObservableObject {
         }
     }
 
+    func applyListReadReceipt(_ value: MessageID?, threadID: String?) {
+        guard !isGroupChat else { return }
+        let mask = threadID == self.threadID ? 1 : 2
+        let previous = mask == 1 ? readReceiptID : rootReadReceiptID
+        guard previous != value || receiptFresh & mask == 0 else { return }
+        if receiptTask != nil {
+            // Ignore an older receipt request and keep the other scope queued.
+            let remaining = (receiptDirty | (receiptMask & ~receiptFresh)) & ~mask
+            cancelReadReceipt(clear: false)
+            receiptDirty = remaining
+        }
+        receiptDirty &= ~mask
+        receiptFresh |= mask
+        if mask == 1 { readReceiptID = value } else { rootReadReceiptID = value }
+        if previous != value {
+            lastEntries = nil
+            publish()
+        }
+        startReadReceiptRefresh()
+    }
+
     /// Lifecycle callers share successful data and in-flight work; server changes queue
     /// one follow-up for only the affected scope. Privacy revocation fences old responses.
     func refreshReadReceipt(clear: Bool = false, changed: Bool = true, mask: Int = 3) {

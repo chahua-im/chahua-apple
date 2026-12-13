@@ -192,6 +192,9 @@
         func conversationDifference(cursor: String?) async throws -> ConversationDifference {
             throw Failure.unexpectedOperation
         }
+        func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
+            throw Failure.unexpectedOperation
+        }
         func listChats(query: ListChatsQuery) async throws -> ListChatsResponse {
             throw Failure.unexpectedOperation
         }

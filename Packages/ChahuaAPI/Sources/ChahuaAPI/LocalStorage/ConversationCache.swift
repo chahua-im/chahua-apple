@@ -72,7 +72,8 @@ public enum CachedConversation: Sendable {
                     peerLastReadMessageId: item.peerLastReadMessageId,
                     lastMessage: sanitized(item.lastMessage), mutedUntil: item.mutedUntil,
                     muteOverride: item.muteOverride, isMuted: item.isMuted, archived: item.archived,
-                    kind: item.kind, peer: item.peer, membershipMessagePolicy: policy))
+                    kind: item.kind, peer: item.peer, membershipMessagePolicy: policy,
+                    reactionsReadAt: item.reactionsReadAt))
         case .thread(let item):
             return try encoder.encode(
                 ThreadListItem(
@@ -86,7 +87,8 @@ public enum CachedConversation: Sendable {
                     lastReadMessageId: item.lastReadMessageId,
                     peerLastReadMessageId: item.peerLastReadMessageId,
                     chatKind: item.chatKind, subscribedAt: item.subscribedAt,
-                    archived: item.archived))
+                    archived: item.archived, reactionsReadAt: item.reactionsReadAt,
+                    isMuted: item.isMuted))
         }
     }
 }
@@ -335,33 +337,61 @@ extension ChahuaLocalStore {
     public func cachedList(
         _ scope: CachedListScope, after cursor: CachedListPage.Cursor? = nil, limit: Int = 50
     ) async throws -> CachedListPage? {
-        try await database.read { db in
-            let complete = try Bool.fetchOne(
-                db, sql: "SELECT complete FROM cached_list WHERE scope = ?",
-                arguments: [scope.rawValue])
-            var sql =
-                "SELECT * FROM cached_conversation WHERE archived = ? AND (thread_id = '') = ?"
-            var arguments: StatementArguments = [scope.archived, scope.chats]
-            if let cursor {
-                sql += " AND (activity < ? OR (activity = ? AND (chat_id, thread_id) > (?, ?)))"
-                arguments += [cursor.activity, cursor.activity, cursor.chatID, cursor.threadID]
-            }
-            let limit = max(1, min(limit, 100))
-            sql += " ORDER BY activity DESC, chat_id, thread_id LIMIT ?"
-            arguments += [limit + 1]
-            let rows = try Row.fetchAll(db, sql: sql, arguments: arguments)
-            guard complete != nil || !rows.isEmpty else { return nil }
-            let items = try rows.prefix(limit).map {
-                try Self.decodeConversation($0, isChat: scope.chats)
-            }
-            let next =
-                rows.count > limit
-                ? rows.prefix(limit).last.map {
-                    CachedListPage.Cursor(
-                        activity: $0["activity"], chatID: $0["chat_id"], threadID: $0["thread_id"])
-                } : nil
-            return CachedListPage(items: items, complete: complete == true, next: next)
+        try await database.read {
+            try Self.readCachedList($0, scope, after: cursor, limit: max(1, min(limit, 100)))
         }
+    }
+
+    /// Read archive buckets and any visible timelines outside them in one installed snapshot.
+    public func cachedListProjection(
+        limits: [CachedListScope: Int], watchedKeys: Set<ConversationKey>
+    ) async throws -> (pages: [CachedListScope: CachedListPage], additional: [CachedConversation]) {
+        try await database.read { db in
+            var pages: [CachedListScope: CachedListPage] = [:]
+            var remaining = watchedKeys
+            for (scope, limit) in limits {
+                guard
+                    let page = try Self.readCachedList(
+                        db, scope, after: nil, limit: max(1, min(limit, Int.max - 1)))
+                else { continue }
+                pages[scope] = page
+                if !remaining.isEmpty {
+                    for item in page.items { remaining.remove(item.key) }
+                }
+            }
+            let additional = try remaining.compactMap {
+                try Self.findListRow(db, key: $0, table: "cached_conversation")
+            }
+            return (pages, additional)
+        }
+    }
+
+    private static func readCachedList(
+        _ db: Database, _ scope: CachedListScope, after cursor: CachedListPage.Cursor?, limit: Int
+    ) throws -> CachedListPage? {
+        let complete = try Bool.fetchOne(
+            db, sql: "SELECT complete FROM cached_list WHERE scope = ?",
+            arguments: [scope.rawValue])
+        var sql = "SELECT * FROM cached_conversation WHERE archived = ? AND (thread_id = '') = ?"
+        var arguments: StatementArguments = [scope.archived, scope.chats]
+        if let cursor {
+            sql += " AND (activity < ? OR (activity = ? AND (chat_id, thread_id) > (?, ?)))"
+            arguments += [cursor.activity, cursor.activity, cursor.chatID, cursor.threadID]
+        }
+        sql += " ORDER BY activity DESC, chat_id, thread_id LIMIT ?"
+        arguments += [limit + 1]
+        let rows = try Row.fetchAll(db, sql: sql, arguments: arguments)
+        guard complete != nil || !rows.isEmpty else { return nil }
+        let items = try rows.prefix(limit).map { try decodeConversation($0, isChat: scope.chats) }
+        let next: CachedListPage.Cursor?
+        if rows.count > limit {
+            let last = rows[limit - 1]
+            next = .init(
+                activity: last["activity"], chatID: last["chat_id"], threadID: last["thread_id"])
+        } else {
+            next = nil
+        }
+        return CachedListPage(items: items, complete: complete == true, next: next)
     }
 
     /// `seen` is passed only after every page of this projection succeeds.
@@ -1011,7 +1041,7 @@ extension ChahuaLocalStore {
             }
             let item = try decodeConversation(row, isChat: thread.isEmpty)
             let sidecar = try (row["latest_message"] as Data?).flatMap {
-                try sanitizedListSidecar(db, JSONDecoder().decode(MessageResponse.self, from: $0))
+                try sanitizedListMessage(db, JSONDecoder().decode(MessageResponse.self, from: $0))
             }
             try db.execute(
                 sql: """
@@ -1025,11 +1055,10 @@ extension ChahuaLocalStore {
         }
     }
 
-    static func sanitizedListSidecar(_ db: Database, _ message: MessageResponse) throws
+    static func sanitizedListMessage(_ db: Database, _ message: MessageResponse) throws
         -> MessageResponse?
     {
-        guard message.replyRootId == nil, try !chatAccessRevoked(db, message.chatId)
-        else { return nil }
+        guard try !chatAccessRevoked(db, message.chatId) else { return nil }
         let context = try scopeContext(db, ConversationKey(chatID: message.chatId))
         if message.systemKind?.isMembership == true, context?.hidesMembership != false {
             return nil
@@ -1050,31 +1079,23 @@ extension ChahuaLocalStore {
         return body
     }
 
-    static func seedListLatestMessage(
-        _ db: Database, _ message: MessageResponse, for item: ChatListItem
-    ) throws {
-        guard item.id == message.chatId, item.lastMessage?.id == message.id,
-            message.replyRootId == nil, try !chatAccessRevoked(db, item.id)
+    static func seedListMessage(_ db: Database, _ message: MessageResponse, key: ConversationKey)
+        throws
+    {
+        // Lists supply isolated bodies, not edits, deletions, or proof of contiguous history.
+        // In particular, a delayed list response must never rewrite an established body.
+        guard message.chatId == key.chatID, message.replyRootId == key.threadID,
+            !message.isDeleted,
+            try Bool.fetchOne(
+                db,
+                sql: """
+                    SELECT EXISTS(
+                        SELECT 1 FROM cached_message WHERE chat_id = ? AND message_id = ?
+                    )
+                    """, arguments: [key.chatID, cacheBlob(message.id)]) == false,
+            let body = try sanitizedListMessage(db, message)
         else { return }
-        if item.lastMessage?.systemKind?.isMembership == true,
-            try scopeContext(db, ConversationKey(chatID: item.id))?.hidesMembership != false
-        {
-            return
-        }
-        if message.isDeleted {
-            try redactCachedMessages(
-                db, chatID: item.id, ids: [message.id],
-                keepingMainShell: (message.threadInfo?.replyCount ?? 0) > 0)
-        }
-        // A list projection never overwrites a body already reconciled by history.
-        let existing = try Data.fetchOne(
-            db, sql: "SELECT payload FROM cached_message WHERE chat_id = ? AND message_id = ?",
-            arguments: [item.id, cacheBlob(message.id)])
-        let candidate =
-            try existing.map { try JSONDecoder().decode(MessageResponse.self, from: $0) }
-            ?? message
-        guard let body = try sanitizedListSidecar(db, candidate) else { return }
-        try cacheIsolatedMessage(db, body, in: ConversationKey(chatID: item.id))
+        try cacheIsolatedMessage(db, body, in: key)
     }
 
     private static func updateBody(

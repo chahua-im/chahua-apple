@@ -56,7 +56,11 @@ struct HTTPRequestSpec: Sendable {
 
     private var chatDiagnosticRoute: StaticString {
         guard path.count > 2 else {
-            return path.count == 2 && path[1] == "difference" ? "/chats/difference" : "/chats"
+            switch path.count == 2 ? path[1] : nil {
+            case "difference": return "/chats/difference"
+            case "entries": return "/chats/entries"
+            default: return "/chats"
+            }
         }
         switch path[2] {
         case "messages":

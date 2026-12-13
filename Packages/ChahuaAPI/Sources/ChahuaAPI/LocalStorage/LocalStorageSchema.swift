@@ -230,6 +230,16 @@ func migrateLocalStorage(_ queue: DatabaseQueue) throws {
                 """)
     }
     migrator.registerMigration("v15_attachment_state", migrate: migrateAttachmentStates)
+    migrator.registerMigration("v16_native_list_entries") { db in
+        // Only the account-list protocol changed; keep the installed offline view and history.
+        for column in [
+            "installed_shared_revision", "installed_personal_revision",
+            "staged_shared_revision", "staged_personal_revision",
+        ] {
+            try db.execute(sql: "ALTER TABLE list_sync_state ADD COLUMN \(column) INTEGER")
+        }
+        try ChahuaLocalStore.discardListBaseline(db)
+    }
     let superseded = try queue.read { db in
         // SQLite can coerce non-text values to String. A malformed ledger is
         // an error, not evidence that a newer client migrated this database.

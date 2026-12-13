@@ -150,13 +150,17 @@ final class ChahuaAPITests: XCTestCase {
         }
     }
 
-    func testConversationDifferenceUsesOpaqueCursorAndRequiresSettings() async throws {
+    func testConversationDifferenceUsesOpaqueCursorAndRequiresNativeFields() async throws {
         let requests = RequestRecorder()
         let body = """
-            {"cursor":"next","complete":false,"reset":"futureReason",
+            {"cursor":"next","complete":false,"reset":null,
              "chatSettings":{"showMembershipMessages":false,"showUnreadMessageCount":true},
              "notificationSettings":{"muteGroupChatsByDefault":true,"muteDirectChatsByDefault":false},
-             "chats":[],"threads":[],"latestMessages":[],
+             "sharedRevision":"9007199254740993","personalRevision":"9223372036854775807",
+             "chats":[],"threads":[],
+             "unreadStates":[{"chatId":"123","category":"dm","archived":false,"muted":false,
+               "lastReadMessageId":"9007199254740997","reactionsReadAt":null,"unreadMessageCount":3,
+               "hasUnreadMention":false,"hasUnreadReaction":true,"peerLastReadMessageId":null}],
              "removed":[{"chatId":"9007199254740993","threadId":"9007199254740995"}]}
             """
         StubURLProtocol.handler = { request in
@@ -168,7 +172,13 @@ final class ChahuaAPITests: XCTestCase {
             token: "candidate", session: testSession())
         let page = try await client.conversationDifference(cursor: nil)
         _ = try await client.conversationDifference(cursor: "opaque+/=?")
-        XCTAssertEqual(page.reset, "futureReason")
+        XCTAssertNil(page.reset)
+        XCTAssertEqual(page.sharedRevision, 9_007_199_254_740_993)
+        XCTAssertEqual(page.personalRevision, .max)
+        XCTAssertEqual(
+            page.unreadStates.first?.state.lastReadMessageId, MessageID(9_007_199_254_740_997))
+        XCTAssertEqual(page.unreadStates.first?.state.readState.unreadReactions, 1)
+        XCTAssertNil(page.unreadStates.first?.peerLastReadMessageId)
         XCTAssertEqual(page.removed.first?.threadId?.description, "9007199254740995")
         XCTAssertTrue(page.notificationSettings.muteGroupChatsByDefault)
         XCTAssertEqual(requests.values.map(\.httpMethod), ["GET", "GET"])
@@ -177,12 +187,69 @@ final class ChahuaAPITests: XCTestCase {
         let query = URLComponents(url: requests.values[1].url!, resolvingAgainstBaseURL: false)?
             .queryItems
         XCTAssertEqual(query, [URLQueryItem(name: "cursor", value: "opaque+/=?")])
-        let malformed = body.replacingOccurrences(
-            of:
+        for (field, replacement) in [
+            (
                 #""notificationSettings":{"muteGroupChatsByDefault":true,"muteDirectChatsByDefault":false},"#,
-            with: "")
-        XCTAssertThrowsError(
-            try JSONCoding.decoder.decode(ConversationDifference.self, from: Data(malformed.utf8)))
+                ""
+            ),
+            (#","peerLastReadMessageId":null"#, ""),
+            (#""sharedRevision":"9007199254740993""#, #""sharedRevision":9007199254740993"#),
+            (#""unreadStates":"#, #""latestMessages":"#),
+        ] {
+            let malformed = body.replacingOccurrences(of: field, with: replacement)
+            XCTAssertThrowsError(
+                try JSONCoding.decoder.decode(
+                    ConversationDifference.self, from: Data(malformed.utf8)))
+        }
+    }
+
+    func testGetEntriesPostsSelectionAndDecodesFlattenedEntryWithFullMessage() async throws {
+        let requests = RequestRecorder()
+        StubURLProtocol.handler = { request in
+            requests.append(request)
+            return (
+                200,
+                """
+                {"sharedRevision":"3","personalRevision":"8","threads":[],
+                 "removed":[{"chatId":"99","threadId":"9223372036854775807"}],
+                 "chats":[{"chatId":"50","category":"dm","kind":"dm","name":"Ada","avatar":null,
+                   "membershipMessagePolicy":{"visibility":"nobody","canView":false},
+                   "archived":true,"muted":false,"lastReadMessageId":null,"reactionsReadAt":null,
+                   "unreadMessageCount":0,"hasUnreadMention":false,"hasUnreadReaction":false,
+                   "peerLastReadMessageId":null,"lastMessageAt":"2026-05-03T23:11:22Z",
+                   "lastMessage":{"chatId":"50","id":"90","clientGeneratedId":"inline",
+                     "sender":{"uid":7,"gender":0},"createdAt":"2026-05-03T23:11:22Z",
+                     "isEdited":false,"isDeleted":false,"hasAttachments":false,
+                     "attachments":[],"reactions":[],"message":"offline body"}}]}
+                """
+            )
+        }
+        let client: any ChahuaAPIClient = ChahuaClient(
+            configuration: .init(baseURL: URL(string: "https://api.example")!),
+            token: "candidate", session: testSession())
+        let keys = [
+            ConversationRef(chatId: "50"),
+            .init(chatId: "99", threadId: MessageID(UInt64(Int64.max))),
+        ]
+        let result = try await client.getEntries(conversations: keys)
+        let request = try XCTUnwrap(requests.values.first)
+        XCTAssertEqual(request.url?.path, "/chats/entries")
+        XCTAssertEqual(request.httpMethod, "POST")
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: requestBody(request))
+                as? [String: [[String: String]]])
+        XCTAssertEqual(
+            json,
+            [
+                "conversations": [
+                    ["chatId": "50"], ["chatId": "99", "threadId": "9223372036854775807"],
+                ]
+            ])
+        let chat = try XCTUnwrap(result.chats.first)
+        XCTAssertEqual(chat.lastMessage?.clientGeneratedId, "inline")
+        XCTAssertEqual(chat.listItem.lastMessage?.message, "offline body")
+        XCTAssertTrue(chat.listItem.archived)
+        XCTAssertEqual(result.removed, [keys[1]])
     }
 
     func testCreateRequestRoundTripsOmittedAttachmentIDsAndRejectsMalformedSelections() throws {

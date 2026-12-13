@@ -194,6 +194,16 @@ extension ChahuaClient {
         )
     }
 
+    public func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
+        struct Selection: Encodable {
+            let conversations: [ConversationRef]
+        }
+        var request = try HTTPRequestSpec.json(
+            .post, ["chats", "entries"], body: Selection(conversations: conversations))
+        request.interactivePage = true
+        return try await send(request, decoding: ConversationEntries.self)
+    }
+
     public func groupInfo(chatID: String) async throws -> GroupInfoResponse {
         try await send(
             HTTPRequestSpec(method: .get, path: ["group", chatID], capturesRetryAfter: true),

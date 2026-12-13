@@ -255,15 +255,17 @@ final class ChatStoreTests: XCTestCase {
 
     private func difference(
         _ cursor: String, complete: Bool = false, reset: String? = nil,
-        chats: [ChatListItem] = [], threads: [ThreadListItem] = [],
-        muted: Bool = false, showMembershipMessages: Bool = true
+        chats: [ChatEntry] = [], threads: [ThreadEntry] = [], unreadStates: [ListReadState] = [],
+        muted: Bool = false, showMembershipMessages: Bool = true,
+        sharedRevision: Int64 = 1, personalRevision: Int64 = 1
     ) -> ConversationDifference {
         .init(
             cursor: cursor, complete: complete, reset: reset,
             chatSettings: .init(showMembershipMessages: showMembershipMessages),
             notificationSettings: .init(
                 muteGroupChatsByDefault: muted, muteDirectChatsByDefault: muted),
-            chats: chats, threads: threads)
+            sharedRevision: sharedRevision, personalRevision: personalRevision,
+            chats: chats, threads: threads, unreadStates: unreadStates)
     }
 
     private func durableListState(_ db: ChahuaLocalStore) async throws -> ListSyncState {
@@ -291,7 +293,7 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.state.chats.map(\.id), ["1"])
         await api.holdNextDifferenceRequest()
         await api.setDifferenceResults([
-            .success(difference("middle", chats: [chat(id: "2")])),
+            .success(difference("middle", chats: [nativeChatFixture(chat(id: "2"))])),
             .success(difference("catchup")),
             .success(difference("done", complete: true)),
         ])
@@ -317,7 +319,7 @@ final class ChatStoreTests: XCTestCase {
         let api = FakeChatAPI()
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("C", chats: [chat(id: "2")])),
+            .success(difference("C", chats: [nativeChatFixture(chat(id: "2"))])),
             .failure(APIError.unavailable),
         ])
         let (store, _, _, db) = try await makeDurableReadStore(api: api)
@@ -369,7 +371,7 @@ final class ChatStoreTests: XCTestCase {
         let api = FakeChatAPI()
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("B", chats: [chat(id: "3")])),
+            .success(difference("B", chats: [nativeChatFixture(chat(id: "3"))])),
         ])
         let (store, _, _, db) = try await makeDurableReadStore(api: api)
         defer { store.reset() }
@@ -384,7 +386,7 @@ final class ChatStoreTests: XCTestCase {
 
     func testNativeCompleteEmptyPageUpdatesSettingsAndRetainsLowerSavedPage() async throws {
         let api = FakeChatAPI()
-        let rows = (1...51).map { chat(id: "\($0)") }
+        let rows = (1...51).map { nativeChatFixture(chat(id: "\($0)")) }
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
             .success(difference("installed", complete: true, chats: rows)),
@@ -405,6 +407,65 @@ final class ChatStoreTests: XCTestCase {
         await store.loadMoreSavedConversations(chats: true, threads: false, archived: false)
         XCTAssertEqual(store.state.chats.count, 51)
         XCTAssertEqual(Set(store.state.chats.map(\.id)), Set(rows.map(\.id)))
+        await assertNoLegacyLists(api)
+    }
+
+    func testNativePatchRecoveryDoesNotAdvanceOnFailureAndUsesFreshEntryOnRetry() async throws {
+        let api = FakeChatAPI()
+        let (store, _, _, db) = try await makeDurableReadStore(api: api)
+        defer { store.reset() }
+        let latest = try TimelineTestFixtures.message(id: 12, chatID: "1", senderID: 2, at: 12)
+        let dm = ChatListItem(
+            id: "1", name: "Ada", unreadCount: 4,
+            peerLastReadMessageId: MessageID(9), archived: false, kind: .dm)
+        await api.setDifferenceResults([
+            .success(difference("B", reset: "noBaseline")),
+            .success(
+                difference(
+                    "installed", complete: true, chats: [nativeChatFixture(dm, latest: latest)])),
+        ])
+        await store.retryConversations(chats: true, threads: true, archived: false)
+        let existing = ConversationRef(chatId: "1")
+        let unknown = ConversationRef(chatId: "2")
+        let page = difference(
+            "patched", complete: true,
+            unreadStates: [
+                .init(
+                    state: .init(
+                        conversation: existing, category: .dm, archived: false, muted: false,
+                        lastReadMessageId: latest.id, unreadMessageCount: 0)),
+                .init(
+                    state: .init(
+                        conversation: unknown, category: .group, archived: false, muted: false,
+                        unreadMessageCount: 8)),
+            ], sharedRevision: 2, personalRevision: 3)
+        await api.setDifferenceResults([.success(page)])
+        await api.setEntryResults([.failure(APIError.http(status: 500, body: Data()))])
+        await store.retryConversations(chats: true, threads: true, archived: false)
+        let unchanged = try await durableListState(db)
+        XCTAssertEqual(unchanged.installedToken, "installed")
+        XCTAssertEqual(store.state.chats.first?.unreadCount, 4)
+        XCTAssertEqual(store.listReadReceipts.values[.init(chatID: "1")], MessageID(9))
+
+        let recovered = ChatListItem(
+            id: "2", name: "Recovered", unreadCount: 3, archived: false, kind: .group)
+        await api.setDifferenceResults([.success(page)])
+        await api.setEntryResults([
+            .success(
+                .init(
+                    sharedRevision: 2, personalRevision: 4, chats: [nativeChatFixture(recovered)]))
+        ])
+        await store.retryConversations(chats: true, threads: true, archived: false)
+        let saved = try await durableListState(db)
+        XCTAssertEqual(saved.installedToken, "patched")
+        XCTAssertEqual(saved.installedPersonalRevision, 3)
+        XCTAssertEqual(store.chat(id: "1")?.name, "Ada")
+        XCTAssertEqual(store.chat(id: "1")?.lastMessage, latest.replyPreview)
+        XCTAssertEqual(store.chat(id: "1")?.unreadCount, 0)
+        XCTAssertNil(store.listReadReceipts.values[.init(chatID: "1")])
+        XCTAssertEqual(store.chat(id: "2")?.unreadCount, 3)
+        let requests = await api.entrySelections
+        XCTAssertEqual(requests, [[unknown], [unknown]])
         await assertNoLegacyLists(api)
     }
 
@@ -478,7 +539,8 @@ final class ChatStoreTests: XCTestCase {
         let api = FakeChatAPI()
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("installed", complete: true, chats: [chat(id: "5")])),
+            .success(
+                difference("installed", complete: true, chats: [nativeChatFixture(chat(id: "5"))])),
         ])
         let (store, _, _, db) = try await makeDurableReadStore(api: api)
         defer { store.reset() }
@@ -490,7 +552,7 @@ final class ChatStoreTests: XCTestCase {
         let archived = ChatListItem(
             id: "5", name: "Archived", unreadCount: 0, archived: true, kind: .group)
         await api.setDifferenceResults([
-            .success(difference("fresh", complete: true, chats: [archived])),
+            .success(difference("fresh", complete: true, chats: [nativeChatFixture(archived)])),
             .success(difference("fresh", complete: true)),
         ])
         let pass = Task {
@@ -500,7 +562,8 @@ final class ChatStoreTests: XCTestCase {
         await store.applyRealtimeEvent(
             .chatArchiveStateChanged(.init(chatId: "5", archived: true)), currentUserID: 1)
         await api.resumeDifferenceRequest(
-            with: .success(difference("stale", complete: true, chats: [chat(id: "5")])))
+            with: .success(
+                difference("stale", complete: true, chats: [nativeChatFixture(chat(id: "5"))])))
         await pass.value
         XCTAssertTrue(store.state.chats.isEmpty)
         XCTAssertEqual(store.state.archivedChats.map(\.id), ["5"])
@@ -514,7 +577,8 @@ final class ChatStoreTests: XCTestCase {
         let api = FakeChatAPI()
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("installed", complete: true, chats: [chat(id: "6")])),
+            .success(
+                difference("installed", complete: true, chats: [nativeChatFixture(chat(id: "6"))])),
         ])
         let (store, _, cache, db) = try await makeDurableReadStore(api: api)
         defer { store.reset() }
@@ -527,7 +591,7 @@ final class ChatStoreTests: XCTestCase {
                     chatSettings: .init(showMembershipMessages: true),
                     notificationSettings: .init(
                         muteGroupChatsByDefault: false, muteDirectChatsByDefault: false),
-                    removed: [.init(chatId: "6")])),
+                    sharedRevision: 1, personalRevision: 1, removed: [.init(chatId: "6")])),
             .success(difference("revoked", complete: true)),
         ])
         let pass = Task {
@@ -536,7 +600,8 @@ final class ChatStoreTests: XCTestCase {
         await api.waitForDifferenceRequest()
         cache.revoke("6")
         await api.resumeDifferenceRequest(
-            with: .success(difference("stale", complete: true, chats: [chat(id: "6")])))
+            with: .success(
+                difference("stale", complete: true, chats: [nativeChatFixture(chat(id: "6"))])))
         await pass.value
         XCTAssertTrue(store.state.chats.isEmpty)
         let saved = try await durableListState(db)
@@ -545,7 +610,8 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertTrue(rows?.items.isEmpty == true)
         XCTAssertTrue(cache.accessRevoked("6"))
         await api.setDifferenceResults([
-            .success(difference("rejoined", complete: true, chats: [chat(id: "6")]))
+            .success(
+                difference("rejoined", complete: true, chats: [nativeChatFixture(chat(id: "6"))]))
         ])
         await store.retryConversations(chats: true, threads: true, archived: false)
         XCTAssertEqual(store.state.chats.map(\.id), ["6"])
@@ -564,14 +630,14 @@ final class ChatStoreTests: XCTestCase {
             archived: false, kind: .group)
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("installed", complete: true, chats: [unread])),
+            .success(difference("installed", complete: true, chats: [nativeChatFixture(unread)])),
         ])
         let (store, _, _, db) = try await makeDurableReadStore(api: api)
         defer { store.reset() }
         await store.retryConversations(chats: true, threads: true, archived: false)
         await api.holdNextDifferenceRequest()
         await api.setDifferenceResults([
-            .success(difference("read", complete: true, chats: [read])),
+            .success(difference("read", complete: true, chats: [nativeChatFixture(read)])),
             .success(difference("read", complete: true)),
         ])
         let pass = Task {
@@ -580,7 +646,7 @@ final class ChatStoreTests: XCTestCase {
         await api.waitForDifferenceRequest()
         try await store.markRead(chatID: "7", threadID: nil, messageID: MessageID(9))
         await api.resumeDifferenceRequest(
-            with: .success(difference("stale", complete: true, chats: [unread])))
+            with: .success(difference("stale", complete: true, chats: [nativeChatFixture(unread)])))
         await pass.value
         XCTAssertEqual(store.state.chats.first?.unreadCount, 0)
         XCTAssertEqual(store.state.chats.first?.lastReadMessageId, MessageID(9))
@@ -599,7 +665,8 @@ final class ChatStoreTests: XCTestCase {
         let api = FakeChatAPI()
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("installed", complete: true, chats: [chat(id: "8")])),
+            .success(
+                difference("installed", complete: true, chats: [nativeChatFixture(chat(id: "8"))])),
         ])
         let (store, _, _, db) = try await makeDurableReadStore(api: api)
         defer { store.reset() }
@@ -635,7 +702,9 @@ final class ChatStoreTests: XCTestCase {
             let (store, _, _, db) = try await makeDurableReadStore(api: api)
             await api.setDifferenceResults([
                 .success(difference("B", reset: "noBaseline")),
-                .success(difference("installed", complete: true, chats: [chat(id: "9")])),
+                .success(
+                    difference(
+                        "installed", complete: true, chats: [nativeChatFixture(chat(id: "9"))])),
             ])
             await store.retryConversations(chats: true, threads: true, archived: false)
             await api.setDifferenceResults([.failure(error)])
@@ -654,11 +723,7 @@ final class ChatStoreTests: XCTestCase {
     func testListPageWriterRejectsRevokedAndSupersededAccountResponses() async throws {
         let (store, _, cache, db) = try await makeDurableReadStore(api: FakeChatAPI())
         defer { store.reset() }
-        let page = ConversationDifference(
-            cursor: "baseline", complete: false, reset: "noBaseline",
-            chatSettings: .init(showMembershipMessages: true),
-            notificationSettings: .init(
-                muteGroupChatsByDefault: false, muteDirectChatsByDefault: false))
+        let page = difference("baseline", reset: "noBaseline")
         let pending = try await cache.startListPage(forced: true)
         let refused = try await cache.commitListPage(page, token: pending, accepting: { false })
         XCTAssertEqual(refused, .stale)
@@ -687,7 +752,10 @@ final class ChatStoreTests: XCTestCase {
         let head = try TimelineTestFixtures.message(id: 40, chatID: "1", senderID: 2, at: 40)
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("installed", complete: true, chats: [chat(id: "1", latest: old)])),
+            .success(
+                difference(
+                    "installed", complete: true,
+                    chats: [nativeChatFixture(chat(id: "1"), latest: old)])),
         ])
         await store.refreshConversationListsAfterReconnect()
         var displayed: [MessageID] = []
@@ -719,7 +787,9 @@ final class ChatStoreTests: XCTestCase {
         }
         await api.resumeDifferenceRequest(
             with: .success(
-                difference("current", complete: true, chats: [chat(id: "1", latest: head)])))
+                difference(
+                    "current", complete: true,
+                    chats: [nativeChatFixture(chat(id: "1"), latest: head)])))
         await refresh.value
         XCTAssertEqual(displayed, [old.id, head.id])
 
@@ -770,7 +840,9 @@ final class ChatStoreTests: XCTestCase {
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
             .success(
-                difference("installed", complete: true, chats: [chat(id: "1")], threads: [root])),
+                difference(
+                    "installed", complete: true, chats: [nativeChatFixture(chat(id: "1"))],
+                    threads: [nativeThreadFixture(root)])),
         ])
         await store.refreshConversationListsAfterReconnect()
         var displayed: [MessageID] = []
@@ -794,10 +866,16 @@ final class ChatStoreTests: XCTestCase {
             currentUserID: 1)
         XCTAssertTrue(displayed.isEmpty)
         await api.setDifferenceResults([
-            .success(difference("current", complete: true, threads: [latestThread]))
+            .success(
+                difference(
+                    "current", complete: true,
+                    threads: [nativeThreadFixture(latestThread, reply: head)]))
         ])
         await api.resumeDifferenceRequest(
-            with: .success(difference("current", complete: true, threads: [latestThread])))
+            with: .success(
+                difference(
+                    "current", complete: true,
+                    threads: [nativeThreadFixture(latestThread, reply: head)])))
         await refresh.value
         XCTAssertEqual(displayed, [head.id, newer.id])
         XCTAssertEqual(store.state.threads.first?.lastReply?.message, "Edited reply")
@@ -821,7 +899,10 @@ final class ChatStoreTests: XCTestCase {
         let old = try TimelineTestFixtures.message(id: 10, chatID: "1", senderID: 2, at: 10)
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("installed", complete: true, chats: [chat(id: "1", latest: old)])),
+            .success(
+                difference(
+                    "installed", complete: true,
+                    chats: [nativeChatFixture(chat(id: "1"), latest: old)])),
         ])
         await store.refreshConversationListsAfterReconnect()
         var displayed: [MessageID] = []
@@ -858,7 +939,8 @@ final class ChatStoreTests: XCTestCase {
         defer { store.reset() }
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("installed", complete: true, chats: [chat(id: "1")])),
+            .success(
+                difference("installed", complete: true, chats: [nativeChatFixture(chat(id: "1"))])),
         ])
         await store.refreshConversationListsAfterReconnect()
         try await cache.resetSyncChat(chatID: "1", cursor: "base", purge: false)
@@ -886,7 +968,10 @@ final class ChatStoreTests: XCTestCase {
         let old = try TimelineTestFixtures.message(id: 10, chatID: "1", senderID: 2, at: 10)
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
-            .success(difference("installed", complete: true, chats: [chat(id: "1", latest: old)])),
+            .success(
+                difference(
+                    "installed", complete: true,
+                    chats: [nativeChatFixture(chat(id: "1"), latest: old)])),
         ])
         await store.refreshConversationListsAfterReconnect()
         try await cache.resetSyncChat(chatID: "1", cursor: "base", purge: false)
@@ -6732,6 +6817,43 @@ private final class DraftStorageProbe {
     }
 }
 
+func nativeChatFixture(_ chat: ChatListItem, latest: MessageResponse? = nil) -> ChatEntry {
+    .init(
+        read: .init(
+            state: .init(
+                conversation: .init(chatId: chat.id), category: chat.kind == .group ? .group : .dm,
+                archived: chat.archived, muted: chat.isMuted ?? false,
+                mutedUntil: chat.mutedUntil, muteOverride: chat.muteOverride,
+                lastReadMessageId: chat.lastReadMessageId, unreadMessageCount: chat.unreadCount,
+                hasUnreadMention: chat.unreadMentions > 0,
+                hasUnreadReaction: chat.unreadReactions > 0),
+            peerLastReadMessageId: chat.peerLastReadMessageId),
+        kind: chat.kind,
+        membershipMessagePolicy: chat.membershipMessagePolicy
+            ?? .init(
+                visibility: chat.kind == .group ? .members : .nobody, canView: chat.kind == .group),
+        name: chat.name ?? "", avatar: chat.avatar, peer: chat.peer,
+        lastMessageAt: latest?.createdAt, lastMessage: latest)
+}
+
+private func nativeThreadFixture(_ thread: ThreadListItem, reply: MessageResponse? = nil)
+    -> ThreadEntry
+{
+    .init(
+        read: .init(
+            state: .init(
+                conversation: .init(chatId: thread.chatId, threadId: thread.threadRootMessage.id),
+                category: .thread, archived: thread.archived, muted: false, subscribed: true,
+                lastReadMessageId: thread.lastReadMessageId, unreadMessageCount: thread.unreadCount,
+                hasUnreadMention: thread.unreadMentions > 0,
+                hasUnreadReaction: thread.unreadReactions > 0),
+            peerLastReadMessageId: thread.peerLastReadMessageId),
+        chatKind: thread.chatKind, chatName: thread.chatName, chatAvatar: thread.chatAvatar,
+        peer: thread.peer, threadRootMessage: thread.threadRootMessage,
+        subscribedAt: thread.subscribedAt,
+        replyCount: thread.replyCount, lastReplyAt: thread.lastReplyAt, lastReply: reply)
+}
+
 actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionProviding {
     private var forwardRequests: [SendForwardParams] = []
     private var pendingForwards: [Int: CheckedContinuation<SendForwardResponse, Error>] = [:]
@@ -7832,6 +7954,19 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
             throw APIError.http(status: 404, body: Data())
         }
         return try differenceResults.removeFirst().get()
+    }
+
+    private var entryResults: [Result<ConversationEntries, Error>] = []
+    private(set) var entrySelections: [[ConversationRef]] = []
+
+    func setEntryResults(_ results: [Result<ConversationEntries, Error>]) {
+        entryResults = results
+    }
+
+    func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
+        entrySelections.append(conversations)
+        guard !entryResults.isEmpty else { throw APIError.unavailable }
+        return try entryResults.removeFirst().get()
     }
 
     func listChats(query: ListChatsQuery) async throws -> ListChatsResponse {

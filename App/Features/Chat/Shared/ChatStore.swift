@@ -276,7 +276,7 @@ final class ChatStore: ObservableObject {
     private var accountListIgnoresPath = false
     private var accountListRequestStarted = false
     private var accountListRequestedScopes = Set<ListKind>()
-    private var listDifferenceUnsupported = false
+    private var listDifferenceSupported: Bool?
     private var listMutationRevision = 0
     private var listMutationWaiter: CheckedContinuation<Void, Never>?
     private var refreshTasks: [ListKind: (task: Task<Void, Never>, ignoresPath: Bool)] = [:]
@@ -782,7 +782,7 @@ final class ChatStore: ObservableObject {
     }
 
     func refreshConversationListsAfterReconnect() async {
-        listDifferenceUnsupported = false
+        if listDifferenceSupported == false { listDifferenceSupported = nil }
         await requestAccountListSync(signal: true)
     }
 
@@ -1095,7 +1095,7 @@ final class ChatStore: ObservableObject {
                     let forced = accountListForced
                     accountListForced = false
                     do {
-                        if listDifferenceUnsupported {
+                        if listDifferenceSupported == false {
                             try await runLegacyAccountListPass()
                         } else {
                             try await runNativeAccountListPass(
@@ -1105,7 +1105,7 @@ final class ChatStore: ObservableObject {
                         if accountListForced, !(error is CancellationError) { continue }
                         throw error
                     }
-                    if !listDifferenceUnsupported && !accountListForced {
+                    if listDifferenceSupported != false && !accountListForced {
                         accountListRequestedScopes.removeAll()
                     }
                 } while accountListForced || accountListDirty || !accountListRequestedScopes.isEmpty
@@ -1176,18 +1176,22 @@ final class ChatStore: ObservableObject {
                 state[keyPath: list.phase] = .loading
             }
             accountListRequestStarted = true
-            let page: ConversationDifference
+            let response: ConversationDifference
             do {
-                page = try await apiClient.conversationDifference(cursor: token?.cursor)
+                response = try await apiClient.conversationDifference(cursor: token?.cursor)
             } catch APIError.http(status: 404, body: _) {
                 try requireAccountListPass(serial, generation: expected)
-                listDifferenceUnsupported = true
+                listDifferenceSupported = false
                 try await runLegacyAccountListPass()
                 return
             }
             try requireAccountListPass(serial, generation: expected)
             if accountListForced { return }
             guard let historyCache, let token else { throw APIError.unavailable }
+            let page = try await recoverListEntries(
+                response, token: token, cache: historyCache, serial: serial, generation: expected)
+            try requireAccountListPass(serial, generation: expected)
+            if accountListForced { return }
             let staging: Bool
             if case .staged = token.request, !page.complete, page.reset == nil {
                 staging = true
@@ -1210,53 +1214,47 @@ final class ChatStore: ObservableObject {
                 continue
             }
             forced = false
+            listDifferenceSupported = true
             let racedPublication = nativeListFence(staging: staging) != fence
             if racedPublication {
                 accountListDirty = true
                 try await reloadInstalledLists(generation: expected, receiptVersion: receiptVersion)
             } else {
-                acceptChatSettings(page.chatSettings, coveredByList: true)
-                state.notificationDefaults = page.notificationSettings
-                for chat in page.chats {
-                    if let policy = chat.membershipMessagePolicy {
-                        acceptMembershipPolicy(policy, chatID: chat.id, coveredByList: true)
+                let installs = page.reset == nil && !staging
+                if installs {
+                    acceptChatSettings(page.chatSettings, coveredByList: true)
+                } else if !page.chatSettings.showMembershipMessages {
+                    restrictMembershipWhileStaging()
+                }
+                for chat in page.chats
+                where chat.kind == .group && !historyCache.accessRevoked(chat.id) {
+                    if installs || !chat.membershipMessagePolicy.canView {
+                        acceptMembershipPolicy(
+                            chat.membershipMessagePolicy, chatID: chat.id, coveredByList: true)
                     }
                 }
-                let installs: Bool
-                if case .staged = token.request {
-                    installs = page.reset == nil && page.complete
-                } else {
-                    installs = page.reset == nil
-                }
                 if installs {
+                    state.notificationDefaults = page.notificationSettings
                     if case .staged = token.request {
                         membershipStates.removeAll()
                         membershipRevision += 1
                     }
-                    for removed in page.removed {
-                        if let threadID = removed.threadId {
-                            cacheMembership(
-                                .init(subscribed: false, archived: false),
-                                key: .init(chatID: removed.chatId, threadID: threadID.description))
-                        } else {
-                            for key in membershipStates.keys.filter({ $0.chatID == removed.chatId })
-                            {
-                                cacheMembership(.init(subscribed: false, archived: false), key: key)
-                            }
-                        }
-                    }
+                    publishListRemovals(page.removed)
                     for chat in page.chats {
-                        _ = resolveReadSnapshot(
-                            chat.readState, key: .init(chatID: chat.id), version: before.read)
-                        acceptListReadReceipt(.chat(chat), version: receiptVersion)
+                        publishNativeListRead(
+                            chat.read, readVersion: before.read, receiptVersion: receiptVersion)
                     }
                     for thread in page.threads {
-                        _ = resolveReadSnapshot(
-                            thread.readState, key: thread.conversationKey, version: before.read)
-                        acceptListReadReceipt(.thread(thread), version: receiptVersion)
+                        publishNativeListRead(
+                            thread.read, readVersion: before.read, receiptVersion: receiptVersion,
+                            direct: thread.chatKind == .dm)
+                    }
+                    for patch in page.readOnlyPatches {
+                        publishNativeListRead(
+                            patch, readVersion: before.read, receiptVersion: receiptVersion)
                     }
                     if !page.chats.isEmpty || !page.threads.isEmpty || !page.removed.isEmpty
-                        || token.state.stagingToken != nil
+                        || !page.unreadStates.isEmpty || token.state.stagingToken != nil
                     {
                         try await reloadInstalledLists(
                             generation: expected, receiptVersion: receiptVersion)
@@ -1281,26 +1279,103 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// Resolve all missing patch rows before the original page can install its token.
+    private func recoverListEntries(
+        _ page: ConversationDifference, token: AccountHistoryCache.ListPageToken,
+        cache: AccountHistoryCache, serial: Int, generation expected: Int
+    ) async throws -> ConversationDifference {
+        guard page.reset == nil else { return page }
+        let missing = try await cache.missingListPatchEntries(page.readOnlyPatches, token: token)
+        guard !missing.isEmpty else { return page }
+        var chats = page.chats
+        var threads = page.threads
+        var removed = page.removed
+        let keys = Set(missing)
+        guard keys.count == missing.count else { throw APIError.unexpectedResponse }
+        for offset in stride(from: 0, to: missing.count, by: 100) {
+            try requireAccountListPass(serial, generation: expected)
+            if accountListForced { return page }
+            let selection = Array(missing[offset..<min(offset + 100, missing.count)])
+            let entries = try await apiClient.getEntries(conversations: selection)
+            try entries.validateSelection(Set(selection))
+            guard entries.sharedRevision >= page.sharedRevision,
+                entries.personalRevision >= page.personalRevision
+            else { throw APIError.unexpectedResponse }
+            chats.append(contentsOf: entries.chats)
+            threads.append(contentsOf: entries.threads)
+            removed.append(contentsOf: entries.removed)
+        }
+        // A parent that disappears between the two snapshots invalidates its older child rows.
+        let removedParents = Set(removed.lazy.filter { $0.threadId == nil }.map(\.chatId))
+        threads.removeAll { removedParents.contains($0.read.key.chatID) }
+        return .init(
+            cursor: page.cursor, complete: page.complete, reset: page.reset,
+            chatSettings: page.chatSettings, notificationSettings: page.notificationSettings,
+            sharedRevision: page.sharedRevision, personalRevision: page.personalRevision,
+            chats: chats, threads: threads,
+            unreadStates: page.unreadStates.filter { !keys.contains($0.state.conversation) },
+            removed: removed)
+    }
+
+    private func publishNativeListRead(
+        _ read: ListReadState, readVersion: Int, receiptVersion: Int, direct: Bool? = nil
+    ) {
+        let key = read.key
+        guard historyCache?.accessRevoked(key.chatID) != true else { return }
+        _ = resolveReadSnapshot(read.state.readState, key: key, version: readVersion)
+        if key.threadID != nil {
+            cacheMembership(.init(subscribed: true, archived: read.state.archived), key: key)
+        } else {
+            let kind: ChatKind = read.state.category == .dm ? .dm : .group
+            notificationSnapshots[key.chatID] = .init(
+                chatId: key.chatID, kind: kind, archived: read.state.archived,
+                muteOverride: read.state.muteOverride, mutedUntil: read.state.mutedUntil,
+                isMuted: read.state.muted)
+        }
+        if read.state.category != .group, direct != false {
+            acceptNativeListReceipt(
+                read.peerLastReadMessageId, key: key, version: receiptVersion,
+                knownOnly: direct != true && read.state.category == .thread
+                    && read.peerLastReadMessageId == nil)
+        }
+    }
+
+    private func publishListRemovals(_ removed: [ConversationRef]) {
+        for reference in removed {
+            if let threadID = reference.threadId {
+                let key = ConversationKey(chatID: reference.chatId, threadID: threadID.description)
+                cacheMembership(.init(subscribed: false, archived: false), key: key)
+            } else {
+                notificationSnapshots.removeValue(forKey: reference.chatId)
+                for key in membershipStates.keys.filter({ $0.chatID == reference.chatId }) {
+                    cacheMembership(.init(subscribed: false, archived: false), key: key)
+                }
+            }
+        }
+    }
+
     private func restoreListSettings(_ saved: ListSyncState) {
-        if let settings = saved.installedChatSettings {
+        if saved.stagedChatSettings?.showMembershipMessages == false {
+            restrictMembershipWhileStaging(installed: saved.installedChatSettings)
+        } else if let settings = saved.installedChatSettings {
             acceptChatSettings(settings, coveredByList: true)
         }
-        if saved.stagedChatSettings?.showMembershipMessages == false,
-            let settings = saved.stagedChatSettings
-        {
-            acceptChatSettings(settings, coveredByList: true)
-        }
-        if let defaults = saved.stagedNotificationSettings ?? saved.installedNotificationSettings,
+        if let defaults = saved.installedNotificationSettings,
             defaults != state.notificationDefaults
         {
             state.notificationDefaults = defaults
         }
     }
 
-    private struct InstalledListProjection: Sendable {
-        let items: [CachedConversation]
-        let next: CachedListPage.Cursor?
-        let complete: Bool
+    private func restrictMembershipWhileStaging(installed: ChatSettings? = nil) {
+        let showUnreadMessageCount =
+            installed?.showUnreadMessageCount
+            ?? membershipChatSettings?.showUnreadMessageCount
+            ?? currentUserProfile?.showUnreadMessageCount
+            ?? false
+        acceptChatSettings(
+            .init(showMembershipMessages: false, showUnreadMessageCount: showUnreadMessageCount),
+            coveredByList: true)
     }
 
     /// Activity boundaries are rebuilt after membership or order changes. Read only
@@ -1316,51 +1391,77 @@ final class ChatStore: ObservableObject {
         while true {
             let version = nativeListFence(staging: false)
             let scopes = ListKind.allCases.filter { !$0.archived || savedListsRead.contains($0) }
-            var projections: [ListKind: InstalledListProjection] = [:]
-            for list in scopes {
-                let count: Int
-                switch list {
-                case .chats: count = state.chats.count
-                case .threads: count = state.threads.count
-                case .archivedChats: count = state.archivedChats.count
-                case .archivedThreads: count = state.archivedThreads.count
-                }
-                let desired = max(50, count)
-                let scope = list.cacheScope
-                projections[list] = try await historyCache.read { store in
-                    var items: [CachedConversation] = []
-                    var cursor: CachedListPage.Cursor?
-                    var complete = false
-                    repeat {
-                        guard
-                            let page = try await store.cachedList(
-                                scope, after: cursor, limit: min(100, desired - items.count))
-                        else { break }
-                        items.append(contentsOf: page.items)
-                        complete = page.complete
-                        cursor = page.next
-                    } while items.count < desired && cursor != nil
-                    return InstalledListProjection(items: items, next: cursor, complete: complete)
-                }
+            let limits = Dictionary(
+                uniqueKeysWithValues: scopes.map { list in
+                    let count =
+                        switch list {
+                        case .chats: state.chats.count
+                        case .threads: state.threads.count
+                        case .archivedChats: state.archivedChats.count
+                        case .archivedThreads: state.archivedThreads.count
+                        }
+                    return (list.cacheScope, max(50, count))
+                })
+            // A visible timeline can be outside the loaded list pages (for example an archived DM).
+            var timelineKeys = Set<ConversationKey>()
+            for model in visibleTimelines() {
+                timelineKeys.insert(.init(chatID: model.chatID, threadID: model.threadID))
+                if model.threadID != nil { timelineKeys.insert(.init(chatID: model.chatID)) }
+            }
+            let (projections, offscreen) = try await historyCache.read { [timelineKeys] store in
+                try await store.cachedListProjection(limits: limits, watchedKeys: timelineKeys)
             }
             guard generation == expected, historyCache.revision == cacheRevision, !Task.isCancelled
             else { throw CancellationError() }
             if nativeListFence(staging: false) != version { continue }
+            func acceptPolicy(_ item: CachedConversation) {
+                if case .chat(let chat) = item, chat.kind == .group,
+                    let policy = chat.membershipMessagePolicy
+                {
+                    acceptMembershipPolicy(policy, chatID: chat.id, coveredByList: true)
+                }
+            }
+            for page in projections.values {
+                for item in page.items { acceptPolicy(item) }
+            }
+            for item in offscreen {
+                acceptPolicy(item)
+                switch item {
+                case .chat(let chat):
+                    _ = resolveReadSnapshot(chat.readState, key: item.key, version: version.read)
+                    if chat.kind == .dm {
+                        acceptNativeListReceipt(
+                            chat.peerLastReadMessageId, key: item.key, version: receiptVersion)
+                    }
+                case .thread(let thread):
+                    _ = resolveReadSnapshot(thread.readState, key: item.key, version: version.read)
+                    cacheMembership(
+                        .init(subscribed: true, archived: thread.archived), key: item.key)
+                    if thread.chatKind == .dm {
+                        acceptNativeListReceipt(
+                            thread.peerLastReadMessageId, key: item.key, version: receiptVersion)
+                    }
+                }
+            }
             var snapshot = state
-            for (list, page) in projections {
+            for list in scopes {
+                let page = projections[list.cacheScope]
                 switch list {
                 case .chats: snapshot.chats = []
                 case .threads: snapshot.threads = []
                 case .archivedChats: snapshot.archivedChats = []
                 case .archivedThreads: snapshot.archivedThreads = []
                 }
-                for item in page.items {
+                for item in page?.items ?? [] {
                     switch item {
                     case .chat(let chat):
                         let read = resolveReadSnapshot(
                             chat.readState, key: .init(chatID: chat.id), version: version.read)
                         let row = displayFilteredSnapshot(chat.withReadState(read))
-                        acceptListReadReceipt(.chat(row), version: receiptVersion)
+                        if row.kind == .dm {
+                            acceptNativeListReceipt(
+                                row.peerLastReadMessageId, key: item.key, version: receiptVersion)
+                        }
                         notificationSnapshots[row.id] = .init(
                             chatId: row.id, kind: row.kind, archived: row.archived,
                             muteOverride: row.muteOverride, mutedUntil: row.mutedUntil,
@@ -1374,7 +1475,10 @@ final class ChatStore: ObservableObject {
                         let read = resolveReadSnapshot(
                             thread.readState, key: thread.conversationKey, version: version.read)
                         let row = displayFilteredSnapshot(thread.withReadState(read))
-                        acceptListReadReceipt(.thread(row), version: receiptVersion)
+                        if row.chatKind == .dm {
+                            acceptNativeListReceipt(
+                                row.peerLastReadMessageId, key: item.key, version: receiptVersion)
+                        }
                         cacheMembership(
                             .init(subscribed: true, archived: row.archived),
                             key: row.conversationKey)
@@ -1386,14 +1490,15 @@ final class ChatStore: ObservableObject {
                     }
                 }
                 savedListsRead.insert(list)
-                snapshot.savedListCursors[list.cacheScope] = page.next
+                snapshot.savedListCursors[list.cacheScope] = page?.next
                 snapshot.savedListPagePhases[list.cacheScope] = .loaded
-                if page.next != nil {
+                if page?.next != nil {
                     snapshot.savedListHasMore.insert(list.cacheScope)
                 } else {
                     snapshot.savedListHasMore.remove(list.cacheScope)
                 }
-                snapshot.listAvailability[list.cacheScope] = .cached(complete: page.complete)
+                snapshot.listAvailability[list.cacheScope] = .cached(
+                    complete: page?.complete ?? false)
             }
             state = snapshot
             return
@@ -2110,11 +2215,22 @@ final class ChatStore: ObservableObject {
                 }
                 dirtyRows.remove(key)
                 let revision = rowRevisions[key, default: 0]
-                let receiptVersion = listReadReceipts.snapshot()
-                let readVersion = readStateVersion
-                let settingsRevision = membershipSettingsRevision
-                let policyRevision = membershipPolicyRevisions[key.chatID, default: 0]
                 do {
+                    if listDifferenceSupported == true, let historyCache {
+                        if try await reconcileNativeRow(
+                            key, cache: historyCache, generation: requestGeneration,
+                            refresh: currentRefresh, revision: revision)
+                        {
+                            updateTimelineReadStates()
+                        } else {
+                            dirtyRows.insert(key)
+                        }
+                        continue
+                    }
+                    let receiptVersion = listReadReceipts.snapshot()
+                    let readVersion = readStateVersion
+                    let settingsRevision = membershipSettingsRevision
+                    let policyRevision = membershipPolicyRevisions[key.chatID, default: 0]
                     if let threadID = key.threadID, let rootID = MessageID(threadID) {
                         let preferred =
                             membershipStates[key]?.archived
@@ -2204,6 +2320,49 @@ final class ChatStore: ObservableObject {
                 }
             } while dirtyRows.contains(key) && !Task.isCancelled
         }
+    }
+
+    private func reconcileNativeRow(
+        _ key: ConversationKey, cache: AccountHistoryCache, generation expected: Int,
+        refresh: Int, revision: Int
+    ) async throws -> Bool {
+        let token = try await cache.startListPage(forced: false)
+        let receiptVersion = listReadReceipts.snapshot()
+        let fence = nativeListFence(staging: false)
+        let reference = ConversationRef(
+            chatId: key.chatID, threadId: key.threadID.flatMap(MessageID.init))
+        let entries = try await apiClient.getEntries(conversations: [reference])
+        let committed = try await cache.commitListEntries(
+            entries, requested: [reference], token: token
+        ) {
+            [weak self] in
+            guard let self else { return false }
+            return self.generation == expected && self.refreshGeneration == refresh
+                && self.canFetchHistory && self.rowRevisions[key] == revision
+                && self.localStateWrites[key] == nil
+                && self.nativeListFence(staging: false) == fence
+        }
+        guard generation == expected, refreshGeneration == refresh, !Task.isCancelled
+        else { throw CancellationError() }
+        guard committed == .committed else { return false }
+        let raced = nativeListFence(staging: false) != fence
+        listStateRevision += 1
+        if !raced {
+            publishListRemovals(entries.removed)
+            for chat in entries.chats {
+                publishNativeListRead(
+                    chat.read, readVersion: fence.read, receiptVersion: receiptVersion)
+            }
+            for thread in entries.threads {
+                publishNativeListRead(
+                    thread.read, readVersion: fence.read, receiptVersion: receiptVersion,
+                    direct: thread.chatKind == .dm)
+            }
+        }
+        try await reloadInstalledLists(generation: expected, receiptVersion: receiptVersion)
+        scheduleNotificationExpiry()
+        notificationPreferenceChanges.send()
+        return true
     }
 
     private func receivePreview(_ message: MessageResponse, isNew: Bool) {
@@ -2299,13 +2458,13 @@ final class ChatStore: ObservableObject {
     private func invalidateChatList() {
         listStateRevision += 1
         invalidateConversationWatches()
-        if listDifferenceUnsupported { dirtyLists.formUnion(ListKind.allCases) }
-        if accountListRequestStarted && !listDifferenceUnsupported { accountListDirty = true }
+        if listDifferenceSupported == false { dirtyLists.formUnion(ListKind.allCases) }
+        if accountListRequestStarted && listDifferenceSupported != false { accountListDirty = true }
         guard invalidationTask == nil else { return }
         let requestGeneration = generation
         invalidationTask = Task { [weak self] in
             guard let self, generation == requestGeneration else { return }
-            await requestAccountListSync(signal: !listDifferenceUnsupported)
+            await requestAccountListSync(signal: listDifferenceSupported != false)
             if generation == requestGeneration { invalidationTask = nil }
         }
     }
@@ -3414,6 +3573,22 @@ final class ChatStore: ObservableObject {
             // Keep its preview, but authorize its receipt with a fresh scoped read.
             refreshListReadReceipts(chatID: item.id.chatID, threadID: item.id.threadID)
         }
+    }
+
+    private func acceptNativeListReceipt(
+        _ value: MessageID?, key: ConversationKey, version: Int, knownOnly: Bool = false
+    ) {
+        let models = visibleTimelines().filter {
+            $0.chatID == key.chatID && (key.threadID == nil || $0.threadID == key.threadID)
+        }
+        let accepted =
+            if knownOnly && models.isEmpty {
+                listReadReceipts.acceptIfKnown(value, for: key, version: version)
+            } else {
+                listReadReceipts.accept(value, for: key, version: version)
+            }
+        guard accepted else { return }
+        for model in models { model.applyListReadReceipt(value, threadID: key.threadID) }
     }
 
     private func refreshListReadReceipts(
@@ -5813,7 +5988,7 @@ final class ChatStore: ObservableObject {
 
     func reset() {
         endMessageSyncAttempt()
-        listDifferenceUnsupported = false
+        listDifferenceSupported = nil
         displayPreferences.activate(uid: nil)
         generation += 1
         pendingReadTask?.cancel()
@@ -5917,7 +6092,7 @@ extension ChatListItem {
             peerLastReadMessageId: peerLastReadMessageId,
             lastMessage: lastMessage, mutedUntil: mutedUntil, muteOverride: muteOverride,
             isMuted: isMuted, archived: archived, kind: kind, peer: peer,
-            membershipMessagePolicy: membershipMessagePolicy)
+            membershipMessagePolicy: membershipMessagePolicy, reactionsReadAt: reactionsReadAt)
     }
 
     fileprivate func withPreview(
@@ -5931,7 +6106,8 @@ extension ChatListItem {
             peerLastReadMessageId: peerLastReadMessageId,
             lastMessage: preview, mutedUntil: mutedUntil, muteOverride: muteOverride,
             isMuted: isMuted, archived: archived,
-            kind: kind, peer: peer, membershipMessagePolicy: membershipMessagePolicy)
+            kind: kind, peer: peer, membershipMessagePolicy: membershipMessagePolicy,
+            reactionsReadAt: reactionsReadAt)
     }
 }
 
@@ -5952,7 +6128,8 @@ extension ThreadListItem {
             unreadReactions: response.unreadReactions,
             lastReadMessageId: response.lastReadMessageId,
             peerLastReadMessageId: peerLastReadMessageId, chatKind: chatKind,
-            subscribedAt: subscribedAt, archived: archived)
+            subscribedAt: subscribedAt, archived: archived, reactionsReadAt: reactionsReadAt,
+            isMuted: isMuted)
     }
 
     fileprivate func withActivity(
@@ -5967,6 +6144,7 @@ extension ThreadListItem {
             unreadMentions: unreadMentions, unreadReactions: unreadReactions,
             lastReadMessageId: lastReadMessageId, peerLastReadMessageId: peerLastReadMessageId,
             chatKind: chatKind,
-            subscribedAt: subscribedAt, archived: archived)
+            subscribedAt: subscribedAt, archived: archived, reactionsReadAt: reactionsReadAt,
+            isMuted: isMuted)
     }
 }

@@ -151,7 +151,7 @@ final class LocalPersistenceTests: XCTestCase {
                 request: .forcedStart)
             _ = try await applyListPage(
                 store,
-                listDifference("stage", complete: false, chats: [chat], latestMessages: [message]),
+                listDifference("stage", complete: false, chats: [listChat(chat, message: message)]),
                 request: .staged)
             try store.close()
         }
@@ -1066,7 +1066,7 @@ final class LocalPersistenceTests: XCTestCase {
             try db.drop(table: "list_sync_state")
             try db.execute(
                 sql:
-                    "DELETE FROM grdb_migrations WHERE identifier IN ('v14_list_sync', 'v15_attachment_state')"
+                    "DELETE FROM grdb_migrations WHERE identifier IN ('v14_list_sync', 'v15_attachment_state', 'v16_native_list_entries')"
             )
         }
         let latest = historyMessage(20, key: ConversationKey(chatID: "2"))
@@ -1084,7 +1084,7 @@ final class LocalPersistenceTests: XCTestCase {
             let stage = try await applyListPage(
                 store,
                 listDifference(
-                    "enumerated", complete: false, chats: [replacement], latestMessages: [latest]),
+                    "enumerated", complete: false, chats: [listChat(replacement, message: latest)]),
                 request: .staged)
             XCTAssertEqual(stage.stagingToken, "enumerated")
             XCTAssertNil(stage.installedToken)
@@ -1138,7 +1138,9 @@ final class LocalPersistenceTests: XCTestCase {
         let wrongSettings = ListSyncState(
             stagingToken: state.stagingToken,
             stagedChatSettings: ChatSettings(showMembershipMessages: false),
-            stagedNotificationSettings: state.stagedNotificationSettings)
+            stagedNotificationSettings: state.stagedNotificationSettings,
+            stagedSharedRevision: state.stagedSharedRevision,
+            stagedPersonalRevision: state.stagedPersonalRevision)
         let mismatch = try await store.commitListDifference(
             listDifference("wrong", complete: true), expected: wrongSettings,
             request: .staged, epoch: epoch)
@@ -1174,7 +1176,8 @@ final class LocalPersistenceTests: XCTestCase {
         }
         let chat = ChatListItem(id: "1", unreadCount: 7, archived: false, kind: .dm)
         _ = try await applyListPage(
-            store, listDifference("delta", complete: true, chats: [chat]), request: .installed)
+            store, listDifference("delta", complete: true, chats: [listChat(chat)]),
+            request: .installed)
         let settings = ChatSettings(showMembershipMessages: false, showUnreadMessageCount: true)
         let notifications = NotificationSettingsResponse(
             muteGroupChatsByDefault: true, muteDirectChatsByDefault: true)
@@ -1200,7 +1203,7 @@ final class LocalPersistenceTests: XCTestCase {
         XCTAssertEqual(visible?.items.map(\.key.chatID), ["1"])
     }
 
-    func testListDeltaJoinsSelectedSidecarsPreservesUnreadAndReplacesArchiveKey() async throws {
+    func testListDeltaSeedsInlineMessagesPreservesHistoryAndReplacesArchiveKey() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try ChahuaLocalStore(directory: directory, userID: 17)
@@ -1226,8 +1229,9 @@ final class LocalPersistenceTests: XCTestCase {
         _ = try await applyListPage(
             store,
             listDifference(
-                "installed", complete: true, chats: [firstRow, secondRow], threads: [thread],
-                latestMessages: [second, first]), request: .staged)
+                "installed", complete: true,
+                chats: [listChat(firstRow, message: first), listChat(secondRow, message: second)],
+                threads: [thread]), request: .staged)
         let savedFirst = try await store.cachedHistory(ConversationKey(chatID: "1"))
         let savedSecond = try await store.cachedHistory(ConversationKey(chatID: "2"))
         XCTAssertEqual(savedFirst.messages, [canonical])
@@ -1242,7 +1246,7 @@ final class LocalPersistenceTests: XCTestCase {
             lastReadMessageId: MessageID(10), peerLastReadMessageId: MessageID(12),
             archived: true, kind: .dm)
         _ = try await applyListPage(
-            store, listDifference("moved", complete: true, chats: [moved]),
+            store, listDifference("moved", complete: true, chats: [listChat(moved)]),
             request: .installed)
         let reopened = try ChahuaLocalStore(directory: directory, userID: 17)
         let active = try await reopened.cachedList(.activeChats)
@@ -1254,15 +1258,15 @@ final class LocalPersistenceTests: XCTestCase {
             return XCTFail("Expected a saved thread")
         }
         XCTAssertEqual(restoredThread.unreadCount, 5)
-        XCTAssertEqual(restoredThread.unreadMentions, 2)
+        XCTAssertEqual(restoredThread.unreadMentions, 1)
         XCTAssertEqual(restoredThread.unreadReactions, 1)
         XCTAssertEqual(restoredThread.peerLastReadMessageId, MessageID(11))
         guard case .chat(let restored) = archived?.items.first else {
             return XCTFail("Expected exactly one archived chat")
         }
         XCTAssertEqual(restored.unreadCount, 7)
-        XCTAssertEqual(restored.unreadMentions, 2)
-        XCTAssertEqual(restored.unreadReactions, 3)
+        XCTAssertEqual(restored.unreadMentions, 1)
+        XCTAssertEqual(restored.unreadReactions, 1)
         XCTAssertEqual(restored.peerLastReadMessageId, MessageID(12))
         XCTAssertNil(restored.lastMessage)
         let historyAfterClear = try await reopened.cachedHistory(ConversationKey(chatID: "1"))
@@ -1282,7 +1286,7 @@ final class LocalPersistenceTests: XCTestCase {
         _ = try await applyListPage(
             store,
             listDifference(
-                "installed", complete: true, chats: [chat],
+                "installed", complete: true, chats: [listChat(chat)],
                 threads: [
                     listThread(chatID: "1", root: first.replyPreview),
                     listThread(chatID: "1", root: second.replyPreview, archived: true),
@@ -1310,7 +1314,9 @@ final class LocalPersistenceTests: XCTestCase {
         XCTAssertEqual(removedChildren?.items.count, 0)
     }
 
-    func testListSyncRejectsNonprogressAndMalformedSidecarsWithoutChangingState() async throws {
+    func testListSyncRejectsNonprogressAndMismatchedInlineMessagesWithoutChangingState()
+        async throws
+    {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try ChahuaLocalStore(directory: directory, userID: 17)
@@ -1318,18 +1324,17 @@ final class LocalPersistenceTests: XCTestCase {
             store, listDifference("B", complete: false, reset: "noBaseline"),
             request: .forcedStart)
         let epoch = try await store.cacheEpoch()
-        let message = historyMessage(20, key: ConversationKey(chatID: "1"))
-        let row = ChatListItem(
-            id: "1", unreadCount: 1, lastMessage: message.replyPreview,
-            archived: false, kind: .dm)
+        let key = ConversationKey(chatID: "1")
+        let item = ChatListItem(id: "1", unreadCount: 1, archived: false, kind: .dm)
+        let row = listChat(item, message: historyMessage(20, key: key))
+        let invalidChat = listChat(item, message: historyMessage(20, key: .init(chatID: "2")))
+        let invalidReply = listChat(
+            item, message: historyMessage(21, key: .init(chatID: "1", threadID: "20")))
         let malformed = [
             listDifference("B", complete: false),
-            listDifference("next", complete: true, latestMessages: [message]),
-            listDifference(
-                "next", complete: true, chats: [row],
-                latestMessages: [historyMessage(21, key: ConversationKey(chatID: "1"))]),
-            listDifference(
-                "next", complete: true, chats: [row, row], latestMessages: [message]),
+            listDifference("next", complete: true, chats: [invalidChat]),
+            listDifference("next", complete: true, chats: [invalidReply]),
+            listDifference("next", complete: true, chats: [row, row]),
             listDifference(
                 "next", complete: true, chats: [row], removed: [ConversationRef(chatId: "1")]),
         ]
@@ -1347,7 +1352,7 @@ final class LocalPersistenceTests: XCTestCase {
         }
     }
 
-    func testListSyncPromotionRollsBackRowsSidecarsAndTokenTogether() async throws {
+    func testListSyncPromotionRollsBackRowsInlineMessagesAndTokenTogether() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try ChahuaLocalStore(directory: directory, userID: 17)
@@ -1365,7 +1370,7 @@ final class LocalPersistenceTests: XCTestCase {
             request: .forcedStart)
         let state = try await applyListPage(
             store,
-            listDifference("staged", complete: false, chats: [new], latestMessages: [message]),
+            listDifference("staged", complete: false, chats: [listChat(new, message: message)]),
             request: .staged)
         try await store.database.write { db in
             try db.execute(
@@ -1399,7 +1404,7 @@ final class LocalPersistenceTests: XCTestCase {
         XCTAssertEqual(installedSeed.messages, [message])
     }
 
-    func testStagedRemovalsAndSecondResetDiscardRowsAndSidecars() async throws {
+    func testStagedRemovalsAndSecondResetDiscardRowsAndInlineMessages() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try ChahuaLocalStore(directory: directory, userID: 17)
@@ -1419,11 +1424,12 @@ final class LocalPersistenceTests: XCTestCase {
         _ = try await applyListPage(
             store,
             listDifference(
-                "enumerated", complete: false, chats: rows,
+                "enumerated", complete: false,
+                chats: [listChat(rows[0], message: first), listChat(rows[1], message: second)],
                 threads: [
                     listThread(chatID: "1", root: first.replyPreview, archived: true),
                     listThread(chatID: "2", root: second.replyPreview),
-                ], latestMessages: [second, first]), request: .staged)
+                ]), request: .staged)
         _ = try await applyListPage(
             store,
             listDifference(
@@ -1445,7 +1451,7 @@ final class LocalPersistenceTests: XCTestCase {
         _ = try await applyListPage(
             store,
             listDifference(
-                "partial", complete: false, chats: [rows[0]], latestMessages: [first]),
+                "partial", complete: false, chats: [listChat(rows[0], message: first)]),
             request: .staged)
         let reset = try await applyListPage(
             store, listDifference("fresh", complete: false, reset: "accountChanged"),
@@ -1485,17 +1491,18 @@ final class LocalPersistenceTests: XCTestCase {
                 listDifference(
                     "staged", complete: false,
                     chats: [
-                        ChatListItem(
-                            id: "1", unreadCount: 1, lastMessage: membership.replyPreview,
-                            archived: false, kind: .group,
-                            membershipMessagePolicy: .init(visibility: .members, canView: true)),
-                        ChatListItem(
-                            id: "2", unreadCount: 1, lastMessage: deleted.replyPreview,
-                            archived: false, kind: .dm),
-                        ChatListItem(
-                            id: "3", unreadCount: 1, lastMessage: revoked.replyPreview,
-                            archived: false, kind: .dm),
-                    ], latestMessages: [membership, deleted, revoked]),
+                        listChat(
+                            .init(
+                                id: "1", unreadCount: 1, archived: false, kind: .group,
+                                membershipMessagePolicy: .init(visibility: .members, canView: true)),
+                            message: membership),
+                        listChat(
+                            .init(id: "2", unreadCount: 1, archived: false, kind: .dm),
+                            message: deleted),
+                        listChat(
+                            .init(id: "3", unreadCount: 1, archived: false, kind: .dm),
+                            message: revoked),
+                    ]),
                 request: .staged)
             try await store.invalidateCachedPolicy(
                 chatID: "1", policy: .init(visibility: .nobody, canView: false),
@@ -1571,7 +1578,7 @@ final class LocalPersistenceTests: XCTestCase {
         _ = try await applyListPage(
             store, listDifference("B", complete: false, reset: "noBaseline"), request: .forcedStart)
         _ = try await applyListPage(
-            store, listDifference("C", complete: false, chats: [chat]), request: .staged)
+            store, listDifference("C", complete: false, chats: [listChat(chat)]), request: .staged)
         try await store.cacheListReceipt(MessageID(9), for: .init(chatID: "1"), epoch: epoch)
         let state = try await store.listSyncState(epoch: epoch)
         XCTAssertEqual(state.stagingToken, "C")
@@ -1603,7 +1610,7 @@ final class LocalPersistenceTests: XCTestCase {
         _ = try await applyListPage(
             store, listDifference("B", complete: false, reset: "noBaseline"), request: .forcedStart)
         _ = try await applyListPage(
-            store, listDifference("C", complete: false, chats: [chat]), request: .staged)
+            store, listDifference("C", complete: false, chats: [listChat(chat)]), request: .staged)
         try await store.clearCachedListReceipts(epoch: epoch)
         let visible = try await store.cachedList(.activeChats)
         guard case .chat(let redacted)? = visible?.items.first else {
@@ -1619,8 +1626,188 @@ final class LocalPersistenceTests: XCTestCase {
         }
         XCTAssertNil(row.peerLastReadMessageId)
         XCTAssertEqual(row.unreadCount, 5)
-        XCTAssertEqual(row.unreadMentions, 2)
-        XCTAssertEqual(row.unreadReactions, 3)
+        XCTAssertEqual(row.unreadMentions, 1)
+        XCTAssertEqual(row.unreadReactions, 1)
+    }
+
+    func testStagedReadPatchesKeepInlineBodiesAndPublishRevisionsOnlyOnPromotion() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ChahuaLocalStore(directory: directory, userID: 17)
+        let epoch = try await store.cacheEpoch()
+        let root = historyMessage(20, key: .init(chatID: "2"))
+        let reply = historyMessage(21, key: .init(chatID: "2", threadID: "20"))
+        let thread = listThread(chatID: "2", root: root.replyPreview, reply: reply)
+        let chat = listChat(
+            .init(
+                id: "2", name: "Retained name", avatar: "https://example.test/avatar",
+                unreadCount: 5, peerLastReadMessageId: MessageID(8), mutedUntil: Date(),
+                muteOverride: true, isMuted: true, archived: false, kind: .dm), message: root)
+        let chatPatch = ListReadState(
+            state: .init(
+                conversation: chat.read.state.conversation, category: .dm, archived: true,
+                muted: false, lastReadMessageId: root.id, reactionsReadAt: root.createdAt,
+                unreadMessageCount: 0, hasUnreadReaction: true))
+        let threadPatch = ListReadState(
+            state: .init(
+                conversation: thread.read.state.conversation, category: .thread, archived: false,
+                muted: true, subscribed: true, lastReadMessageId: reply.id, unreadMessageCount: 0))
+        _ = try await applyListPage(
+            store, listDifference("start", complete: false, reset: "noBaseline"),
+            request: .forcedStart)
+        _ = try await applyListPage(
+            store, listDifference("enumerated", complete: false, chats: [chat], threads: [thread]),
+            request: .staged)
+        let staging = try await applyListPage(
+            store,
+            listDifference(
+                "catchup", complete: false, sharedRevision: 7, personalRevision: 3,
+                unreadStates: [chatPatch, threadPatch]), request: .staged)
+        let hidden = try await store.cachedList(.archivedChats)
+        XCTAssertNil(hidden)
+        XCTAssertNil(staging.installedSharedRevision)
+        XCTAssertEqual(staging.stagedSharedRevision, 7)
+        XCTAssertEqual(staging.stagedPersonalRevision, 3)
+
+        let missing = ListReadState(
+            state: .init(
+                conversation: .init(chatId: "99"), category: .dm, archived: false, muted: false,
+                unreadMessageCount: 0))
+        let unknown = try await store.missingListPatchEntries(
+            [chatPatch, threadPatch, missing], request: .staged, epoch: epoch)
+        XCTAssertEqual(unknown, [missing.state.conversation])
+        let refused = try await store.commitListDifference(
+            listDifference(
+                "unresolved", complete: true, sharedRevision: 7, personalRevision: 4,
+                unreadStates: [missing]), expected: staging, request: .staged, epoch: epoch)
+        XCTAssertEqual(refused, .mismatch)
+
+        let installed = try await applyListPage(
+            store, listDifference("done", complete: true, sharedRevision: 7, personalRevision: 4),
+            request: .staged)
+        XCTAssertEqual(installed.installedSharedRevision, 7)
+        XCTAssertEqual(installed.installedPersonalRevision, 4)
+        XCTAssertNil(installed.stagedPersonalRevision)
+        let chats = try await store.cachedList(.archivedChats)
+        guard case .chat(let savedChat)? = chats?.items.first else {
+            return XCTFail("Expected archived chat")
+        }
+        XCTAssertEqual(savedChat.name, "Retained name")
+        XCTAssertEqual(savedChat.avatar, "https://example.test/avatar")
+        XCTAssertEqual(savedChat.lastMessage, root.replyPreview)
+        XCTAssertEqual(savedChat.lastReadMessageId, root.id)
+        XCTAssertEqual(savedChat.reactionsReadAt, root.createdAt)
+        XCTAssertEqual(savedChat.unreadReactions, 1)
+        XCTAssertEqual(savedChat.unreadCount, 0)
+        XCTAssertNil(savedChat.peerLastReadMessageId)
+        XCTAssertNil(savedChat.mutedUntil)
+        XCTAssertNil(savedChat.muteOverride)
+        let threads = try await store.cachedList(.activeThreads)
+        guard case .thread(let savedThread)? = threads?.items.first else {
+            return XCTFail("Expected saved thread")
+        }
+        XCTAssertEqual(savedThread.lastReply, reply.replyPreview)
+        XCTAssertEqual(savedThread.lastReadMessageId, reply.id)
+        XCTAssertNil(savedThread.peerLastReadMessageId)
+        XCTAssertEqual(savedThread.isMuted, true)
+        let threadHistory = try await store.cachedHistory(thread.read.key)
+        XCTAssertEqual(threadHistory.messages, [reply])
+        XCTAssertFalse(threadHistory.syncLatest)
+
+        let full = listThread(chatID: "2", root: root.replyPreview)
+        _ = try await applyListPage(
+            store,
+            listDifference(
+                "next", complete: true, sharedRevision: 7, personalRevision: 5,
+                threads: [full], unreadStates: [threadPatch]), request: .installed)
+        let fullThreads = try await store.cachedList(.activeThreads)
+        guard case .thread(let fullThread)? = fullThreads?.items.first else {
+            return XCTFail("Expected full replacement")
+        }
+        XCTAssertEqual(fullThread.unreadCount, 5)
+        XCTAssertEqual(fullThread.peerLastReadMessageId, MessageID(11))
+        XCTAssertNil(fullThread.lastReply)
+        let retainedThreadHistory = try await store.cachedHistory(thread.read.key)
+        XCTAssertEqual(retainedThreadHistory.messages, [reply])
+    }
+
+    func testOldListBaselineMigrationDoesNotInvalidateMessageCheckpointOrHistory() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = ConversationKey(chatID: "5")
+        let message = historyMessage(20, key: key)
+        let row = ChatListItem(id: key.chatID, unreadCount: 3, archived: false, kind: .dm)
+        let store = try ChahuaLocalStore(directory: directory, userID: 17)
+        let epoch = try await store.cacheEpoch()
+        try await store.cacheList(.activeChats, items: [.chat(row)], seen: [key], epoch: epoch)
+        try await store.cacheHistory(
+            key, query: .init(), response: .init(messages: [message]), epoch: epoch)
+        _ = try await store.resetSyncChat(
+            chatID: key.chatID, cursor: "message-checkpoint", purge: false, epoch: epoch)
+        _ = try await applyListPage(
+            store, listDifference("old-stage", complete: false, reset: "noBaseline"),
+            request: .forcedStart)
+        _ = try await applyListPage(
+            store,
+            listDifference(
+                "old-stage-next", complete: false, chats: [listChat(row, message: message)]),
+            request: .staged)
+        try store.close()
+        try editMigrationDatabase(directory) { db in
+            try db.execute(
+                sql: """
+                    DELETE FROM grdb_migrations WHERE identifier = 'v16_native_list_entries';
+                    UPDATE list_sync_state SET installed_token = 'old-installed';
+                    ALTER TABLE list_sync_state DROP COLUMN installed_shared_revision;
+                    ALTER TABLE list_sync_state DROP COLUMN installed_personal_revision;
+                    ALTER TABLE list_sync_state DROP COLUMN staged_shared_revision;
+                    ALTER TABLE list_sync_state DROP COLUMN staged_personal_revision;
+                    """)
+        }
+
+        let upgraded = try ChahuaLocalStore(directory: directory, userID: 17)
+        let state = try await upgraded.listSyncState(epoch: epoch)
+        XCTAssertNil(state.installedToken)
+        XCTAssertNil(state.stagingToken)
+        let visible = try await upgraded.cachedList(.activeChats)
+        XCTAssertEqual(visible?.items.map(\.key), [key])
+        let manifest = try await upgraded.syncResumeManifest(epoch: epoch)
+        XCTAssertEqual(manifest, [.init(chatID: key.chatID, cursor: "message-checkpoint")])
+        let history = try await upgraded.cachedHistory(key)
+        XCTAssertEqual(history.messages, [message])
+    }
+
+    func testSelectiveListEntriesDoNotAdvanceCheckpointOrApplyAnOlderSnapshot() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ChahuaLocalStore(directory: directory, userID: 17)
+        let epoch = try await store.cacheEpoch()
+        _ = try await applyListPage(
+            store, listDifference("start", complete: false, reset: "noBaseline"),
+            request: .forcedStart)
+        let installed = try await applyListPage(
+            store,
+            listDifference("installed", complete: true, sharedRevision: 7, personalRevision: 8),
+            request: .staged)
+        let chat = listChat(.init(id: "2", unreadCount: 9, archived: true, kind: .dm))
+        let selection = Set([chat.read.state.conversation])
+        let stale = try await store.commitListEntries(
+            .init(sharedRevision: 9, personalRevision: 7, chats: [chat]), requested: selection,
+            expected: installed, epoch: epoch, authorizedRejoins: [])
+        XCTAssertEqual(stale, .mismatch)
+        let absent = try await store.cachedList(.archivedChats)
+        XCTAssertEqual(absent?.items.map(\.key), [])
+
+        let committed = try await store.commitListEntries(
+            .init(sharedRevision: 9, personalRevision: 8, chats: [chat]), requested: selection,
+            expected: installed, epoch: epoch, authorizedRejoins: [])
+        XCTAssertEqual(committed, .committed)
+        let unchanged = try await store.listSyncState(epoch: epoch)
+        XCTAssertEqual(unchanged, installed)
+        let projection = try await store.cachedListProjection(
+            limits: [.activeChats: 50], watchedKeys: [chat.read.key])
+        XCTAssertEqual(projection.pages[.activeChats]?.items.map(\.key), [])
+        XCTAssertEqual(projection.additional.map(\.key), [chat.read.key])
     }
 
     private func applyListPage(
@@ -1639,23 +1826,48 @@ final class LocalPersistenceTests: XCTestCase {
         chatSettings: ChatSettings = ChatSettings(showMembershipMessages: true),
         notificationSettings: NotificationSettingsResponse = NotificationSettingsResponse(
             muteGroupChatsByDefault: false, muteDirectChatsByDefault: false),
-        chats: [ChatListItem] = [], threads: [ThreadListItem] = [],
-        latestMessages: [MessageResponse] = [], removed: [ConversationRef] = []
+        sharedRevision: Int64 = 0, personalRevision: Int64 = 0,
+        chats: [ChatEntry] = [], threads: [ThreadEntry] = [],
+        unreadStates: [ListReadState] = [], removed: [ConversationRef] = []
     ) -> ConversationDifference {
         ConversationDifference(
             cursor: cursor, complete: complete, reset: reset, chatSettings: chatSettings,
-            notificationSettings: notificationSettings, chats: chats, threads: threads,
-            latestMessages: latestMessages, removed: removed)
+            notificationSettings: notificationSettings, sharedRevision: sharedRevision,
+            personalRevision: personalRevision, chats: chats, threads: threads,
+            unreadStates: unreadStates, removed: removed)
+    }
+
+    private func listChat(_ item: ChatListItem, message: MessageResponse? = nil) -> ChatEntry {
+        .init(
+            read: .init(
+                state: .init(
+                    conversation: .init(chatId: item.id),
+                    category: item.kind == .group ? .group : .dm,
+                    archived: item.archived, muted: item.isMuted ?? false,
+                    mutedUntil: item.mutedUntil,
+                    muteOverride: item.muteOverride, lastReadMessageId: item.lastReadMessageId,
+                    unreadMessageCount: item.unreadCount, hasUnreadMention: item.unreadMentions > 0,
+                    hasUnreadReaction: item.unreadReactions > 0),
+                peerLastReadMessageId: item.peerLastReadMessageId),
+            kind: item.kind,
+            membershipMessagePolicy: item.membershipMessagePolicy
+                ?? .init(visibility: .nobody, canView: false),
+            name: item.name ?? "", avatar: item.avatar, peer: item.peer,
+            lastMessageAt: message?.createdAt, lastMessage: message)
     }
 
     private func listThread(
-        chatID: String, root: MessagePreview, archived: Bool = false
-    ) -> ThreadListItem {
-        ThreadListItem(
-            chatId: chatID, chatName: "chat", threadRootMessage: root, replyCount: 4,
-            lastReplyAt: root.createdAt, unreadCount: 5, unreadMentions: 2,
-            unreadReactions: 1, peerLastReadMessageId: MessageID(11),
-            subscribedAt: root.createdAt, archived: archived)
+        chatID: String, root: MessagePreview, archived: Bool = false, reply: MessageResponse? = nil
+    ) -> ThreadEntry {
+        .init(
+            read: .init(
+                state: .init(
+                    conversation: .init(chatId: chatID, threadId: root.id), category: .thread,
+                    archived: archived, muted: false, subscribed: true, unreadMessageCount: 5,
+                    hasUnreadMention: true, hasUnreadReaction: true),
+                peerLastReadMessageId: MessageID(11)),
+            chatKind: .dm, chatName: "chat", threadRootMessage: root, subscribedAt: root.createdAt,
+            replyCount: 4, lastReplyAt: root.createdAt, lastReply: reply)
     }
 
     private func historyMessage(_ id: UInt64, key: ConversationKey) -> MessageResponse {
@@ -1673,7 +1885,10 @@ final class LocalPersistenceTests: XCTestCase {
     }
 
     private func rewindMessageSyncMigration(_ db: Database) throws {
-        try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v15_attachment_state'")
+        try db.execute(
+            sql:
+                "DELETE FROM grdb_migrations WHERE identifier IN ('v15_attachment_state', 'v16_native_list_entries')"
+        )
         try db.drop(table: "list_sync_stage")
         try db.drop(table: "list_sync_state")
         try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v14_list_sync'")

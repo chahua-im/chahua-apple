@@ -1442,17 +1442,20 @@ final class RealtimeCoordinatorTests: XCTestCase {
                     cursor: "baseline", complete: false, reset: "noBaseline",
                     chatSettings: .init(showMembershipMessages: true),
                     notificationSettings: .init(
-                        muteGroupChatsByDefault: false, muteDirectChatsByDefault: false)),
+                        muteGroupChatsByDefault: false, muteDirectChatsByDefault: false),
+                    sharedRevision: 1, personalRevision: 1),
                 .init(
                     cursor: "installed", complete: true,
                     chatSettings: .init(showMembershipMessages: true),
                     notificationSettings: .init(
-                        muteGroupChatsByDefault: false, muteDirectChatsByDefault: false)),
+                        muteGroupChatsByDefault: false, muteDirectChatsByDefault: false),
+                    sharedRevision: 1, personalRevision: 1),
                 .init(
                     cursor: "installed", complete: true,
                     chatSettings: .init(showMembershipMessages: true),
                     notificationSettings: .init(
-                        muteGroupChatsByDefault: false, muteDirectChatsByDefault: false)),
+                        muteGroupChatsByDefault: false, muteDirectChatsByDefault: false),
+                    sharedRevision: 1, personalRevision: 1),
             ], holdFirst: true)
         let (store, _) = try makeSyncStore(api)
         let socket = RealtimeTestSocket()
@@ -1509,14 +1512,15 @@ final class RealtimeCoordinatorTests: XCTestCase {
         await api.configureDifference(pages: [
             .init(
                 cursor: "baseline", complete: false, reset: "noBaseline",
-                chatSettings: settings, notificationSettings: defaults),
+                chatSettings: settings, notificationSettings: defaults,
+                sharedRevision: 1, personalRevision: 1),
             .init(
                 cursor: "installed", complete: true,
                 chatSettings: settings, notificationSettings: defaults,
+                sharedRevision: 1, personalRevision: 1,
                 chats: [
-                    .init(
-                        id: "1", unreadCount: 0, lastMessage: old.replyPreview,
-                        archived: false, kind: .group)
+                    nativeChatFixture(
+                        .init(id: "1", unreadCount: 0, archived: false, kind: .group), latest: old)
                 ]),
         ])
         let (store, cache) = try makeSyncStore(api)
@@ -1545,10 +1549,11 @@ final class RealtimeCoordinatorTests: XCTestCase {
                 .init(
                     cursor: "current", complete: true,
                     chatSettings: settings, notificationSettings: defaults,
+                    sharedRevision: 2, personalRevision: 1,
                     chats: [
-                        .init(
-                            id: "1", unreadCount: 0, lastMessage: head.replyPreview,
-                            archived: false, kind: .group)
+                        nativeChatFixture(
+                            .init(id: "1", unreadCount: 0, archived: false, kind: .group),
+                            latest: head)
                     ])
             ], holdFirst: true)
         coordinator.setSceneActive(id: scene, active: true)
@@ -2369,6 +2374,9 @@ private actor RealtimeTestHTTP: ChahuaAPIClient, SessionAuthenticating {
         guard let page = differencePages?.first else { throw APIError.unavailable }
         differencePages?.removeFirst()
         return page
+    }
+    func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
+        throw APIError.unavailable
     }
     func listChats(query: ListChatsQuery) async throws -> ListChatsResponse {
         chatRequestStarted = true

@@ -18,7 +18,8 @@ extension ThreadListItem {
             unreadReactions: unreadReactions, lastReadMessageId: lastReadMessageId,
             peerLastReadMessageId: peerLastReadMessageId,
             chatKind: chatKind,
-            subscribedAt: subscribedAt, archived: archived)
+            subscribedAt: subscribedAt, archived: archived, reactionsReadAt: reactionsReadAt,
+            isMuted: isMuted)
     }
 }
 

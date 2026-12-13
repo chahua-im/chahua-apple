@@ -44,6 +44,7 @@ public struct ChatListItem: Codable, Hashable, Identifiable, Sendable {
     /// Other participant for a direct message; absent for a group.
     public let peer: MemberSummary?
     public private(set) var membershipMessagePolicy: MembershipMessagePolicy?
+    public let reactionsReadAt: Date?
 
     public func withMembershipMessagePolicy(_ policy: MembershipMessagePolicy?) -> Self {
         var copy = self
@@ -68,7 +69,8 @@ public struct ChatListItem: Codable, Hashable, Identifiable, Sendable {
         archived: Bool,
         kind: ChatKind,
         peer: MemberSummary? = nil,
-        membershipMessagePolicy: MembershipMessagePolicy? = nil
+        membershipMessagePolicy: MembershipMessagePolicy? = nil,
+        reactionsReadAt: Date? = nil
     ) {
         self.id = id
         self.name = name
@@ -87,6 +89,7 @@ public struct ChatListItem: Codable, Hashable, Identifiable, Sendable {
         self.kind = kind
         self.peer = peer
         self.membershipMessagePolicy = membershipMessagePolicy
+        self.reactionsReadAt = reactionsReadAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -111,6 +114,7 @@ public struct ChatListItem: Codable, Hashable, Identifiable, Sendable {
         peer = try container.decodeIfPresent(MemberSummary.self, forKey: .peer)
         membershipMessagePolicy = try container.decodeIfPresent(
             MembershipMessagePolicy.self, forKey: .membershipMessagePolicy)
+        reactionsReadAt = try container.decodeIfPresent(Date.self, forKey: .reactionsReadAt)
     }
 }
 

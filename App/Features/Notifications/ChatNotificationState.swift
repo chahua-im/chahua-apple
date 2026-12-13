@@ -12,6 +12,6 @@ extension ChatListItem {
             lastReadMessageId: lastReadMessageId, peerLastReadMessageId: peerLastReadMessageId,
             lastMessage: lastMessage, mutedUntil: mutedUntil, muteOverride: muteOverride,
             isMuted: isMuted, archived: archived, kind: kind, peer: peer,
-            membershipMessagePolicy: membershipMessagePolicy)
+            membershipMessagePolicy: membershipMessagePolicy, reactionsReadAt: reactionsReadAt)
     }
 }

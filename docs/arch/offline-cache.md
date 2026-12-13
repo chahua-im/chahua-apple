@@ -45,8 +45,8 @@ Outside message sync, published send settlement commits the canonical message an
 |---|---|---|
 | `cached_conversation` | `(chat_id, thread_id)` | Installed chat/thread JSON, including unread activity and peer receipts, archive state and activity sort key |
 | `cached_list` | list scope (active/archived × chats/threads) | `complete`, `fetched_at` |
-| `list_sync_state` | singleton | Installed/staging cursors and encoded chat/notification settings |
-| `list_sync_stage` | `(chat_id, thread_id)` | Replacement list rows and selected main-message sidecars, hidden from normal reads |
+| `list_sync_state` | singleton | Installed/staging cursors, shared and personal snapshot revisions, and chat/notification settings |
+| `list_sync_stage` | `(chat_id, thread_id)` | Replacement list rows and their inline latest messages or replies, hidden from normal reads |
 | `cached_message` | `(chat_id, message_id)` | Full `MessageResponse` JSON and a reply-to index for redaction |
 | `cached_member` | `(chat_id, thread_id, message_id)` | Reference to the canonical message body |
 | `cached_segment` | `(chat_id, thread_id, lo)` | Upper boundary and the oldest/latest proof at fetch time |
@@ -65,9 +65,9 @@ One account task coalesces list appearances, reconnect, foreground resume, path 
 
 A nil cursor starts a native baseline. Every reset starts empty staging with the returned cursor, including unknown reset reasons. Follow that cursor through enumeration and catch-up, including empty incomplete pages. Keep the installed list visible until the final complete page replaces its key set atomically. Restart resumes the durable staging cursor first. A second reset without page progress saves its new cursor and stops with retry.
 
-Each response commits rows, removals, settings, sidecars and its next cursor in one transaction through `AccountHistoryCache`. Full expected state and account epoch checks also apply to manual nil requests. Local mutation, read, receipt, notification and privacy revisions fence stale responses in the ordered writer. Publish only after commit. A write error retains the prior projection and cursor.
+Each response commits rows, read-only patches, removals, settings, revisions, and its next cursor in one transaction. A patch replaces read fields, including a null receipt, without replacing the entry's preview or metadata. Full entries take precedence. Recover unknown patch keys using selective entries before committing the page. If recovery or the write fails, retain the prior projection and cursor.
 
-An installed delta replaces keys, not archive buckets. Removing a main chat removes its child list rows; removing a thread does not revoke its parent. Missing parents in an ordinary delta do not imply removal. Revocation and deletion also purge or redact staging. Settings apply to visible installed content during a rebuild and are checked again at promotion.
+An installed delta replaces keys, not archive buckets. Removing a main chat removes its child list rows; removing a thread does not revoke its parent. Missing parents in an ordinary delta do not imply removal. Revocation and deletion also purge or redact staging. While rebuilding, retain installed settings except for privacy restrictions, which apply immediately.
 
 Only an authenticated 404 from this route selects legacy list scans. Clear native cursors and staging before a legacy scan writes. Remember unsupported status for the connection attempt and probe again on reconnect. Transport, authentication, decoding and storage errors do not select legacy. Pull-to-refresh requests a new baseline; failure retry resumes the last durable cursor.
 
@@ -75,11 +75,11 @@ Local reads retain the first-page size of 50 and activity ordering. Requery the 
 
 Native message sync holds new sidebar previews until the resume list refresh installs the current projection. History replay and access revocations continue without waiting for HTTP. Keep only the newest deferred message per conversation; publish it after its batch commits and only if its ID is newer than the installed preview. Edits and deletions of the selected message still apply. If list refresh fails, hold candidates until initial replay completes, then publish one newest preview per conversation. Disconnect, visibility reset and revocation discard the affected candidates.
 
-Only a top-level sidecar matching the chat's selected latest message can seed history. Prefer an existing canonical body; otherwise save one isolated message segment after visibility and tombstone checks. A list cursor never creates message-sync checkpoints or continuous-history proof. At live edge, retain that saved row at the bottom with loading or network retry above it. Online unread entry still seeks a missing read anchor through normal history; offline entry can show the seed.
+A chat's inline latest message or a thread's inline latest reply can seed its history as an isolated row after visibility and tombstone checks. Never replace an existing history body with a list response. A list cursor never creates message-sync checkpoints or continuous-history proof. At live edge, retain that saved row at the bottom with loading or network retry above it. Online unread entry still seeks a missing read anchor through normal history; offline entry can show the seed.
 
 ### Server rollout boundary
 
-Deploy the list-stamp migration before enabling clients. Retention follows the server's pruned global floor, not a client token-age rule. Follow pages sequentially without a client page-count ceiling.
+Deploy Apple clients with a server that supplies the native entry format. Upgrading discards the old list checkpoint and staging rows, not the visible offline list, message history, or message checkpoints. List retention follows the server's removal history, not a client token-age rule.
 
 Before rollout, check target data for subscribed membership-system thread roots. Normal thread creation uses text roots; historical or imported system roots need the server's history-visibility predicate in both legacy and difference projections. Apple redaction is not server authorization.
 
@@ -140,7 +140,7 @@ The composition root owns one network path monitor. Its unknown state permits a 
 | Read intent | Send reads for visible server-confirmed rows directly when online. Save the highest eligible target and its last confirmed base when offline or after a transient failure. Before replay, verify scoped read state and the target. A covered, rewound, invalid or deleted target does not send a mark |
 | Media | Retain images by size in the account's cache. Expensive or constrained paths use retained frames or thumbnails for automatic display. Attachment metadata supplies originals only, so the app does not download an original to make a thumbnail on a weak path. A user can request full media. Missing offline media shows an unavailable state |
 
-The server does not supply a read-state revision. A read and an unread operation on another device that end at the same cursor cannot always be distinguished.
+Legacy read writes and watches do not report read-state revisions. A read and an unread operation on another device that end at the same message ID cannot always be distinguished through those routes.
 
 ## Size and clearing
 

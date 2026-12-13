@@ -25,6 +25,7 @@ final class AccountHistoryCache {
         let request: ListSyncRequest
         let cursor: String?
         fileprivate let revision: UInt64
+        fileprivate let projectionRevision: UInt64
         fileprivate let epoch: Int64
         fileprivate let privacy: UInt64
         fileprivate let chatPrivacy: [String: UInt64]
@@ -43,6 +44,7 @@ final class AccountHistoryCache {
     private var pending = Set<UInt64>()
     private var queuedPages = Set<UInt64>()
     private var accountRevision: UInt64 = 0
+    private var listProjectionRevision: UInt64 = 0
     private var privacyRevision: UInt64 = 0
     private var chatPrivacyRevisions: [String: UInt64] = [:]
     private var committed: [Coverage] = []
@@ -179,34 +181,76 @@ final class AccountHistoryCache {
                 return ListPageToken(
                     state: state, request: request,
                     cursor: forced ? nil : state.stagingToken ?? state.installedToken,
-                    revision: cache.revision, epoch: epoch, privacy: cache.privacyRevision,
+                    revision: cache.revision, projectionRevision: cache.listProjectionRevision,
+                    epoch: epoch, privacy: cache.privacyRevision,
                     chatPrivacy: cache.chatPrivacyRevisions)
             }), let token = try await task.value
         else { throw CancellationError() }
         return token
     }
 
+    func missingListPatchEntries(
+        _ patches: [ListReadState], token: ListPageToken
+    ) async throws -> [ConversationRef] {
+        guard !patches.isEmpty else { return [] }
+        return try await read { store in
+            try await store.missingListPatchEntries(
+                patches, request: token.request, epoch: token.epoch)
+        }
+    }
+
     func commitListPage(
         _ page: ConversationDifference, token: ListPageToken,
         accepting: @escaping @MainActor () -> Bool
     ) async throws -> SyncCommit {
+        try await commitListProjection(
+            token: token, rejoins: Set(page.chats.map(\.id)), accepting: accepting
+        ) {
+            store, epoch, rejoins in
+            try await store.commitListDifference(
+                page, expected: token.state, request: token.request, epoch: epoch,
+                authorizedRejoins: rejoins)
+        }
+    }
+
+    func commitListEntries(
+        _ entries: ConversationEntries, requested: Set<ConversationRef>, token: ListPageToken,
+        accepting: @escaping @MainActor () -> Bool
+    ) async throws -> SyncCommit {
+        try await commitListProjection(
+            token: token, rejoins: Set(entries.chats.map(\.id)), accepting: accepting
+        ) {
+            store, epoch, rejoins in
+            try await store.commitListEntries(
+                entries, requested: requested, expected: token.state, epoch: epoch,
+                authorizedRejoins: rejoins)
+        }
+    }
+
+    private func commitListProjection(
+        token: ListPageToken, rejoins: Set<String>, accepting: @escaping @MainActor () -> Bool,
+        _ write:
+            @escaping @MainActor (ChahuaLocalStore, Int64, Set<String>) async throws -> SyncCommit
+    ) async throws -> SyncCommit {
         guard
             let task = enqueueSync({ cache, store, epoch in
                 guard cache.revision == token.revision, epoch == token.epoch,
+                    cache.listProjectionRevision == token.projectionRevision,
                     cache.privacyRevision == token.privacy,
                     cache.chatPrivacyRevisions == token.chatPrivacy,
                     accepting()
                 else { return SyncCommit.stale }
-                let rejoins = Set(page.chats.map(\.id))
-                let result = try await store.commitListDifference(
-                    page, expected: token.state, request: token.request, epoch: epoch,
-                    authorizedRejoins: rejoins)
-                if result == .committed, cache.revision == token.revision,
-                    cache.privacyRevision == token.privacy,
-                    cache.chatPrivacyRevisions == token.chatPrivacy
-                {
-                    cache.revoked.subtract(rejoins)
-                    cache.confirmedAccess.formUnion(rejoins)
+                let result = try await write(store, epoch, rejoins)
+                if result == .committed {
+                    // Selective writes don't advance the cursor; still fence requests captured
+                    // before them on the same writer so their older snapshots cannot overwrite them.
+                    cache.listProjectionRevision &+= 1
+                    if cache.revision == token.revision, cache.privacyRevision == token.privacy,
+                        cache.chatPrivacyRevisions == token.chatPrivacy
+                    {
+                        cache.revoked.subtract(rejoins)
+                        cache.confirmedAccess.formUnion(rejoins)
+                    }
                 }
                 return result
             })

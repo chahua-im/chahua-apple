@@ -106,6 +106,7 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
 
     /// Account list baseline and catch-up; the cursor is opaque.
     func conversationDifference(cursor: String?) async throws -> ConversationDifference
+    func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries
 
     /// Fetches one server-ordered page of subscriptions with `GET /threads`.
     ///

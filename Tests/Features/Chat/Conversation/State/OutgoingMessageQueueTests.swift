@@ -2364,6 +2364,9 @@ private actor HeldQueueAPI: ChahuaAPIClient {
     func conversationDifference(cursor: String?) async throws -> ConversationDifference {
         throw APIError.unavailable
     }
+    func getEntries(conversations: [ConversationRef]) async throws -> ConversationEntries {
+        throw APIError.unavailable
+    }
     func listChats(query: ListChatsQuery) async throws -> ListChatsResponse {
         throw APIError.unavailable
     }
