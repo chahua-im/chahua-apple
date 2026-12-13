@@ -864,6 +864,8 @@ struct AuthenticatedShell: View {
             badgeColor: unreadBadgeColor,
             presentation: listPresentation,
             isActive: active,
+            showsListStatus: !isSearchPresented && archived == isBrowsingArchived
+                && !isBrowsingFriendRequests,
             refreshesOnResume: !isSigningOut && !isSearchPresented && !showsSettings
                 && feature == nil && !isBrowsingFriendRequests && archived == isBrowsingArchived
                 && (!showsVoiceHeader || selectedConversationID == nil),

@@ -105,9 +105,9 @@ On macOS, the shell retains one message-search model for the selected chat, incl
 
 The search category bar sits at the bottom of the sidebar, above the docked keyboard on iPhone and iPad. All, Messages, Chats, and People share a capsule. On systems with Liquid Glass, the selection lifts as it slides between tabs, then settles into the new tab. With Reduce Motion enabled, the selection moves without animation. Chats includes threads. The bar scrolls horizontally when the full labels do not fit. Pulling down on the conversation list still refreshes it without opening Search.
 
-Refresh feedback stays inside the list. On iOS and iPadOS, a pull, shortcut or return from the background reveals the same spinner below the controls and above the rows. The scroll indicator starts below the header even though rows can pass behind it.
+Only the visible conversation list shows loading progress. One spinner below the fixed controls covers connecting, loading conversations or friend requests, reading the next page, and refreshing. Keep available rows and the Archived shortcut in the list. Show Retry where a load failed. A busy action on one row stays on that row.
 
-Conversation and friend request loading feedback appears above list rows, including Archived. The Archived shortcut stays in the list with the other rows.
+On iOS and iPadOS, the spinner fills one segment at a time as the user pulls down. A short pull clears it without refreshing. The native gesture holds the space during refresh; do not add a second gap. The scroll indicator starts below the header even though rows can pass behind it. On all platforms, Command-R and return from the background use the same progress position as a pull.
 
 ## Scrolling and input
 

@@ -45,12 +45,6 @@ struct FriendRequestInboxView: View {
 
     @ViewBuilder
     private var status: some View {
-        if inbox.isLoading && inbox.requests.isEmpty {
-            ProgressView("Loading requests…")
-                .controlSize(.small)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-        }
         if let error = inbox.error {
             HStack(spacing: 8) {
                 Text(error)

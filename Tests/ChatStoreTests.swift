@@ -315,7 +315,7 @@ final class ChatStoreTests: XCTestCase {
         await assertNoLegacyLists(api)
     }
 
-    func testNativeFailedPageRetryResumesDurableStageAndManualRefreshStartsNil() async throws {
+    func testNativeRetryResumesStageAndManualRefreshUsesInstalledCursorUntilReset() async throws {
         let api = FakeChatAPI()
         await api.setDifferenceResults([
             .success(difference("B", reset: "noBaseline")),
@@ -332,13 +332,16 @@ final class ChatStoreTests: XCTestCase {
         await api.setDifferenceResults([.success(difference("D", complete: true))])
         await store.retryConversations(chats: true, threads: true, archived: false)
         XCTAssertEqual(store.state.chats.map(\.id), ["2"])
+        await api.setDifferenceResults([.success(difference("E", complete: true))])
+        await store.refreshConversations(chats: true, threads: true, archived: false)
+        XCTAssertEqual(store.state.chats.map(\.id), ["2"])
         await api.setDifferenceResults([
-            .success(difference("fresh", reset: "noBaseline")),
+            .success(difference("fresh", reset: "expired")),
             .success(difference("final", complete: true)),
         ])
         await store.refreshConversations(chats: true, threads: true, archived: false)
         let cursors = await api.recordedDifferenceCursors()
-        XCTAssertEqual(cursors, [nil, "B", "C", "C", nil, "fresh"])
+        XCTAssertEqual(cursors, [nil, "B", "C", "C", "D", "E", "fresh"])
         let saved = try await durableListState(db)
         XCTAssertEqual(saved.installedToken, "final")
         XCTAssertTrue(store.state.chats.isEmpty)
@@ -503,7 +506,11 @@ final class ChatStoreTests: XCTestCase {
         let reconnect = Task { await store.refreshConversationListsAfterReconnect() }
         await api.waitForDifferenceRequest()
         let joined = expectation(description: "Views and invalidations enter the shared pass")
-        joined.expectedFulfillmentCount = 4
+        joined.expectedFulfillmentCount = 5
+        let manual = Task {
+            joined.fulfill()
+            await store.refreshConversations(chats: true, threads: true, archived: false)
+        }
         let chats = Task {
             joined.fulfill()
             await store.loadActiveChats()
@@ -524,6 +531,7 @@ final class ChatStoreTests: XCTestCase {
         await api.resumeDifferenceRequest(
             with: .success(difference("delta", complete: true)))
         await reconnect.value
+        await manual.value
         await chats.value
         await threads.value
         await dirtyOne.value
@@ -724,7 +732,7 @@ final class ChatStoreTests: XCTestCase {
         let (store, _, cache, db) = try await makeDurableReadStore(api: FakeChatAPI())
         defer { store.reset() }
         let page = difference("baseline", reset: "noBaseline")
-        let pending = try await cache.startListPage(forced: true)
+        let pending = try await cache.startListPage()
         let refused = try await cache.commitListPage(page, token: pending, accepting: { false })
         XCTAssertEqual(refused, .stale)
         let epoch = try await db.cacheEpoch()
@@ -734,7 +742,7 @@ final class ChatStoreTests: XCTestCase {
         cache.revoke("chat")
         let revoked = try await cache.commitListPage(page, token: pending, accepting: { true })
         XCTAssertEqual(revoked, .stale)
-        let fresh = try await cache.startListPage(forced: true)
+        let fresh = try await cache.startListPage()
         let accepted = try await cache.commitListPage(page, token: fresh, accepting: { true })
         XCTAssertEqual(accepted, .committed)
 
@@ -3619,8 +3627,12 @@ final class ChatStoreTests: XCTestCase {
         let offlineRequests = await api.recordedChatQueries()
         XCTAssertTrue(offlineRequests.isEmpty)
 
+        var sawPageLoading = false
         var firstPublicationWithLastRow: ChatState?
         let publications = store.$state.dropFirst().sink {
+            if $0.savedListPagePhases[.activeChats] == .loading {
+                sawPageLoading = true
+            }
             if $0.chats.last?.id == "saved-51", firstPublicationWithLastRow == nil {
                 firstPublicationWithLastRow = $0
             }
@@ -3628,6 +3640,7 @@ final class ChatStoreTests: XCTestCase {
         await store.loadMoreSavedConversations(chats: true, threads: false, archived: false)
         XCTAssertEqual(store.state.chats.last?.id, "saved-51")
         XCTAssertFalse(store.state.savedListHasMore.contains(.activeChats))
+        XCTAssertTrue(sawPageLoading)
         XCTAssertEqual(firstPublicationWithLastRow?.savedListPagePhases[.activeChats], .loaded)
         XCTAssertNil(firstPublicationWithLastRow?.savedListCursors[.activeChats])
         XCTAssertEqual(receiptPageCounts, [50, 51], "Each cache page publishes its receipts once")

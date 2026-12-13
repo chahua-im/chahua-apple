@@ -69,7 +69,7 @@ Each response commits rows, read-only patches, removals, settings, revisions, an
 
 An installed delta replaces keys, not archive buckets. Removing a main chat removes its child list rows; removing a thread does not revoke its parent. Missing parents in an ordinary delta do not imply removal. Revocation and deletion also purge or redact staging. While rebuilding, retain installed settings except for privacy restrictions, which apply immediately.
 
-Only an authenticated 404 from this route selects legacy list scans. Clear native cursors and staging before a legacy scan writes. Remember unsupported status for the connection attempt and probe again on reconnect. Transport, authentication, decoding and storage errors do not select legacy. Pull-to-refresh requests a new baseline; failure retry resumes the last durable cursor.
+Only an authenticated 404 from this route selects legacy list scans. Clear native cursors and staging before a legacy scan writes. Remember unsupported status for the connection attempt and probe again on reconnect. Transport, authentication, decoding and storage errors do not select legacy. Pull-to-refresh, Command-R, foreground refresh and failure retry resume the last durable cursor, just like launch. Start a new baseline only without a cursor or on server reset.
 
 Local reads retain the first-page size of 50 and activity ordering. Requery the displayed row count after an accepted reorder, removal or promotion, with fresh boundaries. Archived rows load on demand. HTTP completion does not exhaust local paging.
 

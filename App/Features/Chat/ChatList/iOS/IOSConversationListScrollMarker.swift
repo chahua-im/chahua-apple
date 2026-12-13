@@ -2,8 +2,23 @@
     import SwiftUI
     import UIKit
 
-    // SwiftUI List on iOS 17 does not expose pull distance. KVO and a passive pan
-    // target preserve UIKit's own List delegate, row swipes, and scroll gestures.
+    @MainActor
+    @Observable
+    final class ConversationListPull {
+        var progress: CGFloat = 0
+
+        static func progress(offset: CGFloat) -> CGFloat {
+            // Wait until the gap can contain the indicator. UIKit alone decides
+            // whether the pull triggers a refresh.
+            let start = ConversationListProgress.height
+            return min(
+                1, max(0, (-offset - start) / (ConversationListScrollScope.refreshDistance - start))
+            )
+        }
+    }
+
+    // SwiftUI List on iOS 17 does not expose pull distance or the refresh tint.
+    // Observe UIKit's offset without replacing its delegate or gesture recognizers.
     struct ConversationListScrollMarker: UIViewRepresentable {
         let scope: ConversationListScrollScope
         var keepsScopeAlive = false
@@ -90,6 +105,7 @@
         private weak var scope: ConversationListScrollScope?
         private var offsetObservation: NSKeyValueObservation?
         private var lastReportedScrollState: Bool?
+        private var lastPull: CGFloat = 0
 
         var restorationOffset: CGFloat { pendingOffset ?? max(0, offset) }
 
@@ -117,21 +133,30 @@
         }
 
         private func updateHeaderScrollState() {
-            // Keep the native pull gesture, but draw its feedback below the
-            // floating header rather than inside the obscured scroll inset.
-            if let refreshControl = scrollView?.refreshControl, refreshControl.tintColor != .clear {
-                refreshControl.tintColor = .clear
+            // UIKit can still draw a gray spinner with a clear tint on iOS 27.
+            // An empty mask suppresses only drawing, not the native pull gesture,
+            // haptics or the inset UIKit holds while .refreshable runs.
+            if let control = scrollView?.refreshControl, control.mask == nil {
+                control.mask = UIView()
             }
             // The adjusted inset includes the space reserved above the first row.
             // Pull-down bounce is negative and must not turn on the material.
+            let offset = offset
             let hasScrolled = offset > 0.5
-            guard hasScrolled != lastReportedScrollState else { return }
+            let pull =
+                scrollView?.isDragging == true && scrollView?.refreshControl?.isRefreshing != true
+                ? ConversationListPull.progress(offset: offset) : 0
+            guard hasScrolled != lastReportedScrollState || pull != lastPull else { return }
             lastReportedScrollState = hasScrolled
+            lastPull = pull
             DispatchQueue.main.async { [weak self] in
                 guard let self, let scope, scope.driver === self,
-                    hasScrolled == lastReportedScrollState
+                    hasScrolled == lastReportedScrollState, pull == lastPull
                 else { return }
-                scope.hasScrolledBehindHeader = hasScrolled
+                if scope.hasScrolledBehindHeader != hasScrolled {
+                    scope.hasScrolledBehindHeader = hasScrolled
+                }
+                scope.pull.progress = pull
             }
         }
 

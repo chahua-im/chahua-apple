@@ -171,16 +171,16 @@ final class AccountHistoryCache {
     }
 
     /// Capture state through the same writer that will accept the response.
-    func startListPage(forced: Bool) async throws -> ListPageToken {
+    func startListPage() async throws -> ListPageToken {
         guard
             let task = enqueueSync({ cache, store, epoch in
                 let state = try await store.listSyncState(epoch: epoch)
+                let cursor = state.stagingToken ?? state.installedToken
                 let request: ListSyncRequest =
-                    forced || (state.stagingToken == nil && state.installedToken == nil)
-                    ? .forcedStart : (state.stagingToken != nil ? .staged : .installed)
+                    state.stagingToken != nil
+                    ? .staged : (cursor == nil ? .forcedStart : .installed)
                 return ListPageToken(
-                    state: state, request: request,
-                    cursor: forced ? nil : state.stagingToken ?? state.installedToken,
+                    state: state, request: request, cursor: cursor,
                     revision: cache.revision, projectionRevision: cache.listProjectionRevision,
                     epoch: epoch, privacy: cache.privacyRevision,
                     chatPrivacy: cache.chatPrivacyRevisions)

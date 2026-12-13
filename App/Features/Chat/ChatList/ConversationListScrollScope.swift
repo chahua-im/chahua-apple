@@ -25,6 +25,8 @@ final class ConversationListPresentation: ObservableObject {
 final class ConversationListScrollScope: ObservableObject {
     #if os(iOS)
         @Published var hasScrolledBehindHeader = false
+        // Only the indicator observes drag updates, not the conversation rows.
+        let pull = ConversationListPull()
     #endif
     static let refreshDistance: CGFloat = 120
     var onRefresh: (() -> Void)?

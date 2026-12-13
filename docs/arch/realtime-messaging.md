@@ -175,7 +175,7 @@ Two windows can contain different slices or snapshot ages. They share the live e
 
 | Trigger | Recovery action | Presentation policy |
 |---|---|---|
-| Conversation-list pull-to-refresh | Fetch the full active projection for the selected scope | Keep loaded rows during refresh; failures are logged without an error row or Retry action; successful chat/thread data remains visible if the other source fails |
+| Conversation-list pull-to-refresh | Resume account list sync from the saved cursor or join the current sync | Keep loaded rows visible during refresh and server-requested resets |
 | Conversation open/reopen | Read the account cache. If the saved window lacks current coverage, fetch around the unread boundary or target, or fetch latest | Show eligible saved rows before waiting for resume, metadata or a history response |
 | Initial connection/reconnect while active, or inactive-to-active transition | Refresh chats and subscribed threads. Replay missed message changes; reconcile only windows without usable coverage | Receive and apply WS events during recovery; inactive presence alone never reconnects |
 | Message/archive/thread/friendship events affecting summaries | Coalesced conversation-list refresh | Server controls unread counts and previews; local draft activity participates in ordering |

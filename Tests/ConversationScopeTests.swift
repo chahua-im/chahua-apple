@@ -229,34 +229,87 @@ final class ConversationScopeTests: XCTestCase {
         XCTAssertEqual(model.status, absolute)
     }
 
-    func testNativePullRefreshOwnsListProgressDuringLoadingAndConnectionRecovery() {
-        let statuses: [RealtimeConnectionStatus] = [
-            .idle, .connecting, .connected, .reconnecting, .unavailable,
-        ]
-        for status in statuses {
+    func testManualRefreshOwnsProgressDuringLoadingAndConnectionRecovery() {
+        for connection in [
+            RealtimeConnectionStatus.idle, .connecting, .connected, .reconnecting, .unavailable,
+        ] {
             var state = ChatState()
-            state.realtimeStatus = status
+            state.realtimeStatus = connection
             state.chatListLoadPhase = .loading
             state.threadListLoadPhase = .loading
-            XCTAssertTrue(
-                ConversationListLoadStatus(state: state, scope: .messages, onRetry: {}).isVisible)
-            XCTAssertFalse(
-                ConversationListLoadStatus(
-                    state: state, scope: .messages, isPullRefreshing: true, onRetry: {}
-                ).isVisible)
-
-            state.chatListLoadPhase = .loaded
-            state.threadListLoadPhase = .loaded
-            let isRecovering = status != .idle && status != .connected
-            XCTAssertEqual(
-                ConversationListLoadStatus(state: state, scope: .messages, onRetry: {}).isVisible,
-                isRecovering)
-            XCTAssertFalse(
-                ConversationListLoadStatus(
-                    state: state, scope: .messages, isPullRefreshing: true, onRetry: {}
-                ).isVisible)
+            state.savedListPagePhases[.activeChats] = .loading
+            var status = ConversationListLoadStatus(state: state, scope: .messages)
+            switch connection {
+            case .idle, .connected: XCTAssertEqual(status.activity(loadingRequests: true), .initial)
+            case .connecting: XCTAssertEqual(status.activity(loadingRequests: true), .connecting)
+            case .reconnecting:
+                XCTAssertEqual(status.activity(loadingRequests: true), .reconnecting)
+            case .unavailable: XCTAssertEqual(status.activity(loadingRequests: true), .unavailable)
+            }
+            for source in [ConversationListRefresh.nativePull, .manual] {
+                status.refresh = source
+                XCTAssertEqual(status.activity(loadingRequests: true), .manual)
+                XCTAssertFalse(status.showsRetry)
+                status.isActive = false
+                XCTAssertNil(status.activity(loadingRequests: true))
+                status.isActive = true
+            }
         }
     }
+
+    func testListActivityFollowsVisibleRequestsAndPagesNotPendingCursors() {
+        var state = ChatState()
+        state.chatListLoadPhase = .loaded
+        state.threadListLoadPhase = .loaded
+        state.archivedChatListLoadPhase = .loaded
+        state.archivedThreadListLoadPhase = .loaded
+        state.savedListHasMore = [.activeChats, .archivedThreads]
+        func activity(
+            _ scope: ConversationListScope, archived: Bool = false, requests: Bool = false
+        )
+            -> ConversationListLoadStatus.Activity?
+        {
+            ConversationListLoadStatus(state: state, scope: scope, archivedMode: archived)
+                .activity(loadingRequests: requests)
+        }
+        XCTAssertNil(activity(.messages))
+        XCTAssertEqual(activity(.messages, requests: true), .requests)
+        XCTAssertEqual(activity(.dms, requests: true), .requests)
+        XCTAssertNil(activity(.groups, requests: true))
+        XCTAssertNil(activity(.threads, requests: true))
+        XCTAssertNil(activity(.messages, archived: true, requests: true))
+        state.savedListPagePhases[.archivedThreads] = .loading
+        XCTAssertNil(activity(.messages))
+        XCTAssertNil(activity(.groups, archived: true))
+        XCTAssertEqual(activity(.messages, archived: true), .page)
+        state.savedListPagePhases[.activeChats] = .loading
+        XCTAssertEqual(activity(.dms), .page)
+        XCTAssertEqual(activity(.dms, requests: true), .requests)
+        state.savedListPagePhases[.activeChats] = .failed
+        XCTAssertNil(activity(.dms))
+        state.chatListLoadPhase = .loading
+        state.listAvailability[.activeChats] = .cached(complete: true)
+        XCTAssertEqual(activity(.messages, requests: true), .refreshing)
+        var offline = ConversationListLoadStatus(
+            state: state, scope: .messages, canFetchHistory: false)
+        XCTAssertNil(offline.activity(loadingRequests: true))
+        XCTAssertTrue(offline.showsRetry)
+        offline.isActive = false
+        XCTAssertFalse(offline.showsRetry)
+    }
+
+    #if os(iOS)
+        func testPullProgressReversesAndStaysWithinTheRevealedGap() {
+            XCTAssertEqual(ConversationListPull.progress(offset: 80), 0)
+            XCTAssertEqual(ConversationListPull.progress(offset: -24), 0)
+            let partial = ConversationListPull.progress(offset: -84)
+            XCTAssertGreaterThan(partial, 0)
+            XCTAssertLessThan(partial, 1)
+            XCTAssertEqual(ConversationListPull.progress(offset: -180), 1)
+            XCTAssertLessThan(ConversationListPull.progress(offset: -72), partial)
+            XCTAssertEqual(ConversationListPull.progress(offset: 0), 0)
+        }
+    #endif
 
     func testScopesOverlapWithoutConfusingThreadsWithTheirParentAndRespectDraftActivity() throws {
         let group = ChatListItem(

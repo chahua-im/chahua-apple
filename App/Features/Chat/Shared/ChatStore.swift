@@ -394,7 +394,6 @@ final class ChatStore: ObservableObject {
     private var accountListTask: Task<Void, Never>?
     private var accountListSerial = 0
     private var accountListDirty = false
-    private var accountListForced = false
     private var accountListIgnoresPath = false
     private var accountListRequestStarted = false
     private var accountListRequestedScopes = Set<ListKind>()
@@ -901,7 +900,7 @@ final class ChatStore: ObservableObject {
         guard canRetryHistory() else { return }
         unreadSync.refresh(replacing: true)
         await requestAccountListSync(
-            forced: true, ignoringPath: true,
+            ignoringPath: true,
             lists: ListKind.selected(chats: chats, threads: threads, archived: archived))
     }
 
@@ -1010,9 +1009,8 @@ final class ChatStore: ObservableObject {
         // Appearance and cursor changes can retrigger the footer. Only explicit
         // Retry may repeat a failed cursor; concurrent requests share the task above.
         guard !nextPage || retry || state.savedListPagePhases[scope] != .failed else { return }
-        // The footer already shows progress for a pending cursor. Only a retry
-        // needs a separate transition to remove the error while the read runs.
-        if nextPage, state.savedListPagePhases[scope] == .failed {
+        // A saved cursor alone doesn't mean the user has reached the next page.
+        if nextPage {
             state.savedListPagePhases[scope] = .loading
         }
 
@@ -1033,7 +1031,7 @@ final class ChatStore: ObservableObject {
             while !Task.isCancelled {
                 let listRevision = listStateRevision
                 do {
-                    let token = try await historyCache.startListPage(forced: false)
+                    let token = try await historyCache.startListPage()
                     guard generation == requestGeneration, historyCache.revision == cacheRevision
                     else { return }
                     restoreListSettings(token.state)
@@ -1174,23 +1172,21 @@ final class ChatStore: ObservableObject {
         accountListTask?.cancel()
         accountListTask = nil
         accountListDirty = false
-        accountListForced = false
         accountListIgnoresPath = false
         accountListRequestStarted = false
         accountListRequestedScopes.removeAll()
         wakeListSyncAfterMutation()
     }
 
-    /// View loads join this task. Only a change signal received after dispatch
-    /// dirties the pass; a pull replaces any pending delta with one new baseline.
+    /// View loads and manual refreshes join the same sync. Only a change
+    /// signal received after dispatch requires another pass.
     private func requestAccountListSync(
-        forced: Bool = false, ignoringPath: Bool = false, signal: Bool = false,
+        ignoringPath: Bool = false, signal: Bool = false,
         lists: [ListKind] = ListKind.allCases
     ) async {
         guard networkAuthorized, ignoringPath || canFetchHistory,
             historyCache?.isAvailable != false
         else { return }
-        accountListForced = accountListForced || forced
         accountListIgnoresPath = accountListIgnoresPath || ignoringPath
         accountListRequestedScopes.formUnion(lists)
         if let task = accountListTask {
@@ -1216,23 +1212,16 @@ final class ChatStore: ObservableObject {
                 repeat {
                     try requireAccountListPass(serial, generation: requestGeneration)
                     accountListDirty = false
-                    let forced = accountListForced
-                    accountListForced = false
-                    do {
-                        if listDifferenceSupported == false {
-                            try await runLegacyAccountListPass()
-                        } else {
-                            try await runNativeAccountListPass(
-                                forced: forced, serial: serial, generation: requestGeneration)
+                    if listDifferenceSupported == false {
+                        try await runLegacyAccountListPass()
+                    } else {
+                        try await runNativeAccountListPass(
+                            serial: serial, generation: requestGeneration)
+                        if listDifferenceSupported != false {
+                            accountListRequestedScopes.removeAll()
                         }
-                    } catch {
-                        if accountListForced, !(error is CancellationError) { continue }
-                        throw error
                     }
-                    if listDifferenceSupported != false && !accountListForced {
-                        accountListRequestedScopes.removeAll()
-                    }
-                } while accountListForced || accountListDirty || !accountListRequestedScopes.isEmpty
+                } while accountListDirty || !accountListRequestedScopes.isEmpty
                 finishResumeListRefresh(
                     succeeded: !ListKind.allCases.contains {
                         self.state[keyPath: $0.phase] == .failed
@@ -1275,24 +1264,21 @@ final class ChatStore: ObservableObject {
                 }
             }
         }
-        if !accountListForced { accountListRequestedScopes.subtract(scopes) }
+        accountListRequestedScopes.subtract(scopes)
     }
 
     private func runNativeAccountListPass(
-        forced: Bool, serial: Int, generation expected: Int
+        serial: Int, generation expected: Int
     ) async throws {
-        var forced = forced
         var resetWithoutProgress = false
         while true {
             try requireAccountListPass(serial, generation: expected)
-            if accountListForced { return }
             while listMutationPending {
                 await withCheckedContinuation { listMutationWaiter = $0 }
                 try requireAccountListPass(serial, generation: expected)
             }
-            let token = try await historyCache?.startListPage(forced: forced)
+            let token = try await historyCache?.startListPage()
             try requireAccountListPass(serial, generation: expected)
-            if accountListForced { return }
             let receiptVersion = listReadReceipts.snapshot()
             let before = nativeListFence(staging: false)
             for list in accountListRequestedScopes
@@ -1310,12 +1296,10 @@ final class ChatStore: ObservableObject {
                 return
             }
             try requireAccountListPass(serial, generation: expected)
-            if accountListForced { return }
             guard let historyCache, let token else { throw APIError.unavailable }
             let page = try await recoverListEntries(
                 response, token: token, cache: historyCache, serial: serial, generation: expected)
             try requireAccountListPass(serial, generation: expected)
-            if accountListForced { return }
             let staging: Bool
             if case .staged = token.request, !page.complete, page.reset == nil {
                 staging = true
@@ -1329,7 +1313,7 @@ final class ChatStore: ObservableObject {
             let result = try await historyCache.commitListPage(page, token: token) { [weak self] in
                 guard let self else { return false }
                 return self.accountListSerial == serial && self.generation == expected
-                    && self.networkAuthorized && !self.accountListForced
+                    && self.networkAuthorized
                     && !self.listMutationPending && self.nativeListFence(staging: staging) == fence
             }
             try requireAccountListPass(serial, generation: expected)
@@ -1337,7 +1321,6 @@ final class ChatStore: ObservableObject {
                 // Reload the durable request state. Never clear a newer cursor.
                 continue
             }
-            forced = false
             listDifferenceSupported = true
             let racedPublication = nativeListFence(staging: staging) != fence
             if racedPublication {
@@ -1421,7 +1404,6 @@ final class ChatStore: ObservableObject {
         guard keys.count == missing.count else { throw APIError.unexpectedResponse }
         for offset in stride(from: 0, to: missing.count, by: 100) {
             try requireAccountListPass(serial, generation: expected)
-            if accountListForced { return page }
             let selection = Array(missing[offset..<min(offset + 100, missing.count)])
             let entries = try await apiClient.getEntries(conversations: selection)
             try entries.validateSelection(Set(selection))
@@ -1515,7 +1497,7 @@ final class ChatStore: ObservableObject {
     private func reloadInstalledLists(generation expected: Int, receiptVersion: Int) async throws {
         guard let historyCache else { throw APIError.unavailable }
         let cacheRevision = historyCache.revision
-        let token = try await historyCache.startListPage(forced: false)
+        let token = try await historyCache.startListPage()
         guard generation == expected, historyCache.revision == cacheRevision else {
             throw CancellationError()
         }
@@ -2466,7 +2448,7 @@ final class ChatStore: ObservableObject {
         _ key: ConversationKey, cache: AccountHistoryCache, generation expected: Int,
         refresh: Int, revision: Int
     ) async throws -> Bool {
-        let token = try await cache.startListPage(forced: false)
+        let token = try await cache.startListPage()
         let receiptVersion = listReadReceipts.snapshot()
         let fence = nativeListFence(staging: false)
         let reference = ConversationRef(

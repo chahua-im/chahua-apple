@@ -33,14 +33,14 @@ struct ChatListView: View {
     var badgeColor = ConversationListPreferences.defaultUnreadBadgeColor
     var presentation: ConversationListPresentation? = nil
     var isActive = true
+    var showsListStatus = true
     var refreshesOnResume = false
     var onSearch: (() -> Void)? = nil
     let selectedConversationID: ConversationKey?
     let onSelectConversation: (ConversationListItem) -> Void
-    @State private var isPullRefreshing = false
+    @State private var refresh: ConversationListRefresh?
     @State private var hasEnteredBackground = false
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var archiveEntrySnapshotCache = ConversationListSnapshotCache()
     @State private var revealedConversationID: ConversationKey?
     @State private var conversationStateConsumer = UUID()
@@ -233,18 +233,11 @@ struct ChatListView: View {
         let loadStatus = ConversationListLoadStatus(
             state: store.state, scope: scope, archivedMode: archivedMode,
             showThreadsInMessages: showThreadsInMessages,
-            isPullRefreshing: isPullRefreshing, canFetchHistory: store.canFetchHistory,
-            onRetry: {
-                await store.retryConversations(
-                    chats: scope.includesChats,
-                    threads: scope.includesThreads(showThreadsInMessages: showThreadsInMessages),
-                    archived: archivedMode)
-                await refreshFriendRequestsIfNeeded()
-            }
-        )
+            refresh: refresh, canFetchHistory: store.canFetchHistory,
+            isActive: isActive && showsListStatus)
         let viewport = ConversationListViewport {
-            if loadStatus.isVisible {
-                loadStatus
+            if loadStatus.showsRetry {
+                retryRow
                     #if os(iOS)
                         .background(ConversationListScrollMarker(scope: scrollScope))
                     #endif
@@ -320,6 +313,20 @@ struct ChatListView: View {
                     .frame(maxWidth: .infinity)
                     .listRowSeparator(.hidden)
             }
+            #if os(iOS)
+                // Without a row the native List has no descendant marker to
+                // configure the refresh control during the first load.
+                if items.isEmpty && !hasMoreSavedConversations && !isLoaded
+                    && !loadStatus.showsRetry
+                {
+                    ConversationListScrollMarker(scope: scrollScope)
+                        .frame(height: 1)
+                        .environment(\.defaultMinListRowHeight, 0)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .accessibilityHidden(true)
+                }
+            #endif
             ForEach(items) { item in
                 ConversationListSwipeRow(
                     row: ConversationListRow(
@@ -357,13 +364,14 @@ struct ChatListView: View {
                             Task { await loadMoreSavedConversations(retry: true) }
                         }
                     } else {
-                        ProgressView("Loading conversations…")
-                            .controlSize(.small)
+                        Color.clear.frame(height: 1).accessibilityHidden(true)
                     }
                 }
-                .padding(.vertical, 12)
+                .padding(.vertical, savedPagingFailed ? 12 : 0)
                 .task(id: savedPageRequest) { await loadMoreSavedConversations() }
                 #if os(iOS)
+                    .environment(\.defaultMinListRowHeight, 0)
+                    .listRowInsets(EdgeInsets())
                     .background(ConversationListScrollMarker(scope: scrollScope))
                 #endif
                 .frame(maxWidth: .infinity)
@@ -375,12 +383,6 @@ struct ChatListView: View {
             .contentMargins(.top, usesDesktopDensity ? 2 : 0, for: .scrollContent)
             .contentMargins(.bottom, 0, for: .scrollContent)
         #else
-            .contentMargins(
-                .top,
-                (headerClearance ?? 0)
-                    + (isPullRefreshing && isActive ? ConversationListRefreshSpinner.height : 0),
-                for: .scrollContent
-            )
             .contentMargins(.bottom, 0, for: .scrollContent)
             .contentMargins(.top, headerClearance ?? 0, for: .scrollIndicators)
         #endif
@@ -395,37 +397,22 @@ struct ChatListView: View {
                     scrollScope: scrollScope, scrollerScope: overlayScrollers))
         #else
             .background(ConversationListScrollMarker(scope: scrollScope, keepsScopeAlive: true))
-            .refreshable { await performManualRefresh() }
+            .refreshable { await performManualRefresh(.nativePull) }
             .preference(
                 key: ConversationListScrolledBehindHeaderKey.self,
                 value: headerClearance != nil && isActive && scrollScope.hasScrolledBehindHeader
             )
-            .preference(
-                key: ConversationListRefreshSpinnerKey.self,
-                value: headerClearance != nil && isPullRefreshing && isActive)
         #endif
+        .modifier(
+            ConversationListProgress(
+                status: loadStatus, inbox: store.friendRequestInbox, scrollScope: scrollScope)
+        )
         .clipped()
         #if os(iOS)
             // Keep the viewport edge-to-edge, but reserve the original safe area
             // (including playback chrome) inside the scrollable content.
             .ignoresSafeArea(.container, edges: .bottom)
         #endif
-        #if os(iOS)
-            .overlay(alignment: .top) {
-                if headerClearance == nil && isPullRefreshing && isActive {
-                    ConversationListRefreshSpinner()
-                    .transition(.opacity)
-                }
-            }
-        #else
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if isPullRefreshing && isActive {
-                    ProgressView().frame(maxWidth: .infinity).frame(height: 36)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-        #endif
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isPullRefreshing)
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { hasEnteredBackground = true }
             guard phase == .active, hasEnteredBackground else { return }
@@ -547,12 +534,39 @@ struct ChatListView: View {
         scrollScope.onRefresh = { Task { await performManualRefresh() } }
     }
 
-    private func performManualRefresh() async {
-        guard isActive, !isPullRefreshing else { return }
-        isPullRefreshing = true
+    @ViewBuilder
+    private var retryRow: some View {
+        if !store.canFetchHistory {
+            HStack {
+                Label("Offline", systemImage: "network.slash")
+                    .foregroundStyle(ChahuaTheme.secondaryText)
+                Spacer()
+                Button("Retry") { Task { await retryConversations() } }
+            }
+            .font(.caption)
+            .listRowSeparator(.hidden)
+        } else {
+            Button {
+                Task { await retryConversations() }
+            } label: {
+                Label("Couldn't load conversations. Retry", systemImage: "arrow.clockwise")
+            }
+            .listRowSeparator(.hidden)
+        }
+    }
+
+    private func retryConversations() async {
+        await store.retryConversations(
+            chats: scope.includesChats, threads: includesThreads, archived: archivedMode)
+        await refreshFriendRequestsIfNeeded()
+    }
+
+    private func performManualRefresh(_ source: ConversationListRefresh = .manual) async {
+        guard isActive, refresh == nil else { return }
+        refresh = source
         scrollScope.isRefreshing = true
         defer {
-            isPullRefreshing = false
+            refresh = nil
             scrollScope.isRefreshing = false
         }
         await store.refreshConversations(
@@ -732,15 +746,19 @@ struct ChatListView: View {
     }
 }
 
-/// The selected scope has one presentation state even when multiple lists load independently.
-struct ConversationListLoadStatus: View {
+enum ConversationListRefresh {
+    case nativePull, manual
+}
+
+/// Only the visible projection owns progress, even while another list stays mounted.
+struct ConversationListLoadStatus {
     let state: ChatState
     let scope: ConversationListScope
     var archivedMode = false
     var showThreadsInMessages = true
-    var isPullRefreshing = false
+    var refresh: ConversationListRefresh?
     var canFetchHistory = true
-    let onRetry: () async -> Void
+    var isActive = true
 
     private var chatPhase: ChatListLoadPhase {
         archivedMode ? state.archivedChatListLoadPhase : state.chatListLoadPhase
@@ -761,13 +779,12 @@ struct ConversationListLoadStatus: View {
         return (scope.includesChats && chat != .absent) || (includesThreads && thread != .absent)
     }
 
-    private var connectionMessage: LocalizedStringKey? {
-        switch state.realtimeStatus {
-        case .idle, .connected: nil
-        case .connecting: "Connecting…"
-        case .reconnecting: "Reconnecting…"
-        case .unavailable: "Can’t connect right now. Retrying…"
-        }
+    private var isPaging: Bool {
+        (scope.includesChats
+            && state.savedListPagePhases[archivedMode ? .archivedChats : .activeChats] == .loading)
+            || (includesThreads
+                && state.savedListPagePhases[archivedMode ? .archivedThreads : .activeThreads]
+                    == .loading)
     }
 
     private var hasInitialFailure: Bool {
@@ -791,46 +808,146 @@ struct ConversationListLoadStatus: View {
             || (includesThreads && (threadPhase == .idle || threadPhase == .loading))
     }
 
-    var isVisible: Bool {
-        !isPullRefreshing
-            && (!canFetchHistory || connectionMessage != nil || isLoading || hasFailure)
+    var showsRetry: Bool {
+        guard isActive, refresh == nil else { return false }
+        return !canFetchHistory
+            || (hasFailure && !isLoading && (connection == nil || hasInitialFailure))
     }
 
-    var body: some View {
-        if !isPullRefreshing {
-            if !canFetchHistory {
-                HStack {
-                    Label("Offline", systemImage: "network.slash")
-                        .foregroundStyle(ChahuaTheme.secondaryText)
-                    Spacer()
-                    Button("Retry") { Task { await onRetry() } }
+    enum Activity {
+        case connecting, reconnecting, unavailable, initial, refreshing, requests, page, manual
+
+        var label: LocalizedStringKey {
+            switch self {
+            case .connecting: "Connecting…"
+            case .reconnecting: "Reconnecting…"
+            case .unavailable: "Can’t connect right now. Retrying…"
+            case .initial: "Loading conversations"
+            case .refreshing, .manual: "Refreshing…"
+            case .requests: "Loading requests…"
+            case .page: "Loading conversations…"
+            }
+        }
+
+        var showsLabel: Bool {
+            switch self {
+            case .connecting, .reconnecting, .unavailable, .refreshing: true
+            default: false
+            }
+        }
+    }
+
+    private var connection: Activity? {
+        switch state.realtimeStatus {
+        case .idle, .connected: nil
+        case .connecting: .connecting
+        case .reconnecting: .reconnecting
+        case .unavailable: .unavailable
+        }
+    }
+
+    func activity(loadingRequests: Bool) -> Activity? {
+        guard isActive else { return nil }
+        if refresh != nil { return .manual }
+        if canFetchHistory {
+            if let connection, !showsRetry { return connection }
+            if isLoading { return hasBaseline ? .refreshing : .initial }
+            if loadingRequests, !archivedMode, scope == .messages || scope == .dms {
+                return .requests
+            }
+        }
+        return isPaging ? .page : nil
+    }
+}
+
+struct ConversationListProgress: ViewModifier {
+    static let height: CGFloat = 52
+    let status: ConversationListLoadStatus
+    @ObservedObject var inbox: FriendRequestInbox
+    let scrollScope: ConversationListScrollScope
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+        @Environment(\.conversationListHeaderClearance) private var headerClearance
+    #endif
+
+    func body(content: Content) -> some View {
+        let activity = status.activity(loadingRequests: inbox.isLoading && inbox.requests.isEmpty)
+        #if os(iOS)
+            // UIRefreshControl already holds the rows down during a native pull.
+            // Only non-gesture work needs extra scroll content clearance.
+            let clearance = headerClearance ?? 0
+            let reservesSpace = activity != nil && status.refresh != .nativePull
+            content
+                .contentMargins(
+                    .top, clearance + (reservesSpace ? Self.height : 0), for: .scrollContent
+                )
+                .overlay(alignment: .top) {
+                    if status.isActive {
+                        indicator(activity)
+                            .background {
+                                if activity != nil && scrollScope.hasScrolledBehindHeader {
+                                    Rectangle().fill(.regularMaterial)
+                                }
+                            }
+                            .padding(.top, clearance)
+                            .allowsHitTesting(false)
+                    }
                 }
-                .font(.caption)
-                .listRowSeparator(.hidden)
-            } else if hasFailure && (connectionMessage == nil || hasInitialFailure) && !isLoading {
-                Button {
-                    Task { await onRetry() }
-                } label: {
-                    Label("Couldn't load conversations. Retry", systemImage: "arrow.clockwise")
+                .animation(
+                    reduceMotion ? nil : .easeInOut(duration: 0.2), value: status.refresh == .manual
+                )
+        #else
+            content
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    indicator(activity)
+                        .background(.regularMaterial)
                 }
-                .listRowSeparator(.hidden)
-            } else if let message = connectionMessage
-                ?? (isLoading && hasBaseline ? "Refreshing…" : nil)
-            {
-                HStack(spacing: ChahuaTheme.Spacing.small) {
-                    ProgressView().controlSize(.small)
-                    Text(message)
+                .animation(
+                    reduceMotion ? nil : .easeInOut(duration: 0.2), value: status.refresh == .manual
+                )
+        #endif
+    }
+
+    @ViewBuilder
+    private func indicator(_ activity: ConversationListLoadStatus.Activity?) -> some View {
+        if let activity {
+            HStack(spacing: ChahuaTheme.Spacing.small) {
+                ProgressView()
+                    .controlSize(.large)
+                    .scaleEffect(0.75)
+                    .tint(.accentColor)
+                if activity.showsLabel {
+                    Text(activity.label)
                         .font(.caption)
                         .foregroundStyle(ChahuaTheme.secondaryText)
                 }
-                .frame(maxWidth: .infinity)
-                .listRowSeparator(.hidden)
-            } else if isLoading {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Loading conversations")
-                    .listRowSeparator(.hidden)
             }
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.height)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(activity.label)
+            .transition(.identity)
+        } else {
+            #if os(iOS)
+                let progress = scrollScope.pull.progress
+                if progress > 0 {
+                    ZStack {
+                        ForEach(0..<8) { index in
+                            Capsule(style: .circular)
+                                .frame(width: 3, height: 9)
+                                .offset(y: -9.5)
+                                .rotationEffect(.degrees(Double(index) * 45))
+                                .opacity(min(1, max(0, progress * 8 - CGFloat(index))))
+                        }
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .opacity(progress)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.height)
+                    .accessibilityHidden(true)
+                    .transition(.identity)
+                }
+            #endif
         }
     }
 }

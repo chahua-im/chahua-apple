@@ -118,23 +118,6 @@ struct ConversationListHeaderLayout<Controls: View, Actions: View>: View {
         }
     }
 
-    struct ConversationListRefreshSpinnerKey: PreferenceKey {
-        static let defaultValue = false
-
-        static func reduce(value: inout Bool, nextValue: () -> Bool) {
-            value = value || nextValue()
-        }
-    }
-
-    struct ConversationListRefreshSpinner: View {
-        static let height: CGFloat = 36
-
-        var body: some View {
-            ProgressView().frame(maxWidth: .infinity).frame(height: Self.height)
-                .allowsHitTesting(false)
-        }
-    }
-
     /// Reserve space in scroll content, not in the viewport. Both the rows and
     /// the material can then extend behind the status bar without moving the controls.
     struct ConversationListHeaderOverlay<Header: View>: ViewModifier {
@@ -142,8 +125,6 @@ struct ConversationListHeaderLayout<Controls: View, Actions: View>: View {
         @ViewBuilder let header: () -> Header
         @State private var height: CGFloat = 0
         @State private var hasScrolledBehindHeader = false
-        @State private var showsRefreshSpinner = false
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         func body(content: Content) -> some View {
             GeometryReader { geometry in
@@ -154,9 +135,6 @@ struct ConversationListHeaderLayout<Controls: View, Actions: View>: View {
                     )
                     .onPreferenceChange(ConversationListScrolledBehindHeaderKey.self) {
                         hasScrolledBehindHeader = $0
-                    }
-                    .onPreferenceChange(ConversationListRefreshSpinnerKey.self) {
-                        showsRefreshSpinner = $0
                     }
                     .safeAreaInset(edge: .top, spacing: 0) {
                         if isSearching { header() }
@@ -173,16 +151,6 @@ struct ConversationListHeaderLayout<Controls: View, Actions: View>: View {
                                 } action: {
                                     height = $0
                                 }
-                                .overlay(alignment: .bottom) {
-                                    if showsRefreshSpinner {
-                                        ConversationListRefreshSpinner()
-                                            .offset(y: ConversationListRefreshSpinner.height)
-                                            .transition(.opacity)
-                                    }
-                                }
-                                .animation(
-                                    reduceMotion ? nil : .easeInOut(duration: 0.2),
-                                    value: showsRefreshSpinner)
                         }
                     }
             }
