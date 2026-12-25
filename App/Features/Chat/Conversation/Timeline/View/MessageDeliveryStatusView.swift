@@ -247,6 +247,7 @@ final class MessageDeliveryStatusSymbol {
             let scale = CGSize(
                 width: hypot(context.ctm.a, context.ctm.b),
                 height: hypot(context.ctm.c, context.ctm.d))
+            guard scale.width > 0, scale.height > 0 else { return }
             if rasterScale != scale {
                 prepareRaster(scale: scale)
             }
@@ -281,6 +282,12 @@ final class MessageDeliveryStatusSymbol {
         private func prepareRaster(scale: CGSize) {
             rasterScale = scale
             raster = nil
+            // Rasterize at least at nominal size. A compressed CTM otherwise
+            // hints tiny symbols at the fitted size before the final resampling.
+            let context = NSGraphicsContext.current?.cgContext
+            context?.saveGState()
+            defer { context?.restoreGState() }
+            context?.scaleBy(x: max(1, 1 / scale.width), y: max(1, 1 / scale.height))
             var proposedRect = CGRect(origin: .zero, size: image.size)
             guard
                 let source = image.cgImage(

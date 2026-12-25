@@ -1,7 +1,6 @@
 #if os(macOS)
     import AppKit
     import ChahuaAPI
-    import CoreGraphics
     import SwiftUI
     import UserNotifications
     import XCTest
@@ -10,29 +9,12 @@
 
     @MainActor
     final class ConversationScrollReturnMacTests: XCTestCase {
-        override func setUpWithError() throws {
-            try super.setUpWithError()
-            // A headless CI process can create NSWindow objects without a usable
-            // desktop. Skip before mounting the shell, not after a timeline timeout.
-            let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-            try XCTSkipUnless(
-                session?[kCGSessionOnConsoleKey as String] as? Bool == true
-                    && session?[kCGSessionLoginDoneKey as String] as? Bool == true
-                    && NSScreen.screens.contains {
-                        CGDisplayIsActive(
-                            CGDirectDisplayID(
-                                ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
-                                    as? NSNumber)?.uint32Value ?? 0)) != 0
-                    },
-                "Scroll-return tests require a logged-in graphical session with an active display")
-        }
-
         func testChatToThreadBackRetainsScrollPosition() async throws {
             try await withShell { shell in
                 let chat = try await self.position(shell, page: .chat, messageID: 1050, inset: 12)
                 try self.openThread(in: shell)
                 _ = try await self.position(shell, page: .thread, messageID: 2090, inset: 31)
-                try await self.back(in: shell)
+                try self.back(in: shell)
                 try await self.assertReturned(shell, page: .chat, to: chat)
             }
         }
@@ -42,7 +24,7 @@
                 let chat = try await self.position(shell, page: .chat, messageID: 1050, inset: 12)
                 try self.openForwarded(in: shell)
                 _ = try await self.position(shell, page: .forwarded, messageID: 3090, inset: 31)
-                try await self.back(in: shell)
+                try self.back(in: shell)
                 try await self.assertReturned(shell, page: .chat, to: chat)
             }
         }
@@ -55,9 +37,9 @@
                     shell, page: .thread, messageID: 2050, inset: 23)
                 try self.openForwarded(in: shell)
                 _ = try await self.position(shell, page: .forwarded, messageID: 3090, inset: 37)
-                try await self.back(in: shell)
+                try self.back(in: shell)
                 try await self.assertReturned(shell, page: .thread, to: thread)
-                try await self.back(in: shell)
+                try self.back(in: shell)
                 try await self.assertReturned(shell, page: .chat, to: chat)
             }
         }
@@ -70,9 +52,9 @@
                     shell, page: .forwarded, messageID: 3050, inset: 23)
                 try self.openForwarded(in: shell)
                 _ = try await self.position(shell, page: .nested, messageID: 4090, inset: 37)
-                try await self.back(in: shell)
+                try self.back(in: shell)
                 try await self.assertReturned(shell, page: .forwarded, to: forwarded)
-                try await self.back(in: shell)
+                try self.back(in: shell)
                 try await self.assertReturned(shell, page: .chat, to: chat)
             }
         }
@@ -102,6 +84,11 @@
         // particular, do not replace its conditional thread detail with a test router:
         // that would retain the chat controller and conceal the macOS regression.
         private func withShell(_ body: (Shell) async throws -> Void) async throws {
+            // A display link cannot finish row preparation for an offscreen table.
+            let tickSource = TimelineDisplayScheduler.tickSource
+            TimelineDisplayScheduler.tickSource = .runLoop
+            defer { TimelineDisplayScheduler.tickSource = tickSource }
+
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "ConversationScrollReturnMac-\(UUID().uuidString)", isDirectory: true)
             let namespace = UUID().uuidString
@@ -154,28 +141,25 @@
             .environment(\.scenePhase, .active)
             .environment(\.conversationDisplayValues, ConversationDisplayValues())
             .defaultAppStorage(defaults)
-            .modifier(MacConversationWindowChrome())
+            .transaction { $0.disablesAnimations = true }
+            .accessibilityElement(children: .contain)
+            .environment(\.accessibilityEnabled, true)
             let host = NSHostingController(rootView: AnyView(root))
             host.sizingOptions = []
+            // Give SwiftUI and its native tables a layout host without ordering a
+            // window onscreen, activating the app or requiring a desktop session.
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                backing: .buffered, defer: false)
-            window.animationBehavior = .none
+                styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.toolbarStyle = .unified
             window.contentViewController = host
-            window.setContentSize(NSSize(width: 1000, height: 720))
             host.view.frame = NSRect(x: 0, y: 0, width: 1000, height: 720)
-            window.makeKeyAndOrderFront(nil)
+            host.view.layoutSubtreeIfNeeded()
             let shell = Shell(window: window)
 
             func cleanup() async throws {
                 host.rootView = AnyView(EmptyView())
                 host.view.layoutSubtreeIfNeeded()
-                window.orderOut(nil)
                 window.contentViewController = nil
                 window.close()
                 notifications.setVisibleConversation(sceneID: sceneID, conversation: nil)
@@ -189,18 +173,6 @@
             }
 
             do {
-                // Match native activity tests: a connected desktop alone does not
-                // guarantee that this process can present a visible AppKit window.
-                NSApplication.shared.unhide(nil)
-                NSApplication.shared.activate(ignoringOtherApps: true)
-                window.makeKeyAndOrderFront(nil)
-                for _ in 0..<50 {
-                    if window.isVisible, window.occlusionState.contains(.visible) { break }
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-                try XCTSkipUnless(
-                    window.isVisible && window.occlusionState.contains(.visible),
-                    "Scroll-return tests require a visible AppKit window")
                 await store.loadActiveChats()
                 _ = try await settledTable(in: shell, page: .chat)
                 try await body(shell)
@@ -294,7 +266,7 @@
             while ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(25))
                 shell.window.contentView?.layoutSubtreeIfNeeded()
-                shell.window.displayIfNeeded()
+                shell.window.contentView?.displayIfNeeded()
                 guard let table = table(in: shell, page: page),
                     let scroll = table.enclosingScrollView,
                     table.numberOfRows >= 160, scroll.documentVisibleRect.height > 0
@@ -414,33 +386,25 @@
             card.performClick(nil)
         }
 
-        private func back(in shell: Shell) async throws {
-            let root = try XCTUnwrap(shell.window.contentView)
-            let table = try XCTUnwrap(
-                views(NSTableView.self, in: root).first {
-                    $0.delegate is TimelineTableViewController
-                        && !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty
-                })
-            // Same production in-pane Back hit target exercised by MacWindowChromeTests,
-            // derived from the current timeline's detail origin rather than sidebar width.
-            let detail = table.convert(table.bounds, to: root)
-            let point = root.convert(
-                NSPoint(x: detail.minX + 38, y: root.isFlipped ? 36 : root.bounds.height - 36),
-                to: nil)
-            let timestamp = ProcessInfo.processInfo.systemUptime
-            let release = try XCTUnwrap(
-                NSEvent.mouseEvent(
-                    with: .leftMouseUp, location: point, modifierFlags: [],
-                    timestamp: timestamp + 0.01,
-                    windowNumber: shell.window.windowNumber, context: nil, eventNumber: 1,
-                    clickCount: 1, pressure: 0))
-            let press = try XCTUnwrap(
-                NSEvent.mouseEvent(
-                    with: .leftMouseDown, location: point, modifierFlags: [], timestamp: timestamp,
-                    windowNumber: shell.window.windowNumber, context: nil, eventNumber: 0,
-                    clickCount: 1, pressure: 1))
-            NSApp.postEvent(release, atStart: true)
-            NSApp.sendEvent(press)
+        private func back(in shell: Shell) throws {
+            // SwiftUI exposes AppKit accessibility actions dynamically. Invoke
+            // the actual Back button independent of its badge, position or focus.
+            func findBack(_ element: AnyObject) -> AnyObject? {
+                if element.accessibilityLabel?() == AppLanguage.localized("Back"),
+                    element.responds(
+                        to: #selector(NSAccessibilityProtocol.accessibilityPerformPress))
+                {
+                    return element
+                }
+                let children =
+                    element.accessibilityChildren?() ?? (element as? NSView)?.subviews ?? []
+                for child in children {
+                    if let button = findBack(child as AnyObject) { return button }
+                }
+                return nil
+            }
+            let button = try XCTUnwrap(findBack(shell.window), "Missing timeline Back button")
+            XCTAssertTrue(button.accessibilityPerformPress())
         }
     }
 #endif

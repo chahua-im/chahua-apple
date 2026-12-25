@@ -316,7 +316,7 @@ import XCTest
             }
         }
 
-        func testReactionsStayBelowBubbleAndAvatarOnBothSides() async throws {
+        func testReactionsStayBelowBubbleAndAvatarOnBothSides() throws {
             for outgoing in [false, true] {
                 let message = try TimelineTestFixtures.message(
                     id: 1, senderID: outgoing ? 1 : 2, at: 0,
@@ -335,64 +335,61 @@ import XCTest
                     .init(
                         entry: .remote(message), isOutgoing: outgoing, groupPosition: .single,
                         showsSenderName: true))
-                for width: CGFloat in [320, 600] {
-                    let environment = TimelineLayoutEnvironment.current(
-                        timelineWidth: width,
-                        bodySize: NSFont.preferredFont(forTextStyle: .body).pointSize,
-                        captionSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize,
-                        caption2Size: NSFont.preferredFont(forTextStyle: .caption2).pointSize)
-                    let presentation = TimelineRowPresentation.make(
-                        row: row, currentUserID: 1, isThreadTimeline: false,
-                        environment: environment)
-                    let layout = TimelineLayoutEngine().layout(
-                        presentation, environment: environment)
-                    let bubble = try XCTUnwrap(layout.frames[.bubble])
-                    let avatar = try XCTUnwrap(layout.frames[.avatar])
-                    let reactions = try XCTUnwrap(layout.frames[.reactions])
-                    let thread = try XCTUnwrap(layout.frames[.thread])
-                    XCTAssertEqual(avatar.maxY, bubble.maxY, accuracy: 0.5)
-                    XCTAssertGreaterThanOrEqual(reactions.minY, max(avatar.maxY, bubble.maxY) + 8)
-                    XCTAssertTrue(bubble.contains(thread))
-                    XCTAssertEqual(thread.minX, bubble.minX, accuracy: 0.5)
-                    XCTAssertEqual(thread.maxX, bubble.maxX, accuracy: 0.5)
-                    XCTAssertEqual(thread.maxY, bubble.maxY, accuracy: 0.5)
-                    XCTAssertGreaterThanOrEqual(
-                        thread.minY, try XCTUnwrap(layout.frames[.text]).maxY)
-                    XCTAssertGreaterThanOrEqual(layout.size.height - reactions.maxY, 8)
-                    XCTAssertLessThanOrEqual(bubble.width, environment.centralWidth)
-                    let host = NSViewController()
-                    let nativeRow = TimelineRowView()
-                    nativeRow.bind(
-                        .init(
-                            presentation: presentation, layout: layout,
-                            context: .init(currentUserID: 1), actions: .init(), mediaContext: nil))
-                    host.view = nativeRow
-                    let window = NSWindow(
-                        contentRect: CGRect(origin: .zero, size: layout.size),
-                        styleMask: [.borderless], backing: .buffered, defer: false)
-                    window.animationBehavior = .none
-                    window.isReleasedWhenClosed = false
-                    window.contentViewController = host
-                    window.setContentSize(layout.size)
-                    host.view.frame = CGRect(origin: .zero, size: layout.size)
-                    window.orderFront(nil)
-                    defer { window.close() }
-                    try await Task.sleep(for: .milliseconds(50))
-                    host.view.layoutSubtreeIfNeeded()
-                    let text = try XCTUnwrap(textView(in: host.view))
-                    let rendered = text.convert(text.bounds, to: host.view)
-                    XCTAssertTrue(host.view.bounds.insetBy(dx: -0.5, dy: -0.5).contains(rendered))
-                    XCTAssertEqual(
-                        rendered.width, try XCTUnwrap(layout.frames[.text]).width, accuracy: 0.5)
-                    XCTAssertEqual(
-                        rendered.height, try XCTUnwrap(layout.frames[.text]).height, accuracy: 0.5)
-                    let glyphs = text.contentLayout.layoutManager.usedRect(
-                        for: text.contentLayout.textContainer
-                    )
-                    .offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
-                    XCTAssertTrue(
-                        text.bounds.insetBy(dx: -0.5, dy: -0.5).contains(glyphs),
-                        "The last caption glyph must fit its native text frame.")
+                for scale: CGFloat in [1, 2] {
+                    for width: CGFloat in [320, 600] {
+                        let environment = TimelineLayoutEnvironment.current(
+                            timelineWidth: width, displayScale: scale,
+                            bodySize: NSFont.preferredFont(forTextStyle: .body).pointSize,
+                            captionSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize,
+                            caption2Size: NSFont.preferredFont(forTextStyle: .caption2).pointSize)
+                        let presentation = TimelineRowPresentation.make(
+                            row: row, currentUserID: 1, isThreadTimeline: false,
+                            environment: environment)
+                        let layout = TimelineLayoutEngine().layout(
+                            presentation, environment: environment)
+                        let bubble = try XCTUnwrap(layout.frames[.bubble])
+                        let avatar = try XCTUnwrap(layout.frames[.avatar])
+                        let reactions = try XCTUnwrap(layout.frames[.reactions])
+                        let thread = try XCTUnwrap(layout.frames[.thread])
+                        XCTAssertEqual(avatar.maxY, bubble.maxY, accuracy: 0.5)
+                        XCTAssertGreaterThanOrEqual(
+                            reactions.minY, max(avatar.maxY, bubble.maxY) + 8)
+                        XCTAssertTrue(bubble.contains(thread))
+                        XCTAssertEqual(thread.minX, bubble.minX, accuracy: 0.5)
+                        XCTAssertEqual(thread.maxX, bubble.maxX, accuracy: 0.5)
+                        XCTAssertEqual(thread.maxY, bubble.maxY, accuracy: 0.5)
+                        XCTAssertGreaterThanOrEqual(
+                            thread.minY, try XCTUnwrap(layout.frames[.text]).maxY)
+                        XCTAssertGreaterThanOrEqual(layout.size.height - reactions.maxY, 8)
+                        XCTAssertLessThanOrEqual(bubble.width, environment.centralWidth)
+                        // A window would snap the row to the attached screen's scale.
+                        // Lay it out directly in the coordinate space under test.
+                        let nativeRow = TimelineRowView()
+                        nativeRow.bind(
+                            .init(
+                                presentation: presentation, layout: layout,
+                                context: .init(currentUserID: 1), actions: .init(),
+                                mediaContext: nil))
+                        nativeRow.frame = CGRect(origin: .zero, size: layout.size)
+                        nativeRow.layoutSubtreeIfNeeded()
+                        let text = try XCTUnwrap(textView(in: nativeRow))
+                        let rendered = text.convert(text.bounds, to: nativeRow)
+                        XCTAssertTrue(
+                            nativeRow.bounds.insetBy(dx: -0.5, dy: -0.5).contains(rendered))
+                        XCTAssertEqual(
+                            rendered.width, try XCTUnwrap(layout.frames[.text]).width, accuracy: 0.5
+                        )
+                        XCTAssertEqual(
+                            rendered.height, try XCTUnwrap(layout.frames[.text]).height,
+                            accuracy: 0.5)
+                        let glyphs = text.contentLayout.layoutManager.usedRect(
+                            for: text.contentLayout.textContainer
+                        )
+                        .offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
+                        XCTAssertTrue(
+                            text.bounds.insetBy(dx: -0.5, dy: -0.5).contains(glyphs),
+                            "The last caption glyph must fit its native text frame.")
+                    }
                 }
             }
         }
