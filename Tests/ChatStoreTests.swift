@@ -1359,8 +1359,7 @@ final class ChatStoreTests: XCTestCase {
         func submit() async throws {
             try await draft.submit(
                 to: store, chatID: initial.id, avatarImageID: "uploaded-photo",
-                authorized: { true }
-            ) { exits += 1 }
+                authorized: { true }, onSuccess: { exits += 1 })
         }
 
         let firstAttempt = Task { try await submit() }
@@ -2866,11 +2865,31 @@ final class ChatStoreTests: XCTestCase {
                 ).first)
             let conversationCollection = try XCTUnwrap(
                 views(UICollectionView.self, in: conversationController.view).first)
-            try await waitUntil {
-                navigation.transitionCoordinator == nil
-                    && window.rootViewController?.presentedViewController == nil
+            // The floating header can update the top inset after the first card appears.
+            // Sample both ends independently, without waiting for a particular offset.
+            func settledPosition() async throws -> CGPoint {
+                var previous: (CGRect, UIEdgeInsets)?
+                var stableSamples = 0
+                try await waitUntil {
+                    window.layoutIfNeeded()
+                    let sample = (
+                        conversationCollection.bounds, conversationCollection.adjustedContentInset
+                    )
+                    defer { previous = sample }
+                    guard navigation.transitionCoordinator == nil,
+                        window.rootViewController?.presentedViewController == nil,
+                        conversationCollection.window === window,
+                        let previous, previous == sample
+                    else {
+                        stableSamples = 0
+                        return false
+                    }
+                    stableSamples += 1
+                    return stableSamples >= 10
+                }
+                return conversationCollection.contentOffset
             }
-            let position = conversationCollection.contentOffset
+            let position = try await settledPosition()
             try XCTUnwrap(views(TimelineForwardedCardView.self, in: window).first)
                 .sendActions(for: .touchUpInside)
             try await waitUntil {
@@ -2899,13 +2918,13 @@ final class ChatStoreTests: XCTestCase {
             try await waitUntil { navigation.topViewController === parentPage }
             navigation.popViewController(animated: false)
             try await waitUntil { navigation.viewControllers.count == 1 }
-            try await Task.sleep(for: .milliseconds(200))
+            let returnedPosition = try await settledPosition()
             XCTAssertTrue(
                 controllers(
                     TimelineCollectionViewController.self,
                     in: try XCTUnwrap(navigation.topViewController)
                 ).first === conversationController)
-            XCTAssertEqual(conversationCollection.contentOffset.y, position.y, accuracy: 1)
+            XCTAssertEqual(returnedPosition.y, position.y, accuracy: 1)
             let requests = await api.recordedMessageChatIDs()
             XCTAssertEqual(
                 requests, ["chat"], "Back must not reload or reposition the source timeline")

@@ -255,13 +255,13 @@ struct GroupEditingView: View {
             }
             try await draft.submit(
                 to: store, chatID: info.id, avatarImageID: uploadedAvatarID,
-                authorized: { authorized }
-            ) {
-                saved = true
-                exitGuard.unregister(owner: exitOwner)
-                onSaved()
-                onBack()
-            }
+                authorized: { authorized },
+                onSuccess: {
+                    saved = true
+                    exitGuard.unregister(owner: exitOwner)
+                    onSaved()
+                    onBack()
+                })
         } catch is CancellationError {} catch {
             guard authorized, !Task.isCancelled else { return }
             self.error = AppLanguage.localized("Couldn’t save group changes. Try again.")
