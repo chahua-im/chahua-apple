@@ -42,89 +42,11 @@ nonisolated enum GroupInviteLink {
     }
 }
 
-struct CreateGroupView: View {
-    @ObservedObject var store: ChatStore
-    @ObservedObject var exitGuard: FormExitGuard
-    let onOpenChat: (ChatListItem) -> Void
-    @State private var name = ""
-    @State private var busy = false
-    @State private var completed = false
-    @State private var error: String?
-    @State private var exitOwner = UUID()
-    private let accountUID: Int32?
-    private let sessionRevision: Int
-
-    init(store: ChatStore, exitGuard: FormExitGuard, onOpenChat: @escaping (ChatListItem) -> Void) {
-        self.store = store
-        self.exitGuard = exitGuard
-        self.onOpenChat = onOpenChat
-        accountUID = store.currentUserProfile?.uid
-        sessionRevision = store.sessionRevision
-    }
-
-    private var isCurrentSession: Bool {
-        accountUID != nil && store.currentUserProfile?.uid == accountUID
-            && store.sessionRevision == sessionRevision
-    }
-
-    private func updateProtection() {
-        guard isCurrentSession else {
-            exitGuard.unregister(owner: exitOwner)
-            return
-        }
-        exitGuard.update(
-            owner: exitOwner, isDirty: !completed && !name.isEmpty,
-            isSubmitting: busy, accountID: accountUID, sessionRevision: sessionRevision)
-    }
-
-    var body: some View {
-        Form {
-            Section("Group name") {
-                TextField("Name", text: $name)
-                    .disabled(busy || completed || !isCurrentSession)
-            }
-            if let error { Text(error).foregroundStyle(.red) }
-            Button {
-                Task { await create() }
-            } label: {
-                if busy { ProgressView() } else { Text("Create Group") }
-            }
-            .disabled(
-                name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy || completed
-                    || !isCurrentSession)
-        }
-        .navigationTitle("Create Group")
-        .onChange(of: name.isEmpty, initial: true) { _, _ in updateProtection() }
-        .onChange(of: busy) { _, _ in updateProtection() }
-        .onChange(of: completed) { _, _ in updateProtection() }
-        .onChange(of: store.sessionRevision) { _, _ in updateProtection() }
-    }
-
-    private func create() async {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !busy, !completed, isCurrentSession else { return }
-        busy = true
-        updateProtection()
-        error = nil
-        defer {
-            busy = false
-            updateProtection()
-        }
-        do {
-            let chat = try await store.createGroup(name: trimmed)
-            guard isCurrentSession else { return }
-            completed = true
-            busy = false
-            updateProtection()
-            onOpenChat(chat)
-        } catch is CancellationError {} catch { self.error = error.localizedDescription }
-    }
-}
-
 struct JoinGroupView: View {
     @ObservedObject var store: ChatStore
     @ObservedObject var exitGuard: FormExitGuard
     let onOpenChat: (ChatListItem) -> Void
+    @FocusState private var inputFocused: Bool
     @StateObject private var model: JoinGroupModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var exitOwner = UUID()
@@ -149,6 +71,7 @@ struct JoinGroupView: View {
         Form {
             Section("Invitation") {
                 TextField("Invite code or URL", text: $model.input)
+                    .focused($inputFocused)
                     .autocorrectionDisabled()
                     .disabled(model.isSubmitting || model.completed || !model.isCurrentSession)
             }
@@ -183,7 +106,15 @@ struct JoinGroupView: View {
                     if let mode = preview.chat.speakingMode, mode != .unrestricted {
                         LabeledContent("Speaking permissions", value: mode.localizedTitle)
                     }
-                    if preview.alreadyMember { Text("You are already a member.") }
+                    if preview.alreadyMember {
+                        Text("You are already a member.")
+                    } else if preview.canJoin && preview.invite.isActive {
+                        Label("You can join this group.", systemImage: "checkmark.circle")
+                    }
+                    if preview.invite.requirement != nil {
+                        GroupInviteSummary(
+                            invite: preview.invite, medalNames: [:], showsApproval: false)
+                    }
                     if let status = model.statusTitle {
                         LabeledContent("Invitation status", value: status)
                     }
@@ -228,17 +159,33 @@ struct JoinGroupView: View {
                     .disabled(model.isSubmitting)
                 }
             }
-            Button {
-                Task {
-                    if let chat = await model.submit() {
-                        updateProtection()
-                        onOpenChat(chat)
+            if let preview = model.preview, preview.invite.code == model.parsedCode,
+                !preview.alreadyMember, !preview.canJoin, !preview.canApply,
+                preview.requestStatus != .pending, preview.invite.isActive
+            {
+                Section {
+                    Label(model.actionTitle, systemImage: "exclamationmark.circle")
+                    Text("Ask the sender for another invitation.")
+                    Button("Use another invitation") {
+                        model.input = ""
+                        inputFocused = true
                     }
+                    .disabled(model.isSubmitting)
                 }
-            } label: {
-                if model.isSubmitting { ProgressView() } else { Text(model.actionTitle) }
+            } else {
+                Button {
+                    Task {
+                        if let chat = await model.submit() {
+                            updateProtection()
+                            onOpenChat(chat)
+                        }
+                    }
+                } label: {
+                    if model.isSubmitting { ProgressView() } else { Text(model.actionTitle) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.canSubmit)
             }
-            .disabled(!model.canSubmit)
         }
         .formStyle(.grouped)
         .onReceive(store.inviteMembershipChanges) { chatID in

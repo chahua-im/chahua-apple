@@ -1,6 +1,318 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Change photo" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "更换头像" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "更換大頭照" } }
+      }
+    },
+    "Couldn’t open this image. Choose another photo." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法打开此图片。请选择其他照片。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法開啟此圖片。請選擇其他照片。" } }
+      }
+    },
+    "Couldn’t save group changes. Try again." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法保存群组更改。请重试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法儲存群組變更。請再試一次。" } }
+      }
+    },
+    "Edit group" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "编辑群组" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "編輯群組" } }
+      }
+    },
+    "Group updated" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已更新群组" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已更新群組" } }
+      }
+    },
+    "Invite someone to get the conversation started." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请他人加入，开始聊天。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請他人加入，開始聊天。" } }
+      }
+    },
+    "Manage group" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "管理群组" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "管理群組" } }
+      }
+    },
+    "Permissions" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "权限" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "權限" } }
+      }
+    },
+    "1 day" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "1 天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "1 天" } }
+      }
+    },
+    "7 days" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "7 天" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "7 天" } }
+      }
+    },
+    "Active links" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "有效链接" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "有效連結" } }
+      }
+    },
+    "Ask the sender for another invitation." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请让发送者提供其他邀请。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請讓傳送者提供其他邀請。" } }
+      }
+    },
+    "Code copied" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已复制邀请码" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已複製邀請碼" } }
+      }
+    },
+    "Copy invite code" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "复制邀请码" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "複製邀請碼" } }
+      }
+    },
+    "Copy link" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "复制链接" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "複製連結" } }
+      }
+    },
+    "Could not create the invitation. Check the details and try again." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法创建邀请。请检查邀请详情后重试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法建立邀請。請檢查邀請詳情後重試。" } }
+      }
+    },
+    "Create link" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "创建链接" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "建立連結" } }
+      }
+    },
+    "Custom date" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自定义日期" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自訂日期" } }
+      }
+    },
+    "Direct join" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "直接加入" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "直接加入" } }
+      }
+    },
+    "Expires one day after creation." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "创建后一天过期。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "建立後一天過期。" } }
+      }
+    },
+    "Expires seven days after creation." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "创建后七天过期。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "建立後七天過期。" } }
+      }
+    },
+    "Invitation details" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请详情" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請詳情" } }
+      }
+    },
+    "Invite code" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邀请码" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "邀請碼" } }
+      }
+    },
+    "Links" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "链接" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "連結" } }
+      }
+    },
+    "Never expires" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "永不过期" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "永不過期" } }
+      }
+    },
+    "New invitation" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "新建邀请" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "新增邀請" } }
+      }
+    },
+    "No active invitations. Create a link to invite people." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无有效邀请。创建链接来邀请其他人。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "暫無有效邀請。建立連結來邀請其他人。" } }
+      }
+    },
+    "No matches. Try another name or a numeric UID." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有匹配结果。请尝试其他名称或输入数字 UID。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "沒有符合的結果。請嘗試其他名稱或輸入數字 UID。" } }
+      }
+    },
+    "Only applies to %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅适用于%@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "僅適用於%@" } }
+      }
+    },
+    "Only the selected person can join. Creating the link won’t send a message." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅限所选用户加入。创建链接不会发送消息。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "僅限所選使用者加入。建立連結不會傳送訊息。" } }
+      }
+    },
+    "Pending (%lld)" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待处理 (%lld)" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "待處理 (%lld)" } }
+      }
+    },
+    "Recent conversations" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最近会话" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最近對話" } }
+      }
+    },
+    "Requirements" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "加入条件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "加入條件" } }
+      }
+    },
+    "Send to" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "发送给" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "傳送給" } }
+      }
+    },
+    "This invitation is no longer active." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此邀请已失效。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此邀請已失效。" } }
+      }
+    },
+    "This link stays active until revoked." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此链接在撤销前始终有效。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此連結在撤銷前始終有效。" } }
+      }
+    },
+    "UID %d" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "UID %d" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "UID %d" } }
+      }
+    },
+    "Use another invitation" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "使用其他邀请" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "使用其他邀請" } }
+      }
+    },
+    "Valid for" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "有效期" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "有效期限" } }
+      }
+    },
+    "Waiting for %@ to respond." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在等待%@回应。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "正在等待%@回應。" } }
+      }
+    },
+    "Who can join" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "谁可以加入" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "誰可以加入" } }
+      }
+    },
+    "You can join this group." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "你可以加入此群。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "你可以加入此群組。" } }
+      }
+    },
+    "1 member · %lld online" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "1 名成员 · %lld 人在线" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "1 名成員 · %lld 人在線上" } }
+      }
+    },
+    "Check the group name and try again." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请检查群组名称后重试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請檢查群組名稱後再試一次。" } }
+      }
+    },
+    "Couldn’t create the group. Please try again." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法创建群组，请重试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法建立群組，請再試一次。" } }
+      }
+    },
+    "Couldn’t load profile" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法加载个人资料" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法載入個人資料" } }
+      }
+    },
+    "Couldn’t open conversation" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法打开对话" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法開啟對話" } }
+      }
+    },
+    "Decline" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "拒绝" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "拒絕" } }
+      }
+    },
+    "No message included" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未附留言" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "未附留言" } }
+      }
+    },
+    "Request declined" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已拒绝好友请求" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已拒絕好友邀請" } }
+      }
+    },
+    "UID %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "UID %@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "UID %@" } }
+      }
+    },
+    "You don’t have permission to create groups. You can still join with an invitation." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "你没有创建群组的权限，仍可通过邀请加入群组。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "你沒有建立群組的權限，仍可透過邀請加入群組。" } }
+      }
+    },
     "Search filters" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索筛选条件" } },
@@ -584,12 +896,6 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "貼圖必須是圖片或 WebM 影片。" } }
       }
     },
-    "Create and send invitation" : {
-      "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "创建并发送邀请" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "建立並傳送邀請" } }
-      }
-    },
     "Choose recipient" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择接收人" } },
@@ -798,18 +1104,6 @@
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重试发送卡片" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "重試傳送卡片" } }
-      }
-    },
-    "Send invitation card?" : {
-      "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "发送邀请卡片？" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "傳送邀請卡片？" } }
-      }
-    },
-    "Send an invitation card to %@?" : {
-      "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "向 %@ 发送邀请卡片？" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "向 %@ 傳送邀請卡片？" } }
       }
     },
     "Invitation card sent." : {
@@ -3327,24 +3621,6 @@
         }
       }
     },
-    "An empty description clears the existing description." : {
-      "comment" : "A description of the effect of clicking the \"Save description\" button.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "留空将清除现有描述。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "留空將清除現有描述。"
-          }
-        }
-      }
-    },
     "An unexpected error occurred. Your saved sign-in has been kept; try again." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3833,24 +4109,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自動排序貼紙包"
-          }
-        }
-      }
-    },
-    "Avatar" : {
-      "comment" : "A section that allows the user to choose and upload an avatar for a group.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "头像"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "頭像"
           }
         }
       }
@@ -4572,24 +4830,6 @@
         }
       }
     },
-    "Choose image…" : {
-      "comment" : "A button that lets the user choose an image to use as the group's avatar.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择图片…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "選擇圖片…"
-          }
-        }
-      }
-    },
 
     "Clear cache" : {
       "extractionState" : "manual",
@@ -5213,24 +5453,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "複製 ID"
-          }
-        }
-      }
-    },
-    "Copy URL" : {
-      "comment" : "A button that copies a group invitation URL to the clipboard.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制链接"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "複製連結"
           }
         }
       }
@@ -7040,24 +7262,6 @@
         }
       }
     },
-    "Create Group" : {
-      "comment" : "A button that creates a group.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "创建群组"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "建立群組"
-          }
-        }
-      }
-    },
     "Create invitation" : {
       "comment" : "A section for creating invitations and viewing existing ones.",
       "isCommentAutoGenerated" : true,
@@ -8187,24 +8391,6 @@
         }
       }
     },
-    "Edit Group" : {
-      "comment" : "A view for editing a group's details.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "编辑群组"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "編輯群組"
-          }
-        }
-      }
-    },
     "Edit message" : {
       "comment" : "A label displayed above the message composer.",
       "isCommentAutoGenerated" : true,
@@ -9232,24 +9418,6 @@
         }
       }
     },
-    "Friend request sent — awaiting response" : {
-      "comment" : "A message displayed when a user has sent a friend request to another user.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "好友请求已发送 — 等待回复"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "好友邀請已傳送 — 等待回覆"
-          }
-        }
-      }
-    },
     "Friend Requests" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9408,12 +9576,6 @@
         }
       }
     },
-    "Group Management" : {
-      "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "群管理" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "群組管理" } }
-      }
-    },
     "Manage Member" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "成员管理" } },
@@ -9546,24 +9708,6 @@
       }
     },
     "Group invitation" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "群组邀请"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "群組邀請"
-          }
-        }
-      }
-    },
-    "Group Invitations" : {
-      "comment" : "The title of the group invitations screen.",
-      "isCommentAutoGenerated" : true,
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -11501,24 +11645,6 @@
         }
       }
     },
-    "Manage Invitations" : {
-      "comment" : "A button that displays a sheet for managing invitations to a group.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "管理邀请"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "管理邀請"
-          }
-        }
-      }
-    },
     "Manage Pack" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12724,24 +12850,6 @@
         }
       }
     },
-    "No invitations" : {
-      "comment" : "A message displayed when a user has no invitations.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没有邀请"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "沒有邀請"
-          }
-        }
-      }
-    },
     "No matching conversations in loaded results" : {
       "localizations" : {
         "zh-Hans" : {
@@ -12813,28 +12921,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "沒有符合的成員"
-          }
-        }
-      }
-    },
-    "No message" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No message"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无留言"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無留言"
           }
         }
       }
@@ -15880,24 +15966,6 @@
         }
       }
     },
-    "Reload profile" : {
-      "comment" : "A button that reloads a user's profile.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重新加载个人资料"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重新載入個人檔案"
-          }
-        }
-      }
-    },
     "Remove" : {
       "comment" : "A button that removes an attachment from a composer.",
       "isCommentAutoGenerated" : true,
@@ -16935,24 +17003,6 @@
         }
       }
     },
-    "Save description" : {
-      "comment" : "A button that saves the description of a group.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存描述"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "儲存描述"
-          }
-        }
-      }
-    },
     "Save failed. Please try again." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17006,24 +17056,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "儲存圖片"
-          }
-        }
-      }
-    },
-    "Save name" : {
-      "comment" : "A button that saves the group's name.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存名称"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "儲存名稱"
           }
         }
       }
@@ -17813,24 +17845,6 @@
         }
       }
     },
-    "Sends an invitation card, not a forwarded message." : {
-      "comment" : "A description of the purpose of the invitation card.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "发送邀请卡片，而非转发消息。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "傳送邀請卡片，而非轉傳訊息。"
-          }
-        }
-      }
-    },
     "Sent" : {
       "comment" : "A label displayed in a message bubble when a message is successfully sent.",
       "isCommentAutoGenerated" : true,
@@ -17845,24 +17859,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已傳送"
-          }
-        }
-      }
-    },
-    "Set expiry" : {
-      "comment" : "A toggle that allows the user to set an expiry date for the invitation.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设置有效期"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "設定有效期限"
           }
         }
       }
@@ -20615,24 +20611,6 @@
         }
       }
     },
-    "Type" : {
-      "comment" : "A label for the type of invitation.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "类型"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "類型"
-          }
-        }
-      }
-    },
     "Unable to load image" : {
       "localizations" : {
         "zh-Hans" : {
@@ -21279,24 +21257,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在更新貼紙包…"
-          }
-        }
-      }
-    },
-    "Upload avatar" : {
-      "comment" : "A button that uploads the selected avatar to the server.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上传头像"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上傳頭像"
           }
         }
       }

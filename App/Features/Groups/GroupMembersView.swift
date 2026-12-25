@@ -20,29 +20,40 @@ struct GroupMembersView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("Search members", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.search)
-                    #endif
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("Search members", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.search)
+                        #endif
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(ChahuaTheme.secondaryBackground, in: RoundedRectangle(cornerRadius: 10))
+
+                #if os(macOS)
+                    // Refresh belongs to the inspector, not the main window toolbar.
+                    CircularHeaderButton(systemImage: "arrow.clockwise") {
+                        Task { await model.refresh() }
+                    }
+                    .accessibilityLabel("Refresh")
+                    .disabled(model.loadPhase == .loading)
+                #endif
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(ChahuaTheme.secondaryBackground, in: RoundedRectangle(cornerRadius: 10))
 
             LazyVStack(spacing: 0) {
                 if model.isInitialLoad {
@@ -67,14 +78,16 @@ struct GroupMembersView: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: 18))
         }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Refresh", systemImage: "arrow.clockwise") {
-                    Task { await model.refresh() }
+        #if os(iOS)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        Task { await model.refresh() }
+                    }
+                    .disabled(model.loadPhase == .loading)
                 }
-                .disabled(model.loadPhase == .loading)
             }
-        }
+        #endif
         .onSubmit { model.submitSearch(searchText) }
         .onChange(of: searchText) { _, value in model.updateSearchQuery(value) }
         .task { await model.loadIfNeeded() }

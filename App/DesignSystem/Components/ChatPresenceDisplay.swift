@@ -20,7 +20,8 @@ enum ChatPresenceDisplay {
     }
 
     static func subtitle(
-        for chat: ChatListItem?, in state: ChatPresenceSnapshot, now: Date = Date()
+        for chat: ChatListItem?, in state: ChatPresenceSnapshot, now: Date = Date(),
+        language: AppLanguage = .selected
     )
         -> String?
     {
@@ -33,8 +34,13 @@ enum ChatPresenceDisplay {
             return UserPresenceDisplay.subtitle(presence, now: now)
         case .group:
             guard let presence = state.groupPresence[chat.id] else { return nil }
+            if presence.memberCount == 1 {
+                return AppLanguage.localized(
+                    "1 member · \(Int(presence.onlineCount)) online", language: language)
+            }
             return AppLanguage.localized(
-                "\(Int(presence.memberCount)) members · \(Int(presence.onlineCount)) online")
+                "\(Int(presence.memberCount)) members · \(Int(presence.onlineCount)) online",
+                language: language)
         }
     }
 

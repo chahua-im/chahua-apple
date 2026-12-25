@@ -7,6 +7,28 @@ import XCTest
 
 @MainActor
 final class ConversationDisplayPreferencesTests: XCTestCase {
+    func testGroupSubtitleUsesReportedMembership() {
+        let chat = ChatListItem(id: "7", unreadCount: 0, archived: false, kind: .group)
+        var state = ChatPresenceSnapshot()
+        XCTAssertNil(ChatPresenceDisplay.subtitle(for: chat, in: state))
+        state.groupPresence["7"] = GroupPresenceResponse(
+            chatId: "7", memberCount: 1, onlineCount: 0)
+        XCTAssertEqual(
+            ChatPresenceDisplay.subtitle(for: chat, in: state),
+            AppLanguage.localized("1 member · \(0) online"))
+        XCTAssertEqual(
+            ChatPresenceDisplay.subtitle(for: chat, in: state, language: .simplifiedChinese),
+            "1 名成员 · 0 人在线")
+        XCTAssertEqual(
+            ChatPresenceDisplay.subtitle(for: chat, in: state, language: .traditionalChinese),
+            "1 名成員 · 0 人在線上")
+        state.groupPresence["7"] = GroupPresenceResponse(
+            chatId: "7", memberCount: 2, onlineCount: 1)
+        XCTAssertEqual(
+            ChatPresenceDisplay.subtitle(for: chat, in: state),
+            AppLanguage.localized("\(2) members · \(1) online"))
+    }
+
     private func isolatedDefaults() -> UserDefaults {
         let name = "ConversationDisplayPreferencesTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!

@@ -1,14 +1,7 @@
 import ChahuaAPI
-import SwiftUI
 import XCTest
 
 @testable import chahua_apple
-
-#if os(macOS)
-    import AppKit
-#else
-    import UIKit
-#endif
 
 @MainActor
 final class FriendRequestProfileContextTests: XCTestCase {
@@ -145,60 +138,24 @@ final class FriendRequestProfileContextTests: XCTestCase {
         )
     }
 
-    func testNativeRequestDetailsRemainVisibleWhenProfileHydrationFails() async throws {
-        let store = try store()
-        defer { store.reset() }
-        let context = FriendRequestProfileContext(
-            request: try request(
-                status: "accepted", question: "Historical question\nSecond question line",
-                message: "Historical answer\nSecond answer line\n第三行"), currentUserID: 1)
-        let root = UserProfileView(
-            uid: 2, currentUserID: 1, store: store, requestContext: context, onOpenChat: { _ in })
-        #if os(macOS)
-            let host = NSHostingController(rootView: root.frame(width: 560, height: 700))
-            let window = NSWindow(
-                contentRect: CGRect(x: 0, y: 0, width: 560, height: 700),
-                styleMask: [.titled], backing: .buffered, defer: false)
-            window.animationBehavior = .none
-            window.isReleasedWhenClosed = false
-            window.contentViewController = host
-            window.makeKeyAndOrderFront(nil)
-            defer {
-                window.contentViewController = nil
-                window.close()
+    func testOnlyCurrentIncomingRequestsAllowDecisions() throws {
+        for status in ["pending", "archived", "accepted", "rejected"] {
+            for direction in ["incoming", "outgoing"] {
+                let selected = try request(status: status, direction: direction)
+                let context = FriendRequestProfileContext(request: selected, currentUserID: 1)
+                let unresolved = status == "pending" || status == "archived"
+                let actionable = direction == "incoming" && unresolved
+                XCTAssertEqual(context.needsDecision, actionable)
+                XCTAssertEqual(context.stillActionable(in: [selected], for: 1), actionable)
+                XCTAssertFalse(context.stillActionable(in: [selected], for: 3))
+                XCTAssertFalse(context.stillActionable(in: [], for: 1))
+                let replacement = try request(id: "replacement")
+                let accepted = try request(status: "accepted")
+                let rejected = try request(status: "rejected")
+                XCTAssertFalse(
+                    context.stillActionable(in: [replacement, accepted, rejected], for: 1))
             }
-        #else
-            let scene = try XCTUnwrap(
-                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-            let host = UIHostingController(rootView: root)
-            let window = UIWindow(windowScene: scene)
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer {
-                window.isHidden = true
-                window.rootViewController = nil
-            }
-        #endif
-        // FakeChatAPI's unsupported profile search fails locally; no production service is used.
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(root.visibleRequestContext, context)
-        #if os(macOS)
-            host.view.layoutSubtreeIfNeeded()
-            let bitmap = try XCTUnwrap(
-                host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
-            host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
-            let image = NSImage(size: host.view.bounds.size)
-            image.addRepresentation(bitmap)
-        #else
-            host.view.layoutIfNeeded()
-            let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
-                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
-            }
-        #endif
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "Request verification details survive profile hydration failure"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        }
     }
 
     private func request(

@@ -70,6 +70,8 @@ struct ChahuaApp: App {
                     appRoot
                 #endif
             }
+            // Update existing windows and their presented sheets on Language Save.
+            .environment(\.locale, appLanguage.locale)
             .onChange(of: appLanguageRawValue) { _, _ in
                 pushDelegate.registerNotificationActions()
             }

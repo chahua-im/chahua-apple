@@ -53,7 +53,8 @@ struct GroupInviteInboxView: View {
             }
             .navigationTitle("Join Requests")
             .navigationDestination(for: String.self) { id in
-                GroupInviteReviewView(store: store, chatID: id).voicePlaybackHeader()
+                GroupInviteReviewView(store: store, chatID: id).navigationTitle("Join Requests")
+                    .voicePlaybackHeader()
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
@@ -66,38 +67,7 @@ struct GroupInviteInboxView: View {
     }
 }
 
-struct GroupInviteReviewLink: View {
-    let store: ChatStore
-    let chatID: String
-    @ObservedObject private var inbox: JoinRequestInbox
-
-    init(store: ChatStore, chatID: String) {
-        self.store = store
-        self.chatID = chatID
-        inbox = store.joinRequestInbox
-    }
-
-    var body: some View {
-        NavigationLink {
-            GroupInviteReviewView(store: store, chatID: chatID)
-                .modifier(GroupInfoDestinationNavigation())
-                .voicePlaybackHeader()
-        } label: {
-            HStack {
-                Label("Join Requests", systemImage: "person.2.badge.plus")
-                let count = inbox.count(for: chatID)
-                if count > 0 {
-                    Spacer()
-                    ConversationListActivityBadge(isSingleCharacter: count < 10) {
-                        Text(count, format: .number)
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct GroupInviteReviewView: View {
+struct GroupInviteReviewView: View {
     @ObservedObject var store: ChatStore
     @StateObject private var model: GroupInviteReviewModel
     @State private var profile: UserProfileRoute?
@@ -128,7 +98,6 @@ private struct GroupInviteReviewView: View {
                     .secondary)
             }
         }
-        .navigationTitle("Join Requests")
         .onReceive(store.joinRequestInbox.accessLost) {
             if $0 == model.chatID { model.invalidate() }
         }

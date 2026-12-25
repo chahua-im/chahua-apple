@@ -152,7 +152,9 @@ struct ConversationListRow: View, Equatable {
                         .map { $0 + ": " } ?? "",
                     boldPrefix: true, fallback: AppLanguage.localized("Message"))
             } else {
-                Color.clear
+                Text("No messages yet")
+                    .font(.system(size: previewFontSize))
+                    .foregroundStyle(subtitleColor)
             }
         } subtitleAccessories: {
             let accent = usesMutedBadges ? nil : badgeColor

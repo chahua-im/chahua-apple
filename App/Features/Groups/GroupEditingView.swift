@@ -3,16 +3,57 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct GroupEditDraft {
+    private let initialName: String
+    private let initialDescription: String
+    var name: String
+    var description: String
+
+    init(name: String, description: String) {
+        initialName = name
+        initialDescription = description
+        self.name = name
+        self.description = description
+    }
+
+    var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var hasChanges: Bool { name != initialName || description != initialDescription }
+
+    // Omit untouched fields so a concurrent edit by another admin survives.
+    func update(avatarImageID: String?) -> UpdateGroupBody? {
+        let changedName = name != initialName && trimmedName != initialName
+        guard !trimmedName.isEmpty,
+            changedName || description != initialDescription || avatarImageID != nil
+        else { return nil }
+        return UpdateGroupBody(
+            name: changedName ? trimmedName : nil,
+            description: description != initialDescription ? description : nil,
+            avatarImageId: avatarImageID)
+    }
+
+    @MainActor
+    func submit(
+        to store: ChatStore, chatID: String, avatarImageID: String?,
+        authorized: () -> Bool, onSuccess: () -> Void
+    ) async throws {
+        guard authorized(), !Task.isCancelled, let body = update(avatarImageID: avatarImageID)
+        else { return }
+        _ = try await store.updateGroup(chatID: chatID, body: body)
+        guard authorized(), !Task.isCancelled else { return }
+        onSuccess()
+    }
+}
+
 struct GroupEditingView: View {
     @ObservedObject var store: ChatStore
     @ObservedObject var exitGuard: FormExitGuard
     let exitOwner: UUID
     let info: GroupInfoResponse
     let onBack: () -> Void
-    @State private var name: String
-    @State private var description: String
-    @State private var savedName: String
-    @State private var savedDescription: String
+    let onSaved: () -> Void
+    @State private var draft: GroupEditDraft
+    @State private var uploadedAvatarID: String?
+    @State private var saved = false
     @State private var selectingAvatar = false
     @State private var busy = false
     @State private var error: String?
@@ -28,67 +69,106 @@ struct GroupEditingView: View {
     init(
         store: ChatStore, exitGuard: FormExitGuard, exitOwner: UUID,
         info: GroupInfoResponse,
-        onBack: @escaping () -> Void
+        onBack: @escaping () -> Void, onSaved: @escaping () -> Void = {}
     ) {
         self.store = store
         self.exitGuard = exitGuard
         self.exitOwner = exitOwner
         self.info = info
         self.onBack = onBack
+        self.onSaved = onSaved
         _accountUID = State(initialValue: store.currentUserProfile?.uid)
         _sessionRevision = State(initialValue: store.sessionRevision)
         _directory = State(
             initialValue: FileManager.default.temporaryDirectory.appendingPathComponent(
                 "group-avatar-\(UUID().uuidString)", isDirectory: true))
-        _name = State(initialValue: info.name ?? "")
-        _description = State(initialValue: info.description ?? "")
-        _savedName = State(initialValue: info.name ?? "")
-        _savedDescription = State(initialValue: info.description ?? "")
+        _draft = State(
+            initialValue: GroupEditDraft(name: info.name ?? "", description: info.description ?? "")
+        )
     }
 
     var body: some View {
-        Form {
-            Section("Group name") {
-                TextField("Name", text: $name)
-                Button("Save name") {
-                    task = Task {
-                        await save(
-                            .init(name: name.trimmingCharacters(in: .whitespacesAndNewlines)))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Button {
+                    selectingAvatar = true
+                } label: {
+                    VStack(spacing: 8) {
+                        if let avatar {
+                            AvatarFrame(diameter: 76) { _ in
+                                LocalOutgoingImagePreview(path: avatar.previewPath)
+                            }
+                        } else {
+                            AvatarView(
+                                url: info.avatar.flatMap(URL.init(string:)),
+                                displayName: draft.name, diameter: 76)
+                        }
+                        Text("Change photo").foregroundStyle(.tint)
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .disabled(
-                    name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || name == savedName)
-            }
-            Section("Description") {
-                TextEditor(text: $description).frame(minHeight: 100)
-                Button("Save description") {
-                    task = Task { await save(.init(description: description)) }
-                }
-                .disabled(description == savedDescription)
-                Text("An empty description clears the existing description.").font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Avatar") {
-                Button("Choose image…") { selectingAvatar = true }
-                if let avatar {
-                    Text(avatar.fileName)
-                    Button("Upload avatar") { task = Task { await uploadAvatar(avatar) } }
-                }
+                .buttonStyle(.plain)
                 if uploadingAvatar { ProgressView(value: progress) }
+                if let error { Text(error).foregroundStyle(.red) }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Group name").foregroundStyle(.secondary)
+                    TextField("Name", text: $draft.name)
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .padding(12)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityLabel("Group name")
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Description").foregroundStyle(.secondary)
+                    TextEditor(text: $draft.description)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 108)
+                        .padding(8)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityLabel("Description")
+                }
             }
-            if busy { ProgressView() }
-            if let error { Text(error).foregroundStyle(.red) }
+            .frame(maxWidth: 520)
+            .padding(16)
+            .frame(maxWidth: .infinity)
         }
-        .formStyle(.grouped)
+        .background(ChahuaTheme.secondaryBackground)
         .disabled(busy || !authorized)
-        .navigationTitle("Edit Group")
-        .formBackProtection(exitGuard, onBack: onBack)
+        .navigationTitle("")
+        .navigationBarBackButtonHidden(true)
+        .modifier(GroupInfoRootNavigation(hidesModalToolbar: true))
+        #if os(iOS)
+            // The editor owns its header. Retain the swipe-to-exit guard.
+            .toolbar(.hidden, for: .navigationBar)
+            .formBackProtection(exitGuard, onBack: onBack)
+        #endif
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                CircularHeaderButton(systemImage: "xmark") { exitGuard.requestExit(onBack) }
+                    .accessibilityLabel("Cancel")
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("Edit group")
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                    .layoutPriority(1)
+                saveButton
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.regularMaterial)
+        }
         .fileImporter(isPresented: $selectingAvatar, allowedContentTypes: [.image]) { result in
             switch result {
             case .success(let url):
                 task = Task { await importAvatar(url) }
-            case .failure(let error): self.error = error.localizedDescription
+            case .failure:
+                self.error = AppLanguage.localized(
+                    "Couldn’t open this image. Choose another photo.")
             }
         }
         .onChange(of: isDirty, initial: true) { _, _ in refreshExitProtection() }
@@ -113,6 +193,31 @@ struct GroupEditingView: View {
         }
     }
 
+    @ViewBuilder
+    private var saveButton: some View {
+        let button = Button {
+            task = Task { await save() }
+        } label: {
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Text("Save").fontWeight(.semibold)
+            }
+        }
+        .accessibilityLabel("Save")
+        .accessibilityIdentifier("group-edit-save")
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .disabled(
+            busy || !authorized || draft.trimmedName.isEmpty
+                || (avatar == nil && draft.update(avatarImageID: nil) == nil))
+        if #available(iOS 26, macOS 26, *) {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
+    }
+
     private var authorized: Bool {
         guard let current = store.groupInfoByChatID[info.id] else { return false }
         return !accessRevoked && accountUID != nil
@@ -122,11 +227,11 @@ struct GroupEditingView: View {
     }
 
     private var isDirty: Bool {
-        name != savedName || description != savedDescription || avatar != nil
+        draft.hasChanges || avatar != nil
     }
 
     private func refreshExitProtection() {
-        guard authorized else {
+        guard authorized, !saved else {
             exitGuard.unregister(owner: exitOwner)
             return
         }
@@ -135,7 +240,7 @@ struct GroupEditingView: View {
             accountID: accountUID, sessionRevision: sessionRevision)
     }
 
-    private func save(_ body: UpdateGroupBody) async {
+    private func save() async {
         guard !Task.isCancelled, !busy, authorized else { return }
         busy = true
         refreshExitProtection()
@@ -145,19 +250,21 @@ struct GroupEditingView: View {
             if !Task.isCancelled { refreshExitProtection() }
         }
         do {
-            let updated = try await store.updateGroup(chatID: info.id, body: body)
-            guard authorized, !Task.isCancelled else { return }
-            if body.name != nil {
-                savedName = updated.name ?? ""
-                name = savedName
+            if let avatar, uploadedAvatarID == nil {
+                uploadedAvatarID = try await uploadAvatar(avatar)
             }
-            if body.description != nil {
-                savedDescription = updated.description ?? ""
-                description = savedDescription
+            try await draft.submit(
+                to: store, chatID: info.id, avatarImageID: uploadedAvatarID,
+                authorized: { authorized }
+            ) {
+                saved = true
+                exitGuard.unregister(owner: exitOwner)
+                onSaved()
+                onBack()
             }
         } catch is CancellationError {} catch {
             guard authorized, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            self.error = AppLanguage.localized("Couldn’t save group changes. Try again.")
         }
     }
 
@@ -179,51 +286,35 @@ struct GroupEditingView: View {
                 throw OutgoingImageError.unsupportedImage
             }
             guard authorized, !Task.isCancelled else { return }
+            uploadedAvatarID = nil
             avatar = imported
         } catch is CancellationError {} catch {
             guard authorized, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            self.error = AppLanguage.localized("Couldn’t open this image. Choose another photo.")
         }
     }
 
-    private func uploadAvatar(_ avatar: LocalOutgoingAttachment) async {
-        guard !Task.isCancelled, !busy, authorized else { return }
-        busy = true
-        refreshExitProtection()
+    private func uploadAvatar(_ avatar: LocalOutgoingAttachment) async throws -> String {
         uploadingAvatar = true
-        error = nil
         progress = 0
-        defer {
-            busy = false
-            uploadingAvatar = false
-            if !Task.isCancelled { refreshExitProtection() }
-        }
-        do {
-            let allocation = try await store.groupAvatarUpload(
-                chatID: info.id, filename: avatar.fileName,
-                contentType: avatar.mimeType, size: avatar.byteCount, width: avatar.width,
-                height: avatar.height)
-            guard authorized, !Task.isCancelled else { return }
-            try await OutgoingAttachmentUploader(directory: directory).upload(
-                file: URL(fileURLWithPath: avatar.sourcePath),
-                allocation: .init(
-                    attachmentId: allocation.imageId, uploadURL: allocation.uploadUrl,
-                    headers: allocation.uploadHeaders)
-            ) { value in
-                Task { @MainActor in
-                    guard authorized, !Task.isCancelled else { return }
-                    progress = value
-                }
+        defer { uploadingAvatar = false }
+        let allocation = try await store.groupAvatarUpload(
+            chatID: info.id, filename: avatar.fileName,
+            contentType: avatar.mimeType, size: avatar.byteCount, width: avatar.width,
+            height: avatar.height)
+        guard authorized, !Task.isCancelled else { throw CancellationError() }
+        try await OutgoingAttachmentUploader(directory: directory).upload(
+            file: URL(fileURLWithPath: avatar.sourcePath),
+            allocation: .init(
+                attachmentId: allocation.imageId, uploadURL: allocation.uploadUrl,
+                headers: allocation.uploadHeaders)
+        ) { value in
+            Task { @MainActor in
+                guard authorized, !Task.isCancelled else { return }
+                progress = value
             }
-            try Task.checkCancellation()
-            guard authorized else { return }
-            _ = try await store.updateGroup(
-                chatID: info.id, body: .init(avatarImageId: allocation.imageId))
-            guard authorized, !Task.isCancelled else { return }
-            self.avatar = nil
-        } catch is CancellationError {} catch {
-            guard authorized, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
         }
+        try Task.checkCancellation()
+        return allocation.imageId
     }
 }

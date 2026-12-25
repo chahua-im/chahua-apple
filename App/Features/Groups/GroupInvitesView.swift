@@ -24,15 +24,17 @@ struct GroupInvitesView: View {
     @State private var nextCursor: String?
     @State private var loadingMore = false
     @State private var pageError: String?
-    @State private var type = GroupInviteType.generic
-    @State private var target: MemberSummary?
-    @State private var rules = GroupInviteRules()
+    @ObservedObject private var inbox: JoinRequestInbox
+    @State private var pending = false
+    @State private var openingEditor: Bool
+    @State private var firstDraft = false
+    @State private var presentingPage = false
+    @State private var selected: GroupInvite?
+    @State private var draft = GroupInvitationDraft()
     @State private var medals: GroupInviteMedalCatalog?
     @State private var destination: ChatListItem?
-    @State private var expires = false
-    @State private var expiry: Date
-    @State private var initialExpiry: Date
     @State private var revoking: GroupInvite?
+    @State private var revoked = false
     @State private var error: String?
     @State private var notice: String?
     @State private var sendAttempts: [String: GroupInviteSendAttempt] = [:]
@@ -42,7 +44,7 @@ struct GroupInvitesView: View {
 
     init(
         store: ChatStore, exitGuard: FormExitGuard, exitOwner: UUID,
-        chatID: String, onBack: @escaping () -> Void
+        chatID: String, startCreating: Bool = false, onBack: @escaping () -> Void
     ) {
         self.store = store
         self.exitGuard = exitGuard
@@ -52,148 +54,75 @@ struct GroupInvitesView: View {
         _groupInfo = State(initialValue: store.groupInfoByChatID[chatID])
         _accountUID = State(initialValue: store.currentUserProfile?.uid)
         _sessionRevision = State(initialValue: store.sessionRevision)
-        let initialExpiry = Date().addingTimeInterval(86_400)
-        _initialExpiry = State(initialValue: initialExpiry)
-        _expiry = State(initialValue: initialExpiry)
+        _openingEditor = State(initialValue: startCreating)
+        inbox = store.joinRequestInbox
     }
 
     var body: some View {
-        Form {
-            if loading { ProgressView("Loading invitations…") }
-            if let error {
-                Section {
-                    Text(error).foregroundStyle(.red)
-                    Button("Refresh") { Task { await load() } }.disabled(busy || loading)
-                }
-            }
+        VStack(spacing: 0) {
             if authorized {
-                Section("Create invitation") {
-                    Picker("Type", selection: $type) {
-                        Text("Anyone with the link").tag(GroupInviteType.generic)
-                        Text("Specific user").tag(GroupInviteType.targeted)
-                    }
-                    if type == .targeted {
-                        NavigationLink {
-                            GroupInviteUserPicker(store: store) {
-                                guard authorized, !busy else { return }
-                                target = $0
-                            }
-                            .voicePlaybackHeader()
-                        } label: {
-                            if let target {
-                                Text(target.username ?? String(target.uid))
-                            } else {
-                                Text("Choose recipient")
-                            }
-                        }
+                Picker("Invitations", selection: $pending) {
+                    Text("Links").tag(false)
+                    let count = inbox.count(for: chatID)
+                    if count > 0 {
+                        Text("Pending (\(count))").tag(true)
+                    } else {
+                        Text("Pending").tag(true)
                     }
                 }
-                if type == .generic {
-                    Section {
-                        GroupInviteRulesEditor(
-                            store: store, chatID: chatID, rules: $rules, catalog: $medals)
-                    }
-                }
-                Section {
-                    Toggle("Set expiry", isOn: $expires)
-                        .accessibilityIdentifier("group-invite-expiry")
-                    if expires { DatePicker("Expires", selection: $expiry, in: Date()...) }
-                    Button("Create invitation") {
-                        operationTask = Task { await create() }
-                    }
-                    .disabled(!canCreate)
-                    .accessibilityIdentifier("group-invite-create")
-                    if type == .targeted || rules.directGroupID != nil {
-                        Button("Create and send invitation") {
-                            operationTask = Task { await prepareSend() }
-                        }
-                        .disabled(!canCreate)
-                    }
-                }
-                Section("Send invite card") {
-                    NavigationLink {
-                        GroupInviteDestinationPicker(store: store) {
-                            guard authorized, !busy else { return }
-                            destination = $0
-                        }
-                        .voicePlaybackHeader()
-                    } label: {
-                        if let destination {
-                            Text(destination.chatDisplayName)
-                        } else {
-                            Text("Choose destination chat")
-                        }
-                    }
-                    Text("Sends an invitation card, not a forwarded message.").font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Section("Invitations") {
-                    if invites.isEmpty && !loading {
-                        Text("No invitations").foregroundStyle(.secondary)
-                    }
-                    let names = medals?.names ?? [:]
-                    ForEach(invites) { invite in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(invite.code).font(.headline).textSelection(.enabled)
-                            GroupInviteSummary(invite: invite, medalNames: names).font(.subheadline)
-                            if let expiry = invite.expiresAt {
-                                Text("Expires \(expiry.formatted())")
-                            }
-                            HStack {
-                                Button("Copy URL") { copy(invite) }
-                                Button("Send card") {
-                                    operationTask = Task { await prepareSend(invite) }
-                                }
-                                .disabled(
-                                    invite.inviteType == .generic && invite.requiredChatId == nil
-                                        && destination == nil)
-                                Button("Revoke", role: .destructive) { revoking = invite }
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(busy || !invite.isActive)
-                        }
-                        .padding(.vertical, 6)
-                    }
-                    if loadingMore {
-                        ProgressView("Loading invitations…")
-                    } else if let pageError {
-                        Text(pageError).foregroundStyle(.secondary)
-                        Button("Retry") { Task { await load(more: true) } }
-                    } else if nextCursor != nil {
-                        Button("Load More") { Task { await load(more: true) } }
-                    }
-                }
-            } else if !loading && error == nil {
-                Text("Only group administrators can manage invitations.")
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal)
+                .padding(.vertical, 8)
             }
-            if busy { ProgressView() }
-            if let notice { Text(notice).foregroundStyle(.secondary) }
-            if let failedSend {
-                Section {
-                    Text(
-                        "Invitation created. The card has not been confirmed sent. Retry without creating another invitation."
-                    )
-                    Button("Retry sending card") {
-                        operationTask = Task { await prepareRetry(failedSend) }
-                    }
-                    .disabled(!failedSend.invite.isActive)
-                }
+            if pending && authorized {
+                GroupInviteReviewView(store: store, chatID: chatID)
+            } else {
+                links
             }
         }
-        .disabled(busy || loading || loadingMore || !isCurrentSession)
+        .navigationDestination(isPresented: $presentingPage) {
+            page.voicePlaybackHeader()
+                .navigationBarBackButtonHidden(authorized && selected == nil)
+        }
+        .onChange(of: presentingPage) { _, presented in
+            if !presented {
+                exitGuard.unregister(owner: exitOwner)
+                draft.reset()
+                selected = nil
+                revoked = false
+                destination = nil
+                error = nil
+                notice = nil
+                sendConfirmation = nil
+                revoking = nil
+            }
+        }
+        .task(id: chatID) {
+            guard !presentingPage else { return }
+            if openingEditor && authorized {
+                openingEditor = false
+                firstDraft = true
+                presentingPage = true
+                return
+            }
+            await load()
+            if openingEditor && authorized && !Task.isCancelled {
+                openingEditor = false
+                firstDraft = true
+                presentingPage = true
+            }
+        }
         .task(id: needsMedalNames) {
             guard needsMedalNames else { return }
             if let catalog = try? await store.inviteMedals(chatID: chatID), authorized {
                 medals = GroupInviteMedalCatalog(catalog)
             }
         }
-        .navigationTitle("Group Invitations")
-        .formBackProtection(exitGuard, onBack: onBack)
-        .onChange(of: isDirty, initial: true) { _, _ in refreshExitProtection() }
-        .onChange(of: busy) { _, _ in refreshExitProtection() }
         .onChange(of: authorized) { _, allowed in
             if !allowed {
                 accessRevoked = true
+                presentingPage = false
                 operationTask?.cancel()
                 revoking = nil
                 sendConfirmation = nil
@@ -212,6 +141,7 @@ struct GroupInvitesView: View {
         .onReceive(store.chatAccessInvalidations) { invalidatedChatID in
             guard invalidatedChatID == chatID else { return }
             accessRevoked = true
+            presentingPage = false
             operationTask?.cancel()
             revoking = nil
             sendConfirmation = nil
@@ -222,10 +152,100 @@ struct GroupInvitesView: View {
             pageError = nil
             refreshExitProtection()
         }
-        .task(id: chatID) { await load() }
+    }
+
+    private var links: some View {
+        Form {
+            if let error {
+                Section {
+                    Text(error).foregroundStyle(.red)
+                    Button("Refresh") { Task { await load() } }
+                }
+            }
+            if authorized {
+                Button {
+                    presentingPage = true
+                } label: {
+                    Label("Create invitation", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .accessibilityLabel("Create invitation")
+                .accessibilityIdentifier("group-invite-new")
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                if !invites.isEmpty {
+                    Section("Active links") {
+                        ForEach(invites) { invite in
+                            Button {
+                                selected = invite
+                                presentingPage = true
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        GroupInviteSummary(
+                                            invite: invite, medalNames: medals?.names ?? [:])
+                                        if !invite.requiresApproval {
+                                            Text("Direct join").font(.caption).foregroundStyle(
+                                                .secondary)
+                                        }
+                                        expiryLabel(invite).font(.caption).foregroundStyle(
+                                            .secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else if !loading && error == nil && nextCursor == nil {
+                    Text("No active invitations. Create a link to invite people.")
+                        .foregroundStyle(.secondary)
+                }
+                if loadingMore {
+                    ProgressView("Loading invitations…")
+                } else if let pageError {
+                    Text(pageError).foregroundStyle(.secondary)
+                    Button("Retry") { Task { await load(more: true) } }
+                } else if nextCursor != nil {
+                    Button("Load More") { Task { await load(more: true) } }
+                }
+            } else if !loading && error == nil {
+                Text("Only group administrators can manage invitations.")
+            }
+            if loading { ProgressView("Loading invitations…") }
+        }
+        .formStyle(.grouped)
+        .disabled(loading || loadingMore || !isCurrentSession)
+    }
+
+    @ViewBuilder private func expiryLabel(_ invite: GroupInvite) -> some View {
+        if let date = invite.expiresAt {
+            Text("Expires \(date.formatted())")
+        } else {
+            Text("Never expires")
+        }
+    }
+
+    private var page: some View {
+        Group {
+            if !authorized {
+                Text("Only group administrators can manage invitations.")
+            } else if let invite = selected {
+                details(invite)
+                    .modifier(GroupPanelNavigation(title: "Invitation details"))
+            } else {
+                editor
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(busy || !isCurrentSession)
+        .onChange(of: draft.isDirty, initial: true) { _, _ in refreshExitProtection() }
+        .onChange(of: busy) { _, _ in refreshExitProtection() }
         .onDisappear {
             operationTask?.cancel()
-            sendConfirmation = nil
         }
         .confirmationDialog(
             "Revoke invitation?",
@@ -241,30 +261,274 @@ struct GroupInvitesView: View {
         } message: {
             Text("This invitation link will no longer allow anyone to join.")
         }
-        .confirmationDialog(
-            "Send invitation card?",
-            isPresented: Binding(
-                get: { sendConfirmation != nil },
-                set: { if !$0 { sendConfirmation = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let confirmation = sendConfirmation {
-                Button("Send card") {
-                    sendConfirmation = nil
-                    operationTask = Task {
-                        switch confirmation.action {
-                        case .create(let body):
-                            await create(body: body, destination: confirmation.destination)
-                        case .send(let invite):
-                            await share(invite, destination: confirmation.destination)
+        .sheet(item: $sendConfirmation) { confirmation in
+            NavigationStack {
+                Form {
+                    Section("Send to") {
+                        let chat = confirmation.destination
+                        HStack {
+                            AvatarView(
+                                url: (chat.peer?.avatarUrl ?? chat.avatar).flatMap(
+                                    URL.init(string:)),
+                                displayName: chat.chatDisplayName, diameter: 40)
+                            Text(chat.chatDisplayName)
                         }
+                    }
+                    Section("Preview") {
+                        if let groupInfo {
+                            let name = groupInfo.name ?? AppLanguage.localized("Group")
+                            HStack {
+                                AvatarView(
+                                    url: groupInfo.avatar.flatMap(URL.init(string:)),
+                                    displayName: name, diameter: 40)
+                                Text(name).font(.headline)
+                            }
+                        }
+                        GroupInviteSummary(
+                            invite: confirmation.invite, medalNames: medals?.names ?? [:])
+                        expiryLabel(confirmation.invite)
+                    }
+                }
+                .formStyle(.grouped)
+                .navigationTitle("Send invite card")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { sendConfirmation = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Send card") {
+                            sendConfirmation = nil
+                            operationTask = Task {
+                                await share(
+                                    confirmation.invite, destination: confirmation.destination)
+                            }
+                        }
+                        .disabled(!authorized || !confirmation.invite.isActive)
                     }
                 }
             }
-            Button("Cancel", role: .cancel) { sendConfirmation = nil }
-        } message: {
-            if let confirmation = sendConfirmation {
-                Text("Send an invitation card to \(confirmation.destination.chatDisplayName)?")
+            #if os(macOS)
+                .frame(minWidth: 360, idealWidth: 420, minHeight: 360, idealHeight: 480)
+            #endif
+        }
+    }
+
+    private var editor: some View {
+        Form {
+            feedback
+            Section {
+                Picker("Who can join", selection: $draft.type) {
+                    Text("Anyone with the link").tag(GroupInviteType.generic)
+                    Text("Specific user").tag(GroupInviteType.targeted)
+                }
+                if draft.type == .targeted {
+                    NavigationLink {
+                        GroupInviteUserPicker(store: store) {
+                            guard authorized, !busy else { return }
+                            draft.target = $0
+                        }
+                        .modifier(GroupPanelNavigation(title: "Choose recipient"))
+                        .voicePlaybackHeader()
+                    } label: {
+                        if let target = draft.target {
+                            let name = target.username ?? String(target.uid)
+                            HStack {
+                                AvatarView(
+                                    url: target.avatarUrl.flatMap(URL.init(string:)),
+                                    displayName: name, diameter: 36)
+                                VStack(alignment: .leading) {
+                                    Text(name)
+                                    Text("UID \(target.uid)").font(.caption).foregroundStyle(
+                                        .secondary)
+                                }
+                            }
+                        } else {
+                            Text("Choose recipient")
+                        }
+                    }
+                }
+            } header: {
+                if let name = groupInfo?.name { Text(name) }
+            } footer: {
+                if draft.type == .targeted {
+                    Text(
+                        "Only the selected person can join. Creating the link won’t send a message."
+                    )
+                }
+            }
+            if draft.type == .generic {
+                Section {
+                    GroupInviteRulesEditor(
+                        store: store, chatID: chatID, rules: $draft.rules, catalog: $medals)
+                }
+            }
+            Section {
+                ForEach(InviteLifetime.allCases, id: \.self) { option in
+                    Button {
+                        draft.lifetime = option
+                    } label: {
+                        HStack {
+                            Text(option.title)
+                            Spacer()
+                            if draft.lifetime == option {
+                                Image(systemName: "checkmark").foregroundStyle(.tint)
+                            }
+                        }.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(draft.lifetime == option ? .isSelected : [])
+                    .accessibilityIdentifier("group-invite-expiry-" + option.rawValue)
+                }
+                if draft.lifetime == .custom {
+                    DatePicker("Expires", selection: $draft.expiry, in: Date()...)
+                }
+            } header: {
+                Text("Valid for")
+            } footer: {
+                switch draft.lifetime {
+                case .day: Text("Expires one day after creation.")
+                case .week: Text("Expires seven days after creation.")
+                case .custom: Text("Expires \(draft.expiry.formatted())")
+                case .never:
+                    Label(
+                        "This link stays active until revoked.",
+                        systemImage: "exclamationmark.triangle")
+                }
+            }
+        }
+        #if os(iOS)
+            .formBackProtection(exitGuard, onBack: cancelDraft)
+            .navigationTitle("New invitation")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { cancelButton }
+                ToolbarItem(placement: .confirmationAction) { createButton }
+            }
+        #else
+            // The inspector shares its window toolbar with the conversation sidebar.
+            // Keep draft controls in this panel so actions cannot appear above unrelated chats.
+            .modifier(GroupInfoRootNavigation(hidesModalToolbar: true))
+            .safeAreaInset(edge: .top) {
+                HStack {
+                    cancelButton
+                    Spacer()
+                    Text("New invitation").font(.headline)
+                    Spacer()
+                    createButton.buttonStyle(.borderedProminent)
+                }.padding(12)
+            }
+        #endif
+    }
+
+    private func cancelDraft() {
+        if firstDraft { onBack() } else { presentingPage = false }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel") {
+            exitGuard.requestExit(cancelDraft)
+        }.keyboardShortcut(.cancelAction)
+    }
+
+    private var createButton: some View {
+        Button("Create link") {
+            operationTask = Task { await create() }
+        }
+        .disabled(!draft.canCreate)
+        .accessibilityIdentifier("group-invite-create")
+    }
+
+    @ViewBuilder private var feedback: some View {
+        if busy { ProgressView() }
+        if let error { Text(error).foregroundStyle(.red) }
+        if let notice { Text(notice).foregroundStyle(.secondary) }
+    }
+
+    private func details(_ invite: GroupInvite) -> some View {
+        Form {
+            feedback
+            Section {
+                if let groupInfo {
+                    VStack(spacing: 8) {
+                        let name = groupInfo.name ?? AppLanguage.localized("Group")
+                        AvatarView(
+                            url: groupInfo.avatar.flatMap(URL.init(string:)), displayName: name,
+                            diameter: 64)
+                        Text(name).font(.headline)
+                    }.frame(maxWidth: .infinity)
+                }
+                GroupInviteSummary(invite: invite, medalNames: medals?.names ?? [:])
+                if !invite.requiresApproval { Text("Direct join") }
+                if revoked { Text("Revoked") } else { expiryLabel(invite) }
+            }
+            if invite.isActive && !revoked {
+                Section {
+                    HStack {
+                        Text("Invite code")
+                        Spacer()
+                        Text(invite.code).monospaced().textSelection(.enabled)
+                        Button {
+                            copy(invite, codeOnly: true)
+                        } label: {
+                            Label("Copy invite code", systemImage: "doc.on.doc")
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: 32, minHeight: 32)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Copy invite code")
+                    }
+                    Button {
+                        copy(invite)
+                    } label: {
+                        Label("Copy link", systemImage: "link")
+                    }
+                    if invite.inviteType == .generic && invite.requiredChatId == nil {
+                        NavigationLink {
+                            GroupInviteDestinationPicker(store: store) {
+                                guard authorized, !busy else { return }
+                                destination = $0
+                            }
+                            .modifier(GroupPanelNavigation(title: "Invitation destination"))
+                            .voicePlaybackHeader()
+                        } label: {
+                            if let destination {
+                                LabeledContent("Send to", value: destination.chatDisplayName)
+                            } else {
+                                Text("Choose destination chat")
+                            }
+                        }
+                    }
+                    Button {
+                        operationTask = Task { await prepareSend(invite) }
+                    } label: {
+                        Label("Send invite card", systemImage: "paperplane")
+                    }
+                    .disabled(
+                        invite.inviteType == .generic && invite.requiredChatId == nil
+                            && destination == nil)
+                }
+                if let failedSend, failedSend.invite.id == invite.id {
+                    Section {
+                        Text(
+                            "Invitation created. The card has not been confirmed sent. Retry without creating another invitation."
+                        )
+                        Button("Retry sending card") {
+                            operationTask = Task { await prepareRetry(failedSend) }
+                        }
+                    }
+                }
+                Section {
+                    Button("Revoke", role: .destructive) { revoking = invite }
+                }
+            } else {
+                Text("This invitation is no longer active.")
+                Button("Create invitation") {
+                    selected = nil
+                    revoked = false
+                    destination = nil
+                    notice = nil
+                    error = nil
+                }
             }
         }
     }
@@ -284,31 +548,13 @@ struct GroupInvitesView: View {
         authorized && medals == nil && invites.contains { $0.requirement?.includesMedals == true }
     }
 
-    private var isDirty: Bool {
-        type != .generic || target != nil || rules.isDirty || expires
-    }
-    private var canCreate: Bool {
-        !busy && (type == .targeted ? target != nil : rules.isValid)
-            && (!expires || expiry > Date())
-    }
-
-    private var creationBody: CreateGroupInviteBody {
-        .init(
-            chatId: chatID, inviteType: type,
-            targetUid: type == .targeted ? target?.uid : nil,
-            requirement: type == .generic ? rules.requirement : nil,
-            requiresApproval: type == .generic && rules.approval,
-            approvalQuestion: type == .generic ? rules.approvalQuestion : nil,
-            expiresAt: expires ? expiry : nil)
-    }
-
     private func refreshExitProtection() {
         guard authorized else {
             exitGuard.unregister(owner: exitOwner)
             return
         }
         exitGuard.update(
-            owner: exitOwner, isDirty: isDirty, isSubmitting: busy,
+            owner: exitOwner, isDirty: draft.isDirty, isSubmitting: busy,
             accountID: accountUID, sessionRevision: sessionRevision)
     }
 
@@ -351,11 +597,8 @@ struct GroupInvitesView: View {
         }
     }
 
-    private func create(body: CreateGroupInviteBody? = nil, destination: ChatListItem? = nil) async
-    {
-        guard !Task.isCancelled, authorized, !busy, body != nil || canCreate else { return }
-        let body = body ?? creationBody
-        if let expiry = body.expiresAt, expiry <= Date() { return }
+    private func create() async {
+        guard !Task.isCancelled, authorized, !busy, draft.canCreate else { return }
         busy = true
         refreshExitProtection()
         error = nil
@@ -365,29 +608,16 @@ struct GroupInvitesView: View {
             if !Task.isCancelled { refreshExitProtection() }
         }
         do {
-            // Confirmation precedes creation; recheck permission in case it changed while the dialog was open.
-            if let destination {
-                _ = try await store.groupInviteDestination(chatID: destination.id)
-                guard authorized, !Task.isCancelled else { return }
-            }
-            let invite = try await store.createGroupInvite(body: body)
-            guard authorized else { return }
+            let invite = try await draft.create(store: store, chatID: chatID)
+            guard authorized, !Task.isCancelled else { return }
             invites.removeAll { $0.id == invite.id }
             if invite.isActive { invites.insert(invite, at: 0) }
-            type = .generic
-            target = nil
-            rules = GroupInviteRules()
-            expires = false
-            expiry = initialExpiry
-            if let destination {
-                let attempt = rememberAttempt(invite, destination: destination)
-                failedSend = attempt
-                guard !Task.isCancelled else { return }
-                await dispatch(attempt)
-            }
+            firstDraft = false
+            selected = invite
         } catch is CancellationError {} catch {
             guard authorized, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            self.error = AppLanguage.localized(
+                "Could not create the invitation. Check the details and try again.")
         }
     }
 
@@ -404,6 +634,8 @@ struct GroupInvitesView: View {
             try await store.revokeGroupInvite(id: invite.id, chatID: chatID)
             guard authorized, !Task.isCancelled else { return }
             invites.removeAll { $0.id == invite.id }
+            revoked = true
+            notice = nil
             if failedSend?.invite.id == invite.id { failedSend = nil }
             sendAttempts = sendAttempts.filter { $0.value.invite.id != invite.id }
         } catch is CancellationError {} catch {
@@ -412,21 +644,20 @@ struct GroupInvitesView: View {
         }
     }
 
-    private func prepareSend(_ invite: GroupInvite? = nil) async {
-        guard !Task.isCancelled, authorized, !busy, invite != nil || canCreate else { return }
+    private func prepareSend(_ invite: GroupInvite) async {
+        guard !Task.isCancelled, authorized, !busy, invite.isActive else { return }
         busy = true
         error = nil
         notice = nil
         defer { busy = false }
         do {
-            let inviteType = invite?.inviteType ?? type
             let resolved: ChatListItem
-            switch inviteType {
+            switch invite.inviteType {
             case .targeted:
-                guard let uid = invite?.targetUid ?? target?.uid else { return }
+                guard let uid = invite.targetUid else { throw SpeakingWriteError.unavailable }
                 resolved = try await store.groupInviteDestination(peerUID: uid)
             case .generic:
-                if let id = invite == nil ? rules.directGroupID : invite?.requiredChatId {
+                if let id = invite.requiredChatId {
                     resolved = try await store.groupInviteDestination(chatID: id)
                     guard resolved.kind == .group else { throw SpeakingWriteError.unavailable }
                 } else {
@@ -435,10 +666,7 @@ struct GroupInvitesView: View {
                 }
             }
             guard authorized, !Task.isCancelled else { return }
-            sendConfirmation = .init(
-                destination: resolved,
-                action: invite.map { GroupInviteSendConfirmation.Action.send($0) }
-                    ?? .create(creationBody))
+            sendConfirmation = .init(destination: resolved, invite: invite)
         } catch is CancellationError {} catch {
             guard authorized, !Task.isCancelled else { return }
             self.error = error.localizedDescription
@@ -461,7 +689,7 @@ struct GroupInvitesView: View {
                 resolved = try await store.groupInviteDestination(chatID: attempt.destination.id)
             }
             guard authorized, !Task.isCancelled else { return }
-            sendConfirmation = .init(destination: resolved, action: .send(attempt.invite))
+            sendConfirmation = .init(destination: resolved, invite: attempt.invite)
         } catch is CancellationError {} catch {
             guard authorized, !Task.isCancelled else { return }
             self.error = error.localizedDescription
@@ -513,26 +741,93 @@ struct GroupInvitesView: View {
         }
     }
 
-    private func copy(_ invite: GroupInvite) {
-        guard authorized, !busy, let url = GroupInviteLink.url(code: invite.code) else { return }
-        // SwiftUI has no clipboard-write API; the system pasteboard is required for explicit Copy on each platform.
+    private func copy(_ invite: GroupInvite, codeOnly: Bool = false) {
+        guard authorized, !busy, invite.isActive, let url = GroupInviteLink.url(code: invite.code)
+        else { return }
+        // SwiftUI has no clipboard-write API. Preserve the URL pasteboard type for links on iOS.
         #if os(iOS)
-            UIPasteboard.general.url = url
+            if codeOnly {
+                UIPasteboard.general.string = invite.code
+            } else {
+                UIPasteboard.general.url = url
+            }
         #elseif os(macOS)
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+            NSPasteboard.general.setString(
+                codeOnly ? invite.code : url.absoluteString, forType: .string)
         #endif
-        notice = AppLanguage.localized("Invitation URL copied.")
+        notice =
+            codeOnly
+            ? AppLanguage.localized("Code copied") : AppLanguage.localized("Invitation URL copied.")
     }
 }
 
-private struct GroupInviteSendConfirmation {
-    enum Action {
-        case create(CreateGroupInviteBody)
-        case send(GroupInvite)
+@MainActor
+@Observable
+final class GroupInvitationDraft {
+    var type = GroupInviteType.generic
+    var target: MemberSummary?
+    var rules = GroupInviteRules()
+    var lifetime = InviteLifetime.week
+    var expiry = Date().addingTimeInterval(7 * 86_400)
+
+    var isDirty: Bool {
+        type != .generic || target != nil || rules.isDirty || lifetime != .week
     }
+    var canCreate: Bool {
+        (type == .targeted ? target != nil : rules.isValid)
+            && (lifetime != .custom || expiry > Date())
+    }
+
+    func create(store: ChatStore, chatID: String) async throws -> GroupInvite {
+        guard canCreate else { throw APIError.unavailable }
+        let body = CreateGroupInviteBody(
+            chatId: chatID, inviteType: type,
+            targetUid: type == .targeted ? target?.uid : nil,
+            requirement: type == .generic ? rules.requirement : nil,
+            requiresApproval: type == .generic && rules.approval,
+            approvalQuestion: type == .generic ? rules.approvalQuestion : nil,
+            expiresAt: lifetime.endDate(from: Date(), custom: expiry))
+        let invite = try await store.createGroupInvite(body: body)
+        try Task.checkCancellation()
+        reset()
+        return invite
+    }
+
+    func reset() {
+        type = .generic
+        target = nil
+        rules = GroupInviteRules()
+        lifetime = .week
+        expiry = Date().addingTimeInterval(7 * 86_400)
+    }
+
+}
+
+enum InviteLifetime: String, CaseIterable {
+    case day, week, custom, never
+    var title: LocalizedStringKey {
+        switch self {
+        case .day: "1 day"
+        case .week: "7 days"
+        case .custom: "Custom date"
+        case .never: "Never expires"
+        }
+    }
+    func endDate(from creation: Date, custom: Date) -> Date? {
+        switch self {
+        case .day: creation.addingTimeInterval(86_400)
+        case .week: creation.addingTimeInterval(7 * 86_400)
+        case .custom: custom
+        case .never: nil
+        }
+    }
+}
+
+private struct GroupInviteSendConfirmation: Identifiable {
+    let id = UUID()
     let destination: ChatListItem
-    let action: Action
+    let invite: GroupInvite
 }
 
 /// Both platforms share the same picker. Only real, relationship-authorized DMs are offered.
@@ -602,7 +897,6 @@ private struct GroupInviteDestinationPicker: View {
             }
             if loading { ProgressView() }
         }
-        .navigationTitle("Invitation destination")
         .disabled(loading)
         .task { await load() }
     }
@@ -685,38 +979,84 @@ private struct GroupInviteDestinationPicker: View {
 }
 
 private struct GroupInviteUserPicker: View {
-    let store: ChatStore
+    @ObservedObject var store: ChatStore
     let onSelect: (MemberSummary) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var members: [MemberSummary] = []
     @State private var loading = false
-    @State private var error: String?
+    @State private var failed = false
+    @State private var retry = 0
+
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var recent: [MemberSummary] {
+        var seen = Set<Int32>()
+        return (store.state.chats + store.state.archivedChats)
+            .sorted { ($0.lastMessageAt ?? .distantPast) > ($1.lastMessageAt ?? .distantPast) }
+            .compactMap { chat in
+                guard chat.kind == .dm, let peer = chat.peer,
+                    peer.uid != store.currentUserProfile?.uid, seen.insert(peer.uid).inserted
+                else { return nil }
+                return peer
+            }
+    }
 
     var body: some View {
         List {
-            TextField("Search users", text: $query).onSubmit { Task { await search() } }
-            Button("Search") { Task { await search() } }.disabled(
-                loading || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            if loading { ProgressView() }
-            if let error { Text(error).foregroundStyle(.red) }
-            ForEach(members, id: \.uid) { member in
-                Button(member.username ?? String(member.uid)) {
-                    onSelect(member)
-                    dismiss()
-                }
+            TextField("Search users", text: $query)
+                .autocorrectionDisabled()
+            if term.isEmpty {
+                Section("Recent conversations") { rows(recent) }
+            } else if loading {
+                ProgressView()
+            } else if failed {
+                Button("Retry") { retry += 1 }
+            } else if members.isEmpty {
+                Text("No matches. Try another name or a numeric UID.")
+            } else {
+                Section("People") { rows(members) }
             }
         }
-        .navigationTitle("Recipient")
+        .task(id: SearchID(term: term, retry: retry)) {
+            let requested = term
+            loading = !requested.isEmpty
+            failed = false
+            members = []
+            guard !requested.isEmpty else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+                let result = try await store.searchUsers(query: requested)
+                try Task.checkCancellation()
+                members = result.members.filter { $0.uid != store.currentUserProfile?.uid }
+            } catch is CancellationError { return } catch { if !Task.isCancelled { failed = true } }
+            if !Task.isCancelled { loading = false }
+        }
     }
-    private func search() async {
-        guard !loading else { return }
-        loading = true
-        error = nil
-        defer { loading = false }
-        do {
-            members = try await store.searchUsers(query: query).members
-        } catch is CancellationError {} catch { self.error = error.localizedDescription }
+
+    private struct SearchID: Equatable {
+        let term: String
+        let retry: Int
+    }
+
+    private func rows(_ users: [MemberSummary]) -> some View {
+        ForEach(users, id: \.uid) { member in
+            Button {
+                onSelect(member)
+                dismiss()
+            } label: {
+                HStack {
+                    let name = member.username ?? String(member.uid)
+                    AvatarView(
+                        url: member.avatarUrl.flatMap(URL.init(string:)), displayName: name,
+                        diameter: 36)
+                    VStack(alignment: .leading) {
+                        Text(name)
+                        Text("UID \(member.uid)").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
     }
 }
 
@@ -773,7 +1113,7 @@ struct GroupInviteGroupPicker: View {
             }
             if loading { ProgressView() }
         }
-        .navigationTitle(title)
+        .modifier(GroupPanelNavigation(title: title))
         .task { await load(more: false) }
     }
     private func load(more: Bool) async {

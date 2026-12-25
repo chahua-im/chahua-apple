@@ -25,11 +25,28 @@ extension FriendRequest {
 struct FriendRequestProfileContext: Hashable, Identifiable {
     let id: String
     let peerUID: Int32
+    let incoming: Bool
+    let status: FriendRequestStatus
     let question: String?
     let message: String?
 
+    var needsDecision: Bool {
+        incoming && (status == .pending || status == .archived)
+    }
+
+    // A historical snapshot is display data, never authority to act on a newer request.
+    func stillActionable(in requests: [FriendRequest], for account: Int32) -> Bool {
+        needsDecision
+            && requests.contains {
+                $0.id == id && $0.from.uid == peerUID && $0.to.uid == account
+                    && $0.isIncoming(for: account)
+                    && ($0.status == .pending || $0.status == .archived)
+            }
+    }
+
     init(request: FriendRequest, currentUserID: Int32) {
-        let incoming = request.isIncoming(for: currentUserID)
+        incoming = request.isIncoming(for: currentUserID)
+        status = request.status
         id = request.id
         peerUID = incoming ? request.from.uid : request.to.uid
         question = request.question

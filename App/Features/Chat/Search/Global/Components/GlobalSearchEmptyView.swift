@@ -6,6 +6,7 @@ struct GlobalSearchEmptyView: View {
     let onRemoveRecent: (String) -> Void
     let onClearRecents: () -> Void
     let onActivate: (GlobalSearchDestination) -> Void
+    @Environment(\.canCreateGroup) private var canCreateGroup
     @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body: some View {
@@ -15,7 +16,9 @@ struct GlobalSearchEmptyView: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
                 : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
             shortcuts {
-                shortcut("Create group", systemImage: "person.2", destination: .createGroup)
+                if canCreateGroup {
+                    shortcut("Create group", systemImage: "person.2", destination: .createGroup)
+                }
                 shortcut("Join group", systemImage: "link", destination: .joinGroup)
             }
             VStack(alignment: .leading, spacing: 6) {

@@ -60,9 +60,9 @@ struct UserProfilePresentation: ViewModifier {
 struct ProfileModalSizing: ViewModifier {
     private var idealHeight: CGFloat {
         #if os(macOS)
-            290
+            480
         #else
-            304
+            520
         #endif
     }
     func body(content: Content) -> some View {
@@ -77,7 +77,7 @@ struct ProfileModalSizing: ViewModifier {
                 .presentationSizing(.fitted)
                 .presentationCornerRadius(20)
         } else {
-            content.frame(minWidth: 320, idealWidth: 380, minHeight: 340)
+            content.frame(minWidth: 320, idealWidth: 380, minHeight: 450)
                 .presentationCornerRadius(20)
         }
     }

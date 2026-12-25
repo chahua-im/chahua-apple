@@ -26,6 +26,9 @@ struct GroupInfoView: View {
     @State private var failure: GroupInfoFailure?
     @State private var infoRevision = 0
     @State private var showsManagement = false
+    @State private var showsFirstInvitation = false
+    @State private var invitationOwner = UUID()
+    @State private var showCreationNotice: Bool
     @Environment(\.imageDetailPresenter) private var imagePresenter
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openUserProfile) private var openUserProfile
@@ -45,7 +48,8 @@ struct GroupInfoView: View {
         onOpenMessage: @escaping (MessageResponse) -> Void = { _ in },
         onOpenThread: @escaping (MessageResponse) -> Void = { _ in },
         isInspector: Bool = false,
-        onClose: (() -> Void)? = nil
+        onClose: (() -> Void)? = nil,
+        justCreated: Bool = false
     ) {
         self.chat = chat
         self.currentUserID = currentUserID
@@ -57,6 +61,7 @@ struct GroupInfoView: View {
         self.onOpenThread = onOpenThread
         self.isInspector = isInspector
         self.onClose = onClose
+        _showCreationNotice = State(initialValue: justCreated)
         _sessionRevision = State(initialValue: store.sessionRevision)
     }
 
@@ -95,6 +100,9 @@ struct GroupInfoView: View {
         ScrollView {
             VStack(spacing: usesDesignedPresentation ? (isDense ? 10 : 12) : 20) {
                 hero
+                if showCreationNotice, !isDM, isCurrentSession, groupInfo?.myRole == .admin {
+                    creationNotice
+                }
                 if isDM { actions }
                 if let description {
                     descriptionCard(description)
@@ -114,7 +122,7 @@ struct GroupInfoView: View {
                     NavigationLink {
                         FriendPrivacySettingsView(store: store, peerUID: peer.uid)
                             .id(peer.uid)
-                            .modifier(GroupInfoDestinationNavigation())
+                            .modifier(GroupPanelNavigation(title: "Privacy Settings"))
                             .voicePlaybackHeader()
                     } label: {
                         HStack {
@@ -197,29 +205,48 @@ struct GroupInfoView: View {
         #endif
         .modifier(GroupInfoRootNavigation(hidesModalToolbar: usesContentHeader))
         .navigationDestination(isPresented: $showsManagement) {
-            GroupManagementView(chatID: chat.id, store: store, exitGuard: exitGuard)
-                .modifier(GroupInfoDestinationNavigation())
-                .voicePlaybackHeader()
+            GroupManagementView(
+                chat: chat, currentUserID: currentUserID, store: store, exitGuard: exitGuard
+            )
+            .modifier(GroupPanelNavigation(title: "Manage group"))
+            .voicePlaybackHeader()
+        }
+        .navigationDestination(isPresented: $showsFirstInvitation) {
+            GroupInvitesView(
+                store: store, exitGuard: exitGuard, exitOwner: invitationOwner,
+                chatID: chat.id, startCreating: true, onBack: { showsFirstInvitation = false }
+            )
+            .modifier(GroupPanelNavigation(title: "Invitations"))
+            .voicePlaybackHeader()
+        }
+        .onChange(of: showsFirstInvitation) { _, shown in
+            if !shown { exitGuard.unregister(owner: invitationOwner) }
         }
         .onChange(of: groupInfo?.myRole) { _, role in
-            if role != .admin { showsManagement = false }
+            if role != .admin {
+                showsManagement = false
+                showsFirstInvitation = false
+            }
         }
         .onChange(of: isCurrentSession, initial: true) { _, current in
             if !current {
                 groupInfo = nil
                 showsManagement = false
+                showsFirstInvitation = false
             }
         }
         .onReceive(store.chatAccessInvalidations) { chatID in
             guard chatID == chat.id else { return }
             groupInfo = nil
             showsManagement = false
+            showsFirstInvitation = false
         }
         .task(id: chat.id) { await loadInfo() }
         .onReceive(store.$groupInfoByChatID) { infos in
             guard isCurrentSession else {
                 groupInfo = nil
                 showsManagement = false
+                showsFirstInvitation = false
                 return
             }
             if groupInfo != infos[chat.id] {
@@ -268,6 +295,29 @@ struct GroupInfoView: View {
         }
     }
 
+    private var creationNotice: some View {
+        VStack(spacing: 10) {
+            Label("Group created", systemImage: "checkmark.circle.fill")
+                .font(.headline)
+                .foregroundStyle(.green)
+            Text("Invite someone to get the conversation started.")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+            Button {
+                invitationOwner = UUID()
+                showCreationNotice = false
+                showsFirstInvitation = true
+            } label: {
+                Label("Create invitation", systemImage: "link.badge.plus")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+        }
+        .padding(16)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private var inspectorHeader: some View {
         HStack(spacing: 8) {
             if let onClose {
@@ -301,7 +351,10 @@ struct GroupInfoView: View {
                     .font(usesDesignedPresentation ? .headline : .title2.weight(.bold))
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
-                if isDM, let subtitle = ChatPresenceDisplay.subtitle(for: chat, in: presence) {
+                if let subtitle = ChatPresenceDisplay.subtitle(
+                    for: chat, in: presence,
+                    language: AppLanguage(rawValue: languageRawValue) ?? .system)
+                {
                     Text(subtitle)
                         .font(usesDesignedPresentation ? .caption : .subheadline)
                         .foregroundStyle(.secondary)
@@ -352,26 +405,12 @@ struct GroupInfoView: View {
                 Button {
                     showsManagement = true
                 } label: {
-                    GroupManagementLabel(inbox: store.joinRequestInbox, chatID: chat.id)
+                    GroupInfoLinkLabel(title: "Manage group", symbol: "gearshape")
                 }
                 .accessibilityIdentifier("group-management-button")
                 Divider()
             }
-            NavigationLink {
-                ScrollView {
-                    GroupMembersView(chatID: chat.id, currentUserID: currentUserID, store: store)
-                        .padding(12)
-                }
-                .navigationTitle("Members")
-                .modifier(GroupInfoDestinationNavigation())
-                .voicePlaybackHeader()
-            } label: {
-                ChatPresenceContent(presence: store.presence) { snapshot in
-                    GroupInfoLinkLabel(
-                        title: "Members", symbol: "person.2",
-                        value: ChatPresenceDisplay.subtitle(for: chat, in: snapshot))
-                }
-            }
+            GroupMembersLink(chat: chat, currentUserID: currentUserID, store: store)
             Divider()
             notificationMenu
         }
@@ -388,7 +427,7 @@ struct GroupInfoView: View {
                 ChatThreadsView(
                     store: store, chatID: chat.id, isGroup: !isDM, onOpenThread: onOpenThread
                 )
-                .modifier(GroupInfoDestinationNavigation())
+                .modifier(GroupPanelNavigation(title: "Threads"))
                 .voicePlaybackHeader()
             } label: {
                 GroupInfoLinkLabel(title: "Threads", symbol: "bubble.left.and.bubble.right")
@@ -412,7 +451,7 @@ struct GroupInfoView: View {
             ChatAttachmentsView(
                 store: store, chatID: chat.id, kind: kind, onOpenMessage: onOpenMessage
             )
-            .modifier(GroupInfoDestinationNavigation())
+            .modifier(GroupPanelNavigation(title: title))
             .voicePlaybackHeader()
         } label: {
             GroupInfoLinkLabel(title: title, symbol: symbol)
@@ -709,7 +748,7 @@ struct GroupInfoView: View {
     }
 }
 
-private struct GroupInfoRootNavigation: ViewModifier {
+struct GroupInfoRootNavigation: ViewModifier {
     let hidesModalToolbar: Bool
     #if os(macOS)
         @Environment(\.chatInfoIsModal) private var chatInfoIsModal
@@ -750,22 +789,67 @@ struct GroupInfoDestinationNavigation: ViewModifier {
     }
 }
 
-private struct GroupManagementLabel: View {
-    @ObservedObject var inbox: JoinRequestInbox
-    let chatID: String
+private struct CloseGroupPanelKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
 
-    var body: some View {
-        let count = inbox.count(for: chatID)
-        GroupInfoLinkLabel(title: "Group Management", symbol: "gearshape", pendingCount: count)
+extension EnvironmentValues {
+    var closeGroupPanel: (() -> Void)? {
+        get { self[CloseGroupPanelKey.self] }
+        set { self[CloseGroupPanelKey.self] = newValue }
     }
 }
 
-private struct GroupInfoLinkLabel: View {
+/// In a macOS NavigationStack the system Back button is in the window toolbar,
+/// far from the inspector it controls. Keep the title and both actions inside
+/// the panel. iOS owns navigation within its stack and retains native Back.
+struct GroupPanelNavigation: ViewModifier {
+    let title: LocalizedStringKey
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeGroupPanel) private var closePanel
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+            content
+                .navigationTitle("")
+                .navigationBarBackButtonHidden(true)
+                .modifier(GroupInfoRootNavigation(hidesModalToolbar: true))
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HStack(spacing: 8) {
+                        CircularHeaderButton(systemImage: "chevron.backward") { dismiss() }
+                            .accessibilityLabel("Back")
+                        Text(title)
+                            .font(.headline)
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                            .frame(maxWidth: .infinity)
+                        if let closePanel {
+                            CircularHeaderButton(systemImage: "xmark", action: closePanel)
+                                .accessibilityLabel("Close")
+                        } else {
+                            Color.clear.frame(
+                                width: CircularHeaderIcon.diameter,
+                                height: CircularHeaderIcon.diameter)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial)
+                }
+        #else
+            content
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.visible, for: .navigationBar)
+        #endif
+    }
+}
+
+struct GroupInfoLinkLabel: View {
     let title: LocalizedStringKey
     let symbol: String
     var value: String? = nil
     var busy = false
-    var pendingCount = 0
 
     var body: some View {
         HStack(spacing: 8) {
@@ -774,10 +858,6 @@ private struct GroupInfoLinkLabel: View {
             Spacer(minLength: 0)
             if busy {
                 ProgressView().controlSize(.small)
-            } else if pendingCount > 0 {
-                ConversationListActivityBadge(isSingleCharacter: pendingCount < 10) {
-                    Text(pendingCount, format: .number)
-                }
             } else if let value {
                 Text(value).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(
                     .trailing)
@@ -911,6 +991,29 @@ private enum GroupInfoSafetyAction {
         case .removeFriend: AppLanguage.localized("Remove \(name) from your friends?")
         case .block: AppLanguage.localized("Block \(name)?")
         case .unblock: AppLanguage.localized("Unblock \(name)?")
+        }
+    }
+}
+
+struct GroupMembersLink: View {
+    let chat: ChatListItem
+    let currentUserID: Int32
+    let store: ChatStore
+
+    var body: some View {
+        NavigationLink {
+            ScrollView {
+                GroupMembersView(chatID: chat.id, currentUserID: currentUserID, store: store)
+                    .padding(12)
+            }
+            .modifier(GroupPanelNavigation(title: "Members"))
+            .voicePlaybackHeader()
+        } label: {
+            ChatPresenceContent(presence: store.presence) { snapshot in
+                GroupInfoLinkLabel(
+                    title: "Members", symbol: "person.2",
+                    value: snapshot.groupPresence[chat.id]?.memberCount.formatted())
+            }
         }
     }
 }

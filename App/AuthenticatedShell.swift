@@ -41,6 +41,7 @@ struct AuthenticatedShell: View {
         nonmutating set { detailNavigation.path = newValue }
     }
     @State private var showsInspector = false
+    @State private var newlyCreatedGroupID: String?
     @State private var isUpdatingHeaderMute = false
     @State private var forwardThreadAction: ForwardThreadAction?
     @State private var threadInfoAction: ThreadInfoAction?
@@ -72,7 +73,7 @@ struct AuthenticatedShell: View {
 
         var showsDoneButton: Bool {
             switch self {
-            case .profile, .requestProfile: false
+            case .profile, .requestProfile, .createGroup: false
             default: true
             }
         }
@@ -296,26 +297,42 @@ struct AuthenticatedShell: View {
                     featureExitGuard.invalidate()
                     profilePath.removeAll()
                     nestedProfile = nil
+                    // Present after the sheet closes so the selection change has already
+                    // cleared the previous inspector, including on compact iPad.
+                    if let createdID = newlyCreatedGroupID, !showsInspector, groupPath.isEmpty {
+                        if selectedInfoChat?.id == createdID {
+                            infoAction?()
+                        } else {
+                            newlyCreatedGroupID = nil
+                        }
+                    }
                 }
             }
         ) { destination in
-            NavigationStack(path: $profilePath) {
-                featureDestination(destination)
-                    .voicePlaybackHeader()
-                    .navigationDestination(for: UserProfileRoute.self) { route in
-                        UserProfileView(
-                            uid: route.uid, currentUserID: me.uid, store: chatStore,
-                            sourceGroupID: route.groupID, onOpenChat: openChat
-                        )
+            Group {
+                if destination == .createGroup {
+                    featureDestination(destination)
                         .voicePlaybackHeader()
-                    }
-                    .toolbar {
-                        if destination.showsDoneButton {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Done") { setFeature(nil) }
+                } else {
+                    NavigationStack(path: $profilePath) {
+                        featureDestination(destination)
+                            .voicePlaybackHeader()
+                            .navigationDestination(for: UserProfileRoute.self) { route in
+                                UserProfileView(
+                                    uid: route.uid, currentUserID: me.uid, store: chatStore,
+                                    sourceGroupID: route.groupID, onOpenChat: openChat
+                                )
+                                .voicePlaybackHeader()
                             }
-                        }
+                            .toolbar {
+                                if destination.showsDoneButton {
+                                    ToolbarItem(placement: .cancellationAction) {
+                                        Button("Done") { setFeature(nil) }
+                                    }
+                                }
+                            }
                     }
+                }
             }
             .modifier(
                 UserProfilePresentation(
@@ -326,6 +343,7 @@ struct AuthenticatedShell: View {
             .environment(\.openGroupInvite, navigationActions.openInvite)
             .modifier(
                 FeatureModalSizing(
+                    isCreation: destination == .createGroup,
                     isProfile: {
                         switch destination {
                         case .profile, .requestProfile: true
@@ -400,6 +418,9 @@ struct AuthenticatedShell: View {
             Button("OK", role: .cancel) { navigationError = nil }
         } message: {
             Text(navigationError ?? "")
+        }
+        .onChange(of: showsInspector || !groupPath.isEmpty) { _, visible in
+            if !visible { newlyCreatedGroupID = nil }
         }
         .onChange(of: chatStore.state) { _, state in
             guard let selectedConversationID, messageNavigation == nil else { return }
@@ -533,11 +554,12 @@ struct AuthenticatedShell: View {
                     isInspector: true,
                     onClose: {
                         setInspectorPresented(false)
-                    }
+                    }, justCreated: newlyCreatedGroupID == chat.id
                 )
                 .id(chat.id)
             }
         }
+        .environment(\.closeGroupPanel, { setInspectorPresented(false) })
         .environment(\.chatHeaderInset, 0)
         .interactiveDismissDisabled(groupExitGuard.isProtected)
         .formDiscardConfirmation(groupExitGuard)
@@ -955,7 +977,9 @@ struct AuthenticatedShell: View {
             GlobalSearchView(
                 model: sidebarSearch, focusRequest: sidebarSearchFocusRequest,
                 onClose: closeSidebarSearch, isArchived: isBrowsingArchived,
-                onActivate: activateSidebarSearch)
+                onActivate: activateSidebarSearch
+            )
+            .environment(\.canCreateGroup, chatStore.canCreateGroup)
         }
     }
 
@@ -1582,7 +1606,8 @@ struct AuthenticatedShell: View {
                     },
                     onSearch: { openMessageSearch(in: chat) },
                     onOpenMessage: { detailRoutes.append(.group(.source(chat, $0))) },
-                    onOpenThread: { detailRoutes.append(.group(.thread(chat, $0))) }
+                    onOpenThread: { detailRoutes.append(.group(.thread(chat, $0))) },
+                    justCreated: newlyCreatedGroupID == chat.id
                 )
                 .id(chat.id)
                 .formDiscardConfirmation(groupExitGuard)
@@ -1658,7 +1683,11 @@ struct AuthenticatedShell: View {
         switch destination {
         case .createGroup:
             CreateGroupView(
-                store: chatStore, exitGuard: featureExitGuard, onOpenChat: completeGroupForm)
+                store: chatStore, exitGuard: featureExitGuard, onCancel: { setFeature(nil) },
+                onOpenChat: { chat in
+                    completeGroupForm(chat)
+                    newlyCreatedGroupID = chat.id
+                })
         case .joinGroup(let code):
             JoinGroupView(
                 store: chatStore, exitGuard: featureExitGuard, initialCode: code,
@@ -2073,6 +2102,7 @@ struct AuthenticatedShell: View {
     }
 
     private func performSelectConversation(_ conversation: ConversationKey?) {
+        newlyCreatedGroupID = nil
         feature = nil
         let returningToTimeline = detailNavigation.select(conversation)
         openedThread = nil
@@ -2152,9 +2182,12 @@ struct AuthenticatedShell: View {
 }
 
 private struct FeatureModalSizing: ViewModifier {
+    let isCreation: Bool
     let isProfile: Bool
     func body(content: Content) -> some View {
-        if isProfile && UserProfilePresentation.usesModal {
+        if isCreation {
+            content
+        } else if isProfile && UserProfilePresentation.usesModal {
             content.modifier(ProfileModalSizing())
         } else {
             content.frame(minWidth: 320, minHeight: 420)

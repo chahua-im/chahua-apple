@@ -170,6 +170,22 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertTrue(store.outgoingQueue.snapshots.isEmpty)
     }
 
+    func testCreateGroupUsesCurrentAccountPermissions() throws {
+        let api = FakeChatAPI()
+        let store = ChatStore(
+            apiClient: api, outgoingQueue: testOutgoingQueue(apiClient: api), onInvalidToken: {})
+        defer { store.reset() }
+        XCTAssertFalse(store.canCreateGroup)
+        for permission in ["chat.create", "permission.all", "chat.read"] {
+            store.currentUserProfile = try JSONDecoder().decode(
+                MeResponse.self,
+                from: Data(
+                    #"{"uid":1,"username":"Ada","gender":0,"stickerPackOrder":[],"permissions":["\#(permission)"]}"#
+                        .utf8))
+            XCTAssertEqual(store.canCreateGroup, permission != "chat.read")
+        }
+    }
+
     func testPrivacyExceptionsRoundTripRetryAndInheritForBothPolicies() async throws {
         let api = FakeChatAPI()
         let store = ChatStore(
@@ -1300,59 +1316,84 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertTrue(sends.isEmpty)
     }
 
+    func testGroupEditDraftSendsOnlyChangedFieldsInOneUpdate() throws {
+        var draft = GroupEditDraft(name: "Original", description: "Overview")
+        XCTAssertNil(draft.update(avatarImageID: nil))
+        let photo = try XCTUnwrap(draft.update(avatarImageID: "photo"))
+        XCTAssertNil(photo.name)
+        XCTAssertNil(photo.description)
+        XCTAssertEqual(photo.avatarImageId, "photo")
+
+        draft.name = "  "
+        XCTAssertNil(draft.update(avatarImageID: "photo"))
+        draft.name = " Original "
+        XCTAssertNil(draft.update(avatarImageID: nil))
+        draft.description = ""
+        let cleared = try XCTUnwrap(draft.update(avatarImageID: nil))
+        XCTAssertEqual(cleared.description, "")
+        XCTAssertNil(cleared.name)
+        XCTAssertNil(cleared.avatarImageId)
+
+        draft.name = " Revised "
+        let all = try XCTUnwrap(draft.update(avatarImageID: "photo"))
+        XCTAssertEqual(all.name, "Revised")
+        XCTAssertEqual(all.description, "")
+        XCTAssertEqual(all.avatarImageId, "photo")
+    }
+
+    func testNativeGroupSaveRetriesAllEditsAndExitsOnlyAfterSuccess() async throws {
+        let api = FakeChatAPI()
+        let initial = GroupInfoResponse(
+            id: "group", name: "Saved name", description: "Saved description",
+            myRole: .admin, kind: .group, speakingMode: .unrestricted)
+        await api.setConversationPageMetadata(group: initial)
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        _ = try await store.groupInfo(chatID: "group")
+        var draft = GroupEditDraft(name: "Saved name", description: "Saved description")
+        draft.name = "New name"
+        draft.description = "Unsaved description"
+        var exits = 0
+
+        @MainActor
+        func submit() async throws {
+            try await draft.submit(
+                to: store, chatID: initial.id, avatarImageID: "uploaded-photo",
+                authorized: { true }
+            ) { exits += 1 }
+        }
+
+        let firstAttempt = Task { try await submit() }
+        await api.waitForGroupUpdateRequests(1)
+        XCTAssertEqual(exits, 0)
+        await api.finishGroupUpdate(0, with: .failure(APIError.unavailable))
+        do {
+            try await firstAttempt.value
+            XCTFail("The failed update must leave the draft available for retry")
+        } catch APIError.unavailable {}
+        XCTAssertEqual(exits, 0)
+        XCTAssertTrue(draft.hasChanges)
+
+        let retry = Task { try await submit() }
+        await api.waitForGroupUpdateRequests(2)
+        XCTAssertEqual(exits, 0)
+        await api.finishGroupUpdate(
+            1,
+            with: .success(
+                .init(
+                    id: "group", name: "New name", description: "Unsaved description",
+                    myRole: .admin, kind: .group, speakingMode: .unrestricted)))
+        try await retry.value
+        XCTAssertEqual(exits, 1)
+        let writes = await api.recordedGroupUpdateBodies()
+        XCTAssertEqual(writes.map(\.name), ["New name", "New name"])
+        XCTAssertEqual(writes.map(\.description), ["Unsaved description", "Unsaved description"])
+        XCTAssertEqual(writes.map(\.avatarImageId), ["uploaded-photo", "uploaded-photo"])
+    }
+
     #if os(macOS)
         private func formControls(in view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap { formControls(in: $0) }
-        }
-
-        private func pressInvitationControl(_ identifier: String, in root: NSView) async throws {
-            let identifierSelector = NSSelectorFromString("accessibilityIdentifier")
-            let childrenSelector = NSSelectorFromString("accessibilityChildren")
-            func find(_ value: Any) -> NSObject? {
-                guard let element = value as? NSObject else { return nil }
-                if element.responds(to: identifierSelector),
-                    element.perform(identifierSelector)?.takeUnretainedValue() as? String
-                        == identifier
-                {
-                    return element
-                }
-                let children =
-                    element.responds(to: childrenSelector)
-                    ? element.perform(childrenSelector)?.takeUnretainedValue() as? [Any] : nil
-                for child in children ?? (value as? NSView)?.subviews ?? [] {
-                    if let found = find(child) { return found }
-                }
-                return nil
-            }
-            // The form publishes its accessibility rows after the admin lookup.
-            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-            var control = find(root)
-            while control == nil, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(25))
-                root.layoutSubtreeIfNeeded()
-                control = find(root)
-            }
-            let element = try XCTUnwrap(
-                control, "Missing invitation control: \(identifier), form bounds: \(root.bounds)")
-            let press = NSSelectorFromString("accessibilityPerformPress")
-            XCTAssertTrue(element.responds(to: press))
-            _ = element.perform(press)
-        }
-
-        private func clickForm(_ point: NSPoint, in view: NSView) throws {
-            let window = try XCTUnwrap(view.window)
-            let local = NSPoint(
-                x: point.x, y: view.isFlipped ? point.y : view.bounds.height - point.y)
-            let location = view.convert(local, to: nil)
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try XCTUnwrap(
-                    NSEvent.mouseEvent(
-                        with: type, location: location, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: window.windowNumber, context: nil, eventNumber: 0,
-                        clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-                window.sendEvent(event)
-            }
         }
 
         private func captureForm(_ view: NSView, name: String) throws {
@@ -1448,141 +1489,6 @@ final class ChatStoreTests: XCTestCase {
             XCTAssertTrue(writes.isEmpty, "Discard must not save the group")
         }
 
-        func testNativeGroupFieldSavesAdvanceOnlyTheirOwnBaselines() async throws {
-            let api = FakeChatAPI()
-            let initial = GroupInfoResponse(
-                id: "group", name: "Saved name", description: "Saved description",
-                myRole: .admin, kind: .group, speakingMode: .unrestricted)
-            await api.setConversationPageMetadata(group: initial)
-            let store = try inviteStore(api)
-            defer { store.reset() }
-            _ = try await store.groupInfo(chatID: "group")
-            let exitGuard = FormExitGuard()
-            let owner = UUID()
-            var exits = 0
-            let root = NavigationStack {
-                GroupEditingView(
-                    store: store, exitGuard: exitGuard, exitOwner: owner, info: initial,
-                    onBack: { exits += 1 })
-            }
-            .formDiscardConfirmation(exitGuard)
-            let host = NSHostingController(rootView: root.frame(width: 700, height: 1000))
-            let window = NSWindow(
-                contentRect: CGRect(x: 0, y: 0, width: 700, height: 1000),
-                styleMask: [.titled], backing: .buffered, defer: false)
-            window.animationBehavior = .none
-            window.isReleasedWhenClosed = false
-            window.contentViewController = host
-            window.makeKeyAndOrderFront(nil)
-            defer {
-                window.contentViewController = nil
-                window.close()
-            }
-            try await Task.sleep(for: .milliseconds(200))
-            let name = try XCTUnwrap(
-                formControls(in: host.view).compactMap { $0 as? NSTextField }
-                    .first { $0.isEditable && $0.stringValue == "Saved name" })
-            name.stringValue = "New name"
-            name.delegate?.controlTextDidChange?(
-                Notification(name: NSControl.textDidChangeNotification, object: name))
-            let description = try XCTUnwrap(
-                formControls(in: host.view).compactMap { $0 as? NSTextView }
-                    .first { $0.isEditable && $0.string == "Saved description" })
-            description.string = "Unsaved description"
-            description.didChangeText()
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertTrue(exitGuard.isProtected)
-            try clickForm(NSPoint(x: 75, y: 105), in: host.view)
-            await api.waitForGroupUpdateRequests(1)
-            exitGuard.requestExit { exits += 1 }
-            XCTAssertFalse(exitGuard.showsDiscardConfirmation, "A held write refuses exit")
-            await api.finishGroupUpdate(0, with: .failure(APIError.unavailable))
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertTrue(exitGuard.isProtected)
-            XCTAssertEqual(name.stringValue, "New name")
-            try clickForm(NSPoint(x: 75, y: 105), in: host.view)
-            await api.waitForGroupUpdateRequests(2)
-            await api.finishGroupUpdate(
-                1,
-                with: .success(
-                    .init(
-                        id: "group", name: "New name", description: "Saved description",
-                        myRole: .admin, kind: .group, speakingMode: .unrestricted)))
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertTrue(exitGuard.isProtected, "Saving name must not clear the description draft")
-            exitGuard.requestExit { exits += 1 }
-            XCTAssertTrue(exitGuard.showsDiscardConfirmation)
-            try await Task.sleep(for: .milliseconds(100))
-            try captureForm(host.view, name: "Partially saved group form retains description")
-            exitGuard.cancelDiscard()
-            try await Task.sleep(for: .milliseconds(300))
-            XCTAssertEqual(exits, 0)
-            XCTAssertEqual(description.string, "Unsaved description")
-            try clickForm(NSPoint(x: 90, y: 326), in: host.view)
-            await api.waitForGroupUpdateRequests(3)
-            await api.finishGroupUpdate(
-                2,
-                with: .success(
-                    .init(
-                        id: "group", name: "New name", description: "Unsaved description",
-                        myRole: .admin, kind: .group, speakingMode: .unrestricted)))
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertFalse(exitGuard.isProtected)
-            let writes = await api.recordedGroupUpdateBodies()
-            XCTAssertEqual(writes.map(\.name), ["New name", "New name", nil])
-            XCTAssertEqual(writes.map(\.description), [nil, nil, "Unsaved description"])
-        }
-
-        func testNativeInvitationCreationResetsDirtyExpiryOnlyAfterSuccess() async throws {
-            let api = FakeChatAPI()
-            await api.setConversationPageMetadata(
-                group: .init(
-                    id: "group", myRole: .admin, kind: .group))
-            let store = try inviteStore(api)
-            defer { store.reset() }
-            let exitGuard = FormExitGuard()
-            let owner = UUID()
-            let root = NavigationStack {
-                GroupInvitesView(
-                    store: store, exitGuard: exitGuard, exitOwner: owner,
-                    chatID: "group", onBack: {})
-            }
-            .formDiscardConfirmation(exitGuard)
-            .environment(\.accessibilityEnabled, true)
-            let host = NSHostingController(rootView: root.frame(width: 700, height: 800))
-            let window = NSWindow(
-                contentRect: CGRect(x: 0, y: 0, width: 700, height: 800),
-                styleMask: [.titled], backing: .buffered, defer: false)
-            window.animationBehavior = .none
-            window.isReleasedWhenClosed = false
-            window.contentViewController = host
-            window.makeKeyAndOrderFront(nil)
-            defer {
-                window.contentViewController = nil
-                window.close()
-            }
-            try await pressInvitationControl("group-invite-expiry", in: host.view)
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertTrue(exitGuard.isProtected)
-            try captureForm(host.view, name: "Invitation draft with expiry")
-            try await pressInvitationControl("group-invite-create", in: host.view)
-            await api.waitForInviteCreateRequests(1)
-            exitGuard.requestExit {}
-            XCTAssertFalse(exitGuard.showsDiscardConfirmation)
-            await api.finishInviteCreate(0, with: .failure(APIError.unavailable))
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertTrue(exitGuard.isProtected)
-            try captureForm(host.view, name: "Invitation failure retains draft")
-            try await pressInvitationControl("group-invite-create", in: host.view)
-            await api.waitForInviteCreateRequests(2)
-            await api.finishInviteCreate(1, with: .success(try invitePreview().invite))
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertFalse(exitGuard.isProtected)
-            try captureForm(host.view, name: "Invitation success clears draft")
-            let writes = await api.recordedInviteCreateBodies()
-            XCTAssertEqual(writes.count, 2)
-            XCTAssertTrue(writes.allSatisfy { $0.expiresAt != nil })
-        }
     #endif
 
     func testDirectoryInvitationDetectionMatchesGeneratedCodesAndApplicationOrigin() throws {
@@ -2007,6 +1913,52 @@ final class ChatStoreTests: XCTestCase {
         inbox.setAccount(nil)
         inbox.setAccount(1)
         XCTAssertFalse(inbox.mayManage("42"))
+    }
+
+    func testInvitationCreationResetsDirtyExpiryOnlyAfterSuccess() async throws {
+        let api = FakeChatAPI()
+        await api.setConversationPageMetadata(
+            group: .init(id: "group", myRole: .admin, kind: .group))
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        let draft = GroupInvitationDraft()
+        XCTAssertEqual(draft.lifetime, .week)
+        XCTAssertFalse(draft.isDirty)
+        draft.lifetime = .day
+        let first = Task { try await draft.create(store: store, chatID: "group") }
+        await api.waitForInviteCreateRequests(1)
+        XCTAssertTrue(draft.isDirty)
+        await api.finishInviteCreate(0, with: .failure(APIError.unavailable))
+        do {
+            _ = try await first.value
+            XCTFail("Creation should fail and retain the draft")
+        } catch APIError.unavailable {}
+        XCTAssertTrue(draft.isDirty)
+        XCTAssertEqual(draft.lifetime, .day)
+        let retry = Task { try await draft.create(store: store, chatID: "group") }
+        await api.waitForInviteCreateRequests(2)
+        await api.finishInviteCreate(1, with: .success(try invitePreview().invite))
+        _ = try await retry.value
+        XCTAssertFalse(draft.isDirty)
+        XCTAssertEqual(draft.lifetime, .week)
+        let writes = await api.recordedInviteCreateBodies()
+        XCTAssertEqual(writes.count, 2)
+        XCTAssertTrue(writes.allSatisfy { $0.expiresAt != nil })
+        let sends = await api.recordedInviteSendBodies()
+        XCTAssertTrue(sends.isEmpty, "Creating an invitation must never send a message")
+    }
+
+    func testInvitationExpiryPresetsStartWhenTheLinkIsCreated() {
+        let created = Date(timeIntervalSince1970: 1_800_000_000)
+        let custom = created.addingTimeInterval(90)
+        XCTAssertEqual(
+            InviteLifetime.day.endDate(from: created, custom: custom),
+            created.addingTimeInterval(86_400))
+        XCTAssertEqual(
+            InviteLifetime.week.endDate(from: created, custom: custom),
+            created.addingTimeInterval(604_800))
+        XCTAssertEqual(InviteLifetime.custom.endDate(from: created, custom: custom), custom)
+        XCTAssertNil(InviteLifetime.never.endDate(from: created, custom: custom))
     }
 
     func testInviteDraftDoesNotRouteAnyOfToAnOptionalGroup() throws {

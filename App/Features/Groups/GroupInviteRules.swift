@@ -71,91 +71,96 @@ struct GroupInviteRulesEditor: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        Toggle("Members of another group", isOn: $rules.membership)
-        if rules.membership {
-            NavigationLink {
-                GroupInviteGroupPicker(store: store, title: "Prerequisite Group", excluding: chatID)
-                {
-                    rules.group = $0
-                }.voicePlaybackHeader()
-            } label: {
-                if let group = rules.group {
-                    Text(group.name)
-                } else {
-                    Text("Choose prerequisite group")
-                }
-            }
-        }
-        Toggle("Minimum reading access", isOn: $rules.readAccess)
-        if rules.readAccess {
-            Picker("Reading access", selection: $rules.minimum) {
-                ForEach(0...10, id: \.self) { Text(verbatim: String($0)).tag($0) }
-            }
-            DisclosureGroup("Eligible forum groups", isExpanded: $showGroups) {
-                if let groups {
-                    let eligible = groups.filter { $0.readAccess >= rules.minimum }
-                    if eligible.isEmpty { Text("No results found").foregroundStyle(.secondary) }
-                    ForEach(eligible) { group in
-                        let dark = group.chatGroupColorDark.flatMap { $0.isEmpty ? nil : $0 }
-                        let color =
-                            scheme == .dark ? dark ?? group.chatGroupColor : group.chatGroupColor
-                        LabeledContent {
-                            Text(verbatim: String(group.readAccess))
-                        } label: {
-                            Text(group.name).foregroundStyle(
-                                color.flatMap { bubbleColor(hex: $0) } ?? .primary)
-                        }
+        DisclosureGroup("Requirements") {
+            Toggle("Members of another group", isOn: $rules.membership)
+            if rules.membership {
+                NavigationLink {
+                    GroupInviteGroupPicker(
+                        store: store, title: "Prerequisite Group", excluding: chatID
+                    ) {
+                        rules.group = $0
+                    }.voicePlaybackHeader()
+                } label: {
+                    if let group = rules.group {
+                        Text(group.name)
+                    } else {
+                        Text("Choose prerequisite group")
                     }
-                } else if groupsFailed {
-                    Button("Retry") { retry += 1 }
-                } else {
-                    ProgressView()
                 }
             }
-            .task(id: showGroups ? retry : nil) {
-                guard showGroups, groups == nil else { return }
-                groupsFailed = false
-                do {
-                    groups = try await store.inviteReadAccessGroups(chatID: chatID)
-                } catch is CancellationError {} catch { groupsFailed = true }
-            }
-        }
-        Toggle("Hold any selected medal", isOn: $rules.medals)
-        if rules.medals {
-            NavigationLink {
-                InviteMedalPicker(
-                    store: store, chatID: chatID, catalog: $catalog, selection: $rules.medalIDs
-                )
-                .voicePlaybackHeader()
-            } label: {
-                Text("Choose medals")
-            }
-            if !rules.medalIDs.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack {
-                        ForEach(rules.medalIDs.sorted(), id: \.self) { id in
-                            let name = catalog?.names[id] ?? String(id)
-                            Button {
-                                rules.medalIDs.remove(id)
+            Toggle("Minimum reading access", isOn: $rules.readAccess)
+            if rules.readAccess {
+                Picker("Reading access", selection: $rules.minimum) {
+                    ForEach(0...10, id: \.self) { Text(verbatim: String($0)).tag($0) }
+                }
+                DisclosureGroup("Eligible forum groups", isExpanded: $showGroups) {
+                    if let groups {
+                        let eligible = groups.filter { $0.readAccess >= rules.minimum }
+                        if eligible.isEmpty { Text("No results found").foregroundStyle(.secondary) }
+                        ForEach(eligible) { group in
+                            let dark = group.chatGroupColorDark.flatMap { $0.isEmpty ? nil : $0 }
+                            let color =
+                                scheme == .dark
+                                ? dark ?? group.chatGroupColor : group.chatGroupColor
+                            LabeledContent {
+                                Text(verbatim: String(group.readAccess))
                             } label: {
-                                RoundChipLayout(isCircular: false) {
-                                    HStack(spacing: 4) {
-                                        Text(name)
-                                        Image(systemName: "xmark")
-                                    }.font(.caption)
-                                        .padding(.horizontal, 8).padding(.vertical, 5)
-                                }.background(
-                                    Color.accentColor.opacity(0.12), in: Capsule(style: .circular))
-                            }.buttonStyle(.plain).accessibilityLabel("Remove \(name)")
+                                Text(group.name).foregroundStyle(
+                                    color.flatMap { bubbleColor(hex: $0) } ?? .primary)
+                            }
+                        }
+                    } else if groupsFailed {
+                        Button("Retry") { retry += 1 }
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .task(id: showGroups ? retry : nil) {
+                    guard showGroups, groups == nil else { return }
+                    groupsFailed = false
+                    do {
+                        groups = try await store.inviteReadAccessGroups(chatID: chatID)
+                    } catch is CancellationError {} catch { groupsFailed = true }
+                }
+            }
+            Toggle("Hold any selected medal", isOn: $rules.medals)
+            if rules.medals {
+                NavigationLink {
+                    InviteMedalPicker(
+                        store: store, chatID: chatID, catalog: $catalog, selection: $rules.medalIDs
+                    )
+                    .voicePlaybackHeader()
+                } label: {
+                    Text("Choose medals")
+                }
+                if !rules.medalIDs.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack {
+                            ForEach(rules.medalIDs.sorted(), id: \.self) { id in
+                                let name = catalog?.names[id] ?? String(id)
+                                Button {
+                                    rules.medalIDs.remove(id)
+                                } label: {
+                                    RoundChipLayout(isCircular: false) {
+                                        HStack(spacing: 4) {
+                                            Text(name)
+                                            Image(systemName: "xmark")
+                                        }.font(.caption)
+                                            .padding(.horizontal, 8).padding(.vertical, 5)
+                                    }.background(
+                                        Color.accentColor.opacity(0.12),
+                                        in: Capsule(style: .circular))
+                                }.buttonStyle(.plain).accessibilityLabel("Remove \(name)")
+                            }
                         }
                     }
                 }
             }
-        }
-        if rules.conditionCount > 1 {
-            Picker("Match conditions", selection: $rules.matchAny) {
-                Text("All conditions").tag(false)
-                Text("Any condition").tag(true)
+            if rules.conditionCount > 1 {
+                Picker("Match conditions", selection: $rules.matchAny) {
+                    Text("All conditions").tag(false)
+                    Text("Any condition").tag(true)
+                }
             }
         }
         Toggle("Require administrator approval", isOn: $rules.approval)
@@ -213,7 +218,7 @@ private struct InviteMedalPicker: View {
                 ProgressView()
             }
         }
-        .navigationTitle("Choose medals")
+        .modifier(GroupPanelNavigation(title: "Choose medals"))
         .task(id: retry) {
             guard catalog == nil else { return }
             failed = false
@@ -227,6 +232,7 @@ private struct InviteMedalPicker: View {
 struct GroupInviteSummary: View {
     let invite: GroupInvite
     let medalNames: [Int32: String]
+    var showsApproval = true
 
     var body: some View {
         if let uid = invite.targetUid {
@@ -248,7 +254,7 @@ struct GroupInviteSummary: View {
         } else {
             Text("Anyone with the link")
         }
-        if invite.requiresApproval {
+        if showsApproval && invite.requiresApproval {
             Label("Administrator approval required", systemImage: "checkmark.shield")
             if let question = invite.approvalQuestion { Text(question) }
         }

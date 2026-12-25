@@ -151,7 +151,10 @@ struct FriendPrivacySettingsView: View {
     @State private var loadRetryTask: Task<Void, Never>?
     @State private var presenceLoadRetryTask: Task<Void, Never>?
 
-    init(store: ChatStore, peerUID: Int32) {
+    private let peer: MemberSummary?
+
+    init(store: ChatStore, peerUID: Int32, peer: MemberSummary? = nil) {
+        self.peer = peer?.uid == peerUID ? peer : nil
         self.store = store
         _model = StateObject(
             wrappedValue: ReadReceiptPrivacySettingsModel(
@@ -168,16 +171,22 @@ struct FriendPrivacySettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Section {
-                    ReadReceiptPrivacyOptions(model: model, onRetryLoad: retryLoad)
-                } header: {
-                    Text("Read Receipts")
-                } footer: {
-                    Text(
-                        "Read receipts are mutual. If you hide yours from this friend, you won’t be able to see theirs."
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                if let peer {
+                    let name =
+                        peer.username.flatMap { $0.isEmpty ? nil : $0 }
+                        ?? AppLanguage.localized("UID \(String(peer.uid))")
+                    Section {
+                        HStack(spacing: 12) {
+                            AvatarView(
+                                url: peer.avatarUrl.flatMap(URL.init(string:)), displayName: name,
+                                diameter: 44)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: name).font(.headline)
+                                Text("Only applies to \(name)").font(.subheadline).foregroundStyle(
+                                    .secondary)
+                            }
+                        }
+                    }
                 }
                 Section {
                     presenceOptions
@@ -186,6 +195,17 @@ struct FriendPrivacySettingsView: View {
                 } footer: {
                     Text(
                         "Last seen and online status are mutual. If you hide yours from this friend, you won’t be able to see their exact last seen or online status."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+                Section {
+                    ReadReceiptPrivacyOptions(model: model, onRetryLoad: retryLoad)
+                } header: {
+                    Text("Read Receipts")
+                } footer: {
+                    Text(
+                        "Read receipts are mutual. If you hide yours from this friend, you won’t be able to see theirs."
                     )
                     .font(.footnote)
                     .foregroundStyle(.secondary)

@@ -102,6 +102,7 @@ struct NotificationSettingsView: View {
     var usesHeroLayout = false
     var onClose: (() -> Void)? = nil
     @State private var profileUserID: Int32?
+    @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system.rawValue
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system.rawValue
     @Environment(\.conversationDisplayValues) private var displayValues
     @AppStorage(MessageTextSizePreference.storageKey)
@@ -144,6 +145,7 @@ struct NotificationSettingsView: View {
             .voicePlaybackCover { profileUserID = nil }
             .modifier(ProfileModalSizing())
         }
+        .environment(\.locale, (AppLanguage(rawValue: language) ?? .system).locale)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 Task { await notifications.refreshAuthorization() }

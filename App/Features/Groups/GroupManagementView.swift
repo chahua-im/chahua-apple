@@ -2,13 +2,22 @@ import ChahuaAPI
 import SwiftUI
 
 struct GroupManagementView: View {
-    let chatID: String
+    let chat: ChatListItem
+    let currentUserID: Int32
+    private var chatID: String { chat.id }
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AppLanguage.storageKey) private var languageRawValue = AppLanguage.system.rawValue
+    @State private var updated = false
     @ObservedObject var store: ChatStore
     @ObservedObject var exitGuard: FormExitGuard
     @State private var editing = false
     @State private var editingOwner = UUID()
     @State private var inviting = false
     @State private var invitingOwner = UUID()
+
+    private var cardBackground: Color {
+        colorScheme == .light ? .white : ChahuaTheme.ChatBubble.incomingBackground(for: colorScheme)
+    }
 
     private var group: GroupInfoResponse? {
         guard let info = store.groupInfoByChatID[chatID], info.kind == .group, info.myRole == .admin
@@ -17,66 +26,103 @@ struct GroupManagementView: View {
     }
 
     var body: some View {
-        Form {
+        ScrollView {
             if let group {
-                Section {
-                    Button {
-                        editingOwner = UUID()
-                        editing = true
-                    } label: {
-                        Label("Edit Group", systemImage: "pencil")
-                    }
-                    .accessibilityIdentifier("group-edit-button")
-                }
-                Section {
-                    Button {
-                        invitingOwner = UUID()
-                        inviting = true
-                    } label: {
-                        Label("Manage Invitations", systemImage: "link.badge.plus")
-                    }
-                    GroupInviteReviewLink(store: store, chatID: chatID)
-                }
-                Section {
-                    if let visibility = group.membershipMessagePolicy?.visibility {
-                        NavigationLink {
-                            GroupPolicyView(chatID: chatID, store: store, policy: .membership)
-                        } label: {
-                            LabeledContent {
-                                Text(visibility.localizedTitle)
-                            } label: {
-                                Label("Membership messages", systemImage: "person.2")
+                VStack(spacing: 16) {
+                    AvatarView(
+                        url: group.avatar.flatMap(URL.init(string:)),
+                        displayName: group.name ?? chat.chatDisplayName, diameter: 72)
+                    VStack(spacing: 4) {
+                        Text(group.name ?? chat.chatDisplayName)
+                            .font(.headline)
+                            .multilineTextAlignment(.center)
+                        ChatPresenceContent(presence: store.presence) { snapshot in
+                            if let subtitle = ChatPresenceDisplay.subtitle(
+                                for: chat, in: snapshot,
+                                language: AppLanguage(rawValue: languageRawValue) ?? .system)
+                            {
+                                Text(subtitle).font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    } else {
-                        Text("Membership message policy is unavailable.").foregroundStyle(
-                            .secondary)
                     }
-                    if let mode = group.speakingMode {
-                        NavigationLink {
-                            GroupPolicyView(chatID: chatID, store: store, policy: .speaking)
+                    if updated {
+                        Label("Group updated", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .task {
+                                try? await Task.sleep(for: .seconds(3))
+                                if !Task.isCancelled { updated = false }
+                            }
+                    }
+                    VStack(spacing: 0) {
+                        Button {
+                            updated = false
+                            editingOwner = UUID()
+                            editing = true
                         } label: {
-                            LabeledContent {
-                                Text(mode.localizedTitle)
-                            } label: {
-                                Label("Speaking permissions", systemImage: "bubble.left")
+                            GroupInfoLinkLabel(title: "Edit group", symbol: "pencil")
+                        }
+                        .accessibilityIdentifier("group-edit-button")
+                        Divider()
+                        GroupMembersLink(chat: chat, currentUserID: currentUserID, store: store)
+                        Divider()
+                        Button {
+                            invitingOwner = UUID()
+                            inviting = true
+                        } label: {
+                            GroupInfoLinkLabel(title: "Invitations", symbol: "link")
+                        }
+                    }
+                    .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Permissions").font(.subheadline).foregroundStyle(.secondary)
+                            .padding(.leading, 12)
+                        VStack(spacing: 0) {
+                            if let mode = group.speakingMode {
+                                NavigationLink {
+                                    GroupPolicyView(chatID: chatID, store: store, policy: .speaking)
+                                } label: {
+                                    GroupInfoLinkLabel(
+                                        title: "Speaking permissions", symbol: "bubble.left",
+                                        value: mode.localizedTitle)
+                                }
+                            } else {
+                                Text("Speaking permissions are unavailable.").foregroundStyle(
+                                    .secondary
+                                ).padding(12)
+                            }
+                            Divider()
+                            if let visibility = group.membershipMessagePolicy?.visibility {
+                                NavigationLink {
+                                    GroupPolicyView(
+                                        chatID: chatID, store: store, policy: .membership)
+                                } label: {
+                                    GroupInfoLinkLabel(
+                                        title: "Membership messages", symbol: "bell",
+                                        value: visibility.localizedTitle)
+                                }
+                            } else {
+                                Text("Membership message policy is unavailable.").foregroundStyle(
+                                    .secondary
+                                ).padding(12)
                             }
                         }
-                    } else {
-                        Text("Speaking permissions are unavailable.").foregroundStyle(.secondary)
+                        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
                     }
                 }
+                .buttonStyle(.plain)
+                .frame(maxWidth: 560)
+                .padding(12)
+                .frame(maxWidth: .infinity)
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Group Management")
+        .background(ChahuaTheme.conversationBackground(for: colorScheme))
+        .presenceScope(ChatPresenceDisplay.scope(for: chat), store: store)
         .navigationDestination(isPresented: $editing) {
             if let group {
                 GroupEditingView(
                     store: store, exitGuard: exitGuard, exitOwner: editingOwner,
-                    info: group, onBack: { editing = false }
+                    info: group, onBack: { editing = false }, onSaved: { updated = true }
                 )
-                .modifier(GroupInfoDestinationNavigation())
                 .voicePlaybackHeader()
             }
         }
@@ -86,8 +132,7 @@ struct GroupManagementView: View {
                     store: store, exitGuard: exitGuard, exitOwner: invitingOwner,
                     chatID: chatID, onBack: { inviting = false }
                 )
-                .formStyle(.grouped)
-                .modifier(GroupInfoDestinationNavigation())
+                .modifier(GroupPanelNavigation(title: "Invitations"))
                 .voicePlaybackHeader()
             }
         }
@@ -119,6 +164,7 @@ struct GroupPolicyChoice: View {
                 Spacer()
                 if selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
             }
+            .frame(minHeight: 34)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -163,7 +209,11 @@ private struct GroupPolicyView: View {
                             }
                         }
                     } header: {
-                        Text("Who can see membership messages")
+                        if let name = group.name {
+                            Text(name)
+                        } else {
+                            Text("Who can see membership messages")
+                        }
                     } footer: {
                         Text(
                             "Applies to past and new membership messages. Account preferences may hide them further."
@@ -182,6 +232,8 @@ private struct GroupPolicyView: View {
                                 }
                             }
                         }
+                    } header: {
+                        if let name = group.name { Text(name) }
                     } footer: {
                         if let mode = group.speakingMode { Text(mode.groupRestrictionExplanation) }
                         Text(
@@ -196,8 +248,7 @@ private struct GroupPolicyView: View {
         }
         .formStyle(.grouped)
         .disabled(saving)
-        .navigationTitle(policy.title)
-        .modifier(GroupInfoDestinationNavigation())
+        .modifier(GroupPanelNavigation(title: policy.title))
         .voicePlaybackHeader()
     }
 
@@ -212,7 +263,9 @@ private struct GroupPolicyView: View {
                 store.groupInfoByChatID[chatID]?.myRole == .admin
             else { return }
             do { try await operation() } catch is CancellationError {} catch {
-                if store.sessionRevision == session { failure = error.localizedDescription }
+                if store.sessionRevision == session {
+                    failure = AppLanguage.localized("Couldn’t save group changes. Try again.")
+                }
             }
         }
     }
