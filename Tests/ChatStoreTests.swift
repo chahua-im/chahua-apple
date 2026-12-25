@@ -2327,6 +2327,76 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(directory.nextCursor, 3)
     }
 
+    #if os(macOS)
+        func testMemberProfileBackAndCloseWithHiddenToolbar() async throws {
+            let api = FakeChatAPI()
+            await api.setConversationPageMetadata(
+                group: .init(
+                    id: "source", myRole: .admin, kind: .group,
+                    speakingMode: .unrestricted, mySpeakingMode: .unrestricted,
+                    effectiveSpeakingMode: .unrestricted))
+            let member = MemberResponse(uid: 7, role: .member, speakingMode: .threadsOnly)
+            await api.setMemberPage(
+                .init(members: [member], nextCursor: nil, canManageMembers: true))
+            let store = try inviteStore(api)
+            defer { store.reset() }
+            _ = try await store.groupInfo(chatID: "source")
+            var closes = 0
+            let root = NavigationStack {
+                ProfileMemberManagementLink(
+                    store: store, chatID: "source", uid: 7, account: 1, onClose: { closes += 1 }
+                )
+                .toolbar(.hidden, for: .windowToolbar)
+            }
+            .transaction { $0.disablesAnimations = true }
+            .accessibilityElement(children: .contain)
+            .environment(\.accessibilityEnabled, true)
+            let host = NSHostingController(rootView: root.frame(width: 380, height: 480))
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 380, height: 480),
+                styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = host
+            defer {
+                window.contentViewController = nil
+                window.close()
+            }
+
+            @MainActor func button(_ name: String, in element: AnyObject) -> AnyObject? {
+                if element.accessibilityIdentifier?() == name
+                    || element.accessibilityLabel?() == name,
+                    element.responds(
+                        to: #selector(NSAccessibilityProtocol.accessibilityPerformPress))
+                {
+                    return element
+                }
+                let children =
+                    element.accessibilityChildren?() ?? (element as? NSView)?.subviews ?? []
+                for child in children {
+                    if let found = button(name, in: child as AnyObject) { return found }
+                }
+                return nil
+            }
+            @MainActor func press(_ name: String, line: UInt = #line) async throws {
+                for _ in 0..<100 {
+                    host.view.layoutSubtreeIfNeeded()
+                    if let control = button(name, in: window) {
+                        XCTAssertTrue(control.accessibilityPerformPress(), line: line)
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                XCTFail("Missing control: \(name)", line: line)
+            }
+            try await press("profile-manage-member")
+            try await press(AppLanguage.localized("Back"))
+            XCTAssertEqual(closes, 0)
+            try await press("profile-manage-member")
+            try await press(AppLanguage.localized("Close"))
+            XCTAssertEqual(closes, 1)
+        }
+    #endif
+
     func testProfileMemberRequiresExactUIDAndRejectsLostAuthority() async throws {
         let api = FakeChatAPI()
         await api.setConversationPageMetadata(

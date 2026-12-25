@@ -202,7 +202,8 @@ struct UserProfileView: View {
                 }
                 if let sourceGroupID {
                     ProfileMemberManagementLink(
-                        store: store, chatID: sourceGroupID, uid: uid, account: currentUserID
+                        store: store, chatID: sourceGroupID, uid: uid, account: currentUserID,
+                        onClose: onClose
                     )
                     .id(sourceGroupID)
                 }

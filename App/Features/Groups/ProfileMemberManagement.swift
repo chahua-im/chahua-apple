@@ -101,8 +101,13 @@ struct ProfileMemberManagementLink: View {
     @StateObject private var membership: ProfileGroupMembership
     @Environment(\.scenePhase) private var scenePhase
 
-    init(store: ChatStore, chatID: String, uid: Int32, account: Int32) {
+    // SwiftUI resolves pushed destinations outside the profile’s local environment.
+    // Give each page the profile owner's Close action, even over a group inspector.
+    let onClose: (() -> Void)?
+
+    init(store: ChatStore, chatID: String, uid: Int32, account: Int32, onClose: (() -> Void)?) {
         self.store = store
+        self.onClose = onClose
         _membership = StateObject(
             wrappedValue: ProfileGroupMembership(
                 store: store, chatID: chatID, uid: uid, account: account))
@@ -128,6 +133,7 @@ struct ProfileMemberManagementLink: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("profile-manage-member")
             }
         }
         .task(id: store.groupInfoByChatID[membership.chatID]?.myRole) { await membership.refresh() }
@@ -135,8 +141,9 @@ struct ProfileMemberManagementLink: View {
             if phase == .active { Task { await membership.refresh() } }
         }
         .navigationDestination(isPresented: $membership.presented) {
-            ProfileMemberManagement(store: store, membership: membership)
-                .modifier(GroupInfoDestinationNavigation())
+            ProfileMemberManagement(store: store, membership: membership, onClose: onClose)
+                .modifier(GroupPanelNavigation(title: "Manage Member"))
+                .environment(\.closeGroupPanel, onClose)
                 .voicePlaybackHeader()
         }
     }
@@ -145,6 +152,7 @@ struct ProfileMemberManagementLink: View {
 private struct ProfileMemberManagement: View {
     @ObservedObject var store: ChatStore
     @ObservedObject var membership: ProfileGroupMembership
+    let onClose: (() -> Void)?
     @State private var pending: Action?
     @State private var busy = false
     @State private var failure: String?
@@ -241,11 +249,6 @@ private struct ProfileMemberManagement: View {
         }
         .formStyle(.grouped)
         .disabled(busy || !membership.eligible)
-        .navigationTitle("Manage Member")
-        #if os(macOS)
-            // The profile card hides its toolbar. This pushed page needs native Back.
-            .toolbar(.visible, for: .windowToolbar)
-        #endif
         .navigationDestination(isPresented: $showsSpeaking) { speakingPage }
         .onChange(of: membership.member?.role) { _, _ in
             pending = nil
@@ -314,8 +317,9 @@ private struct ProfileMemberManagement: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Speaking permissions")
         .disabled(busy)
+        .modifier(GroupPanelNavigation(title: "Speaking permissions"))
+        .environment(\.closeGroupPanel, onClose)
         .voicePlaybackHeader()
         .onDisappear { failure = nil }
     }

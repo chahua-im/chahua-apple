@@ -769,26 +769,6 @@ struct GroupInfoRootNavigation: ViewModifier {
     }
 }
 
-/// Navigation-bar visibility is scoped to each pushed page, never the parent stack.
-struct GroupInfoDestinationNavigation: ViewModifier {
-    #if os(macOS)
-        @Environment(\.chatInfoIsModal) private var chatInfoIsModal
-    #endif
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        #if os(iOS)
-            content.toolbar(.visible, for: .navigationBar)
-        #else
-            if chatInfoIsModal {
-                content.toolbar(.visible, for: .windowToolbar)
-            } else {
-                content
-            }
-        #endif
-    }
-}
-
 private struct CloseGroupPanelKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }

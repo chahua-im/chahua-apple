@@ -87,7 +87,7 @@ The Chat Info root shares its neutral surface, close/title header, identity, act
 
 User profiles are always independent modal cards on macOS and iPad, including when opened from Chat Info, member lists, friend requests, saved/forwarded messages, or settings. A profile opened from a Chat Info modal layers above that modal instead of replacing its page. Show distinct identity labels, UID and permitted presence once. Keep square action tiles directly below the identity and Copy ID inside More. Place Approve and Decline after the verification details. A pending outgoing request has one status. A failed profile load has a dedicated retry state. Compact iPhone retains pushed profile navigation where it was previously used.
 
-Profile Close clears the selection owned by its presenter, including profiles layered above Chat Info or settings. The card receives an explicit close action rather than asking its nested navigation stack to dismiss. Its compact Close label owns the full 44pt hit region; pushed iPhone profiles retain native Back navigation.
+On Mac, Manage Member and Speaking permissions keep Back and Close inside the card above the scrolling form. Back returns one level. Profile Close clears the selection owned by its presenter, including profiles layered above Chat Info or settings. The card receives an explicit close action rather than asking its nested navigation stack to dismiss. Its compact Close label owns the full 44pt hit region; pushed iPhone profiles retain native Back navigation.
 
 ## Search
 
