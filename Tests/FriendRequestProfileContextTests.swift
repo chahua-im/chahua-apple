@@ -67,6 +67,23 @@ final class FriendRequestProfileContextTests: XCTestCase {
         }
     }
 
+    func testHistoryPrioritizesUnresolvedRequestsAndKeepsArchivingPrivate() throws {
+        let oldServer = try request(id: "sent", status: "archived", direction: "outgoing")
+        let received = try request(
+            id: "received", status: "archived", createdAt: "2026-09-02T00:00:00Z")
+        let history = try FriendRequest.history(
+            [
+                request(id: "resolved", status: "accepted", createdAt: "2026-09-04T00:00:00Z"),
+                request(id: "inbox"), oldServer, received,
+                request(id: "new", direction: "outgoing", createdAt: "2026-09-03T00:00:00Z"),
+                request(id: "rejected", status: "rejected"),
+            ], for: 1)
+        XCTAssertEqual(history.map(\.id), ["new", "received", "sent", "resolved", "rejected"])
+        XCTAssertEqual(oldServer.visibleStatus(for: 1), .pending)
+        XCTAssertEqual(received.visibleStatus(for: 1), .archived)
+        XCTAssertEqual(received.visibleStatus(for: 2), .pending)
+    }
+
     func testEveryHistoricalStatusPreservesFullVerificationSnapshot() throws {
         let question = "Original question\nSecond line\n第三行"
         let message = "Full answer\n\nIncluding spacing and **literal markdown**"
@@ -186,12 +203,13 @@ final class FriendRequestProfileContextTests: XCTestCase {
 
     private func request(
         id: String = "request-one", status: String = "pending", direction: String? = nil,
-        question: String? = "Original question", message: String? = "Original answer"
+        question: String? = "Original question", message: String? = "Original answer",
+        createdAt: String = "2026-09-01T00:00:00Z"
     ) throws -> FriendRequest {
         var object: [String: Any] = [
             "id": id, "from": ["uid": 2, "username": "Peer", "gender": 0],
             "to": ["uid": 1, "username": "Me", "gender": 0],
-            "createdAt": "2026-09-01T00:00:00Z", "status": status,
+            "createdAt": createdAt, "status": status,
         ]
         object["direction"] = direction
         object["question"] = question

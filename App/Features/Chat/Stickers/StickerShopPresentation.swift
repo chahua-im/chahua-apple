@@ -1,14 +1,20 @@
+import ChahuaAPI
 import SwiftUI
 
 extension View {
-    func stickerShop(isPresented: Binding<Bool>, library: StickerLibrary) -> some View {
-        modifier(StickerShopPresentation(isPresented: isPresented, library: library))
+    func stickerShop(
+        isPresented: Binding<Bool>, library: StickerLibrary,
+        onSend: ((MessageStickerResponse) async -> Bool)? = nil
+    ) -> some View {
+        modifier(
+            StickerShopPresentation(isPresented: isPresented, library: library, onSend: onSend))
     }
 }
 
 private struct StickerShopPresentation: ViewModifier {
     @Binding var isPresented: Bool
     @ObservedObject var library: StickerLibrary
+    let onSend: ((MessageStickerResponse) async -> Bool)?
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -19,7 +25,7 @@ private struct StickerShopPresentation: ViewModifier {
         #if os(iOS)
             if sizeClass == .compact {
                 content.fullScreenCover(isPresented: $isPresented) {
-                    StickerShopSheet(library: library)
+                    StickerShopSheet(library: library, onSend: onSend)
                         .voicePlaybackCover { isPresented = false }
                 }
             } else {
@@ -29,7 +35,7 @@ private struct StickerShopPresentation: ViewModifier {
             }
         #else
             content.sheet(isPresented: $isPresented) {
-                StickerShopSheet(library: library)
+                StickerShopSheet(library: library, onSend: onSend)
                     .voicePlaybackCover { isPresented = false }
                     .frame(width: 980, height: 720)
             }
@@ -48,7 +54,7 @@ private struct StickerShopPresentation: ViewModifier {
         }
 
         private var wideSheetContent: some View {
-            StickerShopSheet(library: library)
+            StickerShopSheet(library: library, onSend: onSend)
                 .voicePlaybackCover { isPresented = false }
                 .frame(minWidth: 720, idealWidth: 1060, minHeight: 540, idealHeight: 784)
                 .presentationDetents([.large])
@@ -58,11 +64,12 @@ private struct StickerShopPresentation: ViewModifier {
 
 private struct StickerShopSheet: View {
     @ObservedObject var library: StickerLibrary
+    let onSend: ((MessageStickerResponse) async -> Bool)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            StickerDiscoveryView(library: library, onClose: { dismiss() })
+            StickerDiscoveryView(library: library, onClose: { dismiss() }, onSend: onSend)
         }
     }
 }

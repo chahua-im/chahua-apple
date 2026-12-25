@@ -457,7 +457,7 @@ final class OutgoingMessageQueue: ObservableObject {
     private func storageFailed(_ error: Error, generation current: UInt64) {
         guard current == generation, !(error is CancellationError) else { return }
         if ChahuaLocalStore.isDiskFull(error) { onDiskFull?() }
-        if error is QueueError { return }
+        if error is QueueError || error is MessageCompositionError { return }
         if let error = error as? LocalStorageError {
             switch error {
             case .corruptRecord: break
@@ -550,12 +550,14 @@ final class OutgoingMessageQueue: ObservableObject {
 
     func saveDraft(
         chatID: String, threadID: String? = nil, text: String, editRevision: Int64, updatedAt: Date,
-        replyToMessage: MessagePreview? = nil, linkPreviews: [LinkPreviewInput] = []
+        replyToMessage: MessagePreview? = nil, linkPreviews: [LinkPreviewInput] = [],
+        mentionNames: [Int32: String] = [:]
     ) async throws {
         try await editSnapshot(.saveDraft) {
             try await $0.saveDraft(
                 chatID: chatID, threadID: threadID, text: text, editRevision: editRevision,
-                updatedAt: updatedAt, replyToMessage: replyToMessage, linkPreviews: linkPreviews)
+                updatedAt: updatedAt, replyToMessage: replyToMessage, linkPreviews: linkPreviews,
+                mentionNames: mentionNames)
         }
     }
 
@@ -583,6 +585,28 @@ final class OutgoingMessageQueue: ObservableObject {
                 chatID: chatID, threadID: threadID, clientGeneratedID: id,
                 text: text, enqueuedAt: date, clearedDraftRevision: clearedDraftRevision,
                 replyToMessage: replyToMessage, metadata: metadata)
+        }
+    }
+
+    func enqueueTextFile(
+        key: ConversationKey, text: String, name: String, clearedDraftRevision: Int64,
+        replyToMessage: MessagePreview?
+    ) async throws {
+        let current = generation
+        try await requireEnqueuePermission(key)
+        let directory = try requireStore().directory
+        try await withFileLease(in: directory) {
+            let file = try await OutgoingFileImporter(directory: directory).makeTextFile(
+                text, named: name)
+            try checkGeneration(current)
+            try await editSnapshot(.enqueue) { store in
+                guard !self.importing.contains(key) else { throw QueueError.storageUnavailable }
+                return try await store.enqueueText(
+                    chatID: key.chatID, threadID: key.threadID,
+                    clientGeneratedID: UUID().uuidString,
+                    text: "", enqueuedAt: Date(), clearedDraftRevision: clearedDraftRevision,
+                    replyToMessage: replyToMessage, convertedFile: file)
+            }
         }
     }
 
@@ -1202,6 +1226,13 @@ final class OutgoingMessageQueue: ObservableObject {
         }
         let pending = claimedHead.message
         do {
+            // Restored queues may predate the composition rules.
+            try MessageTextPolicy.validate(pending.text)
+            if let first = pending.attachments.first,
+                pending.attachments.contains(where: { $0.isFile != first.isFile })
+            {
+                throw MessageCompositionError.mixedAttachments
+            }
             try await authorizeWrite?(key.chatID, key.threadID)
             try checkGeneration(current)
             guard workers[key]?.id == workerID else { return }
@@ -1413,6 +1444,14 @@ final class OutgoingMessageQueue: ObservableObject {
     }
 
     private static func failure(_ error: Error, stage: OutboxFailure.Stage) -> OutboxFailure {
+        if (error as? APIError)?.isMessageTooLarge == true
+            || error as? MessageCompositionError == .messageTooLarge
+        {
+            return .init(stage: stage, reason: .messageTooLarge, retry: .manual)
+        }
+        if error as? MessageCompositionError == .mixedAttachments {
+            return .init(stage: stage, reason: .mixedAttachments, retry: .manual)
+        }
         if error is CancellationError {
             return .init(stage: stage, reason: .unknownOutcome, retry: .automatic)
         }
@@ -1513,6 +1552,9 @@ final class OutgoingMessageQueue: ObservableObject {
     func importEditAttachments(urls: [URL], session: PendingEditSession, asFiles: Bool) async throws
     {
         try validate(session)
+        guard session.attachments.allSatisfy({ $0.isFile == asFiles }) else {
+            throw MessageCompositionError.mixedAttachments
+        }
         guard !session.isUploading, !savingEditors.contains(session.id),
             session.attachments.count + urls.count <= 20
         else { throw LocalStorageError.invalidAttachments }
@@ -1582,7 +1624,11 @@ final class OutgoingMessageQueue: ObservableObject {
 
     private func importAttachments(urls: [URL], key: ConversationKey, asFiles: Bool) async throws {
         let directory = try requireStore().directory
-        guard (snapshots[key]?.draft.attachments.count ?? 0) + urls.count <= 20,
+        let existing = snapshots[key]?.draft.attachments ?? []
+        guard existing.allSatisfy({ $0.isFile == asFiles }) else {
+            throw MessageCompositionError.mixedAttachments
+        }
+        guard existing.count + urls.count <= 20,
             importing.insert(key).inserted
         else { throw LocalStorageError.invalidAttachments }
         let current = generation

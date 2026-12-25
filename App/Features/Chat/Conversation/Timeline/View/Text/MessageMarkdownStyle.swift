@@ -187,7 +187,25 @@ final class MessageCodeAttachment: NSTextAttachment {
     let attributedCode: NSAttributedString
     let backgroundColor: BubbleNativeColor
     let naturalSize: CGSize
-    let codeSize: CGSize
+    private let naturalCodeSize: CGSize
+    private(set) var codeSize: CGSize
+    private(set) var wraps = true
+    private(set) var wrapping: MessageCodeWrapping?
+    private let columnWidth: CGFloat
+    let lineHeight: CGFloat
+    var displayedCode: NSAttributedString { wrapping?.text ?? attributedCode }
+    private var visibleCodeLength: Int?
+    var accessibilityCode: String {
+        guard let visibleCodeLength else { return code }
+        return (code as NSString).substring(to: visibleCodeLength)
+    }
+    var containerWidth: CGFloat { max(1, codeSize.width - Self.horizontalPadding * 2) }
+    var wrapLabel: String {
+        wraps
+            ? AppLanguage.localized("Disable line wrapping")
+            : AppLanguage.localized("Enable line wrapping")
+    }
+    var wrapSymbol: String { wraps ? "arrow.turn.down.left" : "arrow.right" }
     let headerFont: BubbleNativeFont
     let headerForeground: BubbleNativeColor
     let headerBackground: BubbleNativeColor
@@ -206,11 +224,19 @@ final class MessageCodeAttachment: NSTextAttachment {
         headerFont = .systemFont(ofSize: fontSize * 0.75)
         headerForeground = palette.headerForeground
         headerBackground = palette.headerBackground
-        headerHeight = max(20, ceil(fontSize * 1.2))
+        #if os(iOS)
+            headerHeight = max(44, ceil(fontSize * 1.2))
+        #else
+            headerHeight = max(24, ceil(fontSize * 1.2))
+        #endif
         let highlighted = MarkdownCodeHighlight.supports(language: language)
         let font = BubbleNativeFont.monospacedSystemFont(ofSize: fontSize * 0.92, weight: .regular)
+        columnWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
+        lineHeight = ceil(fontSize * 1.4)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = ceil(fontSize * 1.4)
+        paragraph.tabStops = []
+        paragraph.defaultTabInterval = 8 * columnWidth
+        paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = paragraph.minimumLineHeight
         paragraph.lineBreakMode = .byClipping
         let value = NSMutableAttributedString(
@@ -230,25 +256,14 @@ final class MessageCodeAttachment: NSTextAttachment {
             }
         }
         attributedCode = value
-        // Use the same TextKit 1 graph as the nested platform views, without wrapping.
-        let storage = NSTextStorage(attributedString: value)
-        let manager = NSLayoutManager()
-        let container = NSTextContainer(size: CGSize(width: 1_000_000, height: 1_000_000))
-        container.lineFragmentPadding = 0
-        manager.addTextContainer(container)
-        storage.addLayoutManager(manager)
-        manager.ensureLayout(for: container)
-        var size = manager.usedRect(for: container).size
-        if code.last == "\n" { size.height = max(size.height, manager.extraLineFragmentRect.maxY) }
-        codeSize = CGSize(
-            width: ceil(size.width) + Self.horizontalPadding * 2,
-            height: ceil(size.height) + Self.verticalPadding * 2)
+        naturalCodeSize = Self.measure(value, width: 1_000_000, wrapping: nil)
+        codeSize = naturalCodeSize
         // Reserve the header in the attachment itself so measurement, selection and
         // both native renderers keep exactly the same block and following-line bounds.
         let labelWidth = ((language ?? "") as NSString).size(withAttributes: [.font: headerFont])
             .width
         naturalSize = CGSize(
-            width: max(codeSize.width, ceil(labelWidth) + 6 + 8 + 24 + 2),
+            width: max(codeSize.width, ceil(labelWidth) + 6 + 8 + 2 * headerHeight + 2),
             height: codeSize.height + headerHeight)
         super.init(data: nil, ofType: nil)
         bounds = CGRect(origin: .zero, size: naturalSize)
@@ -261,7 +276,7 @@ final class MessageCodeAttachment: NSTextAttachment {
 
     required init?(coder: NSCoder) { nil }
 
-    /// Only bounds belong to a layout graph. Highlighting and no-wrap code
+    /// Only fitted geometry belongs to a layout graph. Highlighting and intrinsic
     /// measurement are immutable and can be shared by prepared rows and previews.
     func copyForLayout() -> MessageCodeAttachment {
         MessageCodeAttachment(copying: self)
@@ -271,7 +286,10 @@ final class MessageCodeAttachment: NSTextAttachment {
         attributedCode = source.attributedCode
         backgroundColor = source.backgroundColor
         naturalSize = source.naturalSize
-        codeSize = source.codeSize
+        naturalCodeSize = source.naturalCodeSize
+        codeSize = source.naturalCodeSize
+        lineHeight = source.lineHeight
+        columnWidth = source.columnWidth
         headerFont = source.headerFont
         headerForeground = source.headerForeground
         headerBackground = source.headerBackground
@@ -283,10 +301,72 @@ final class MessageCodeAttachment: NSTextAttachment {
         image = source.image
     }
 
-    func fit(width: CGFloat) -> Bool {
+    private static func measure(
+        _ value: NSAttributedString, width: CGFloat, wrapping: MessageCodeWrapping?
+    ) -> CGSize {
+        let storage = NSTextStorage(attributedString: value)
+        let manager = NSLayoutManager()
+        let container = MessageCodeTextContainer(
+            size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.wrapping = wrapping
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var size = manager.usedRect(for: container).size
+        if value.string.last == "\n" {
+            size.height = max(size.height, manager.extraLineFragmentRect.maxY)
+        }
+        return CGSize(
+            width: ceil(size.width) + horizontalPadding * 2,
+            height: ceil(size.height) + verticalPadding * 2)
+    }
+
+    /// Restrict a partially folded block's selectable document to visible code.
+    /// The header still copies the parser's complete source, not this viewport.
+    func install(in container: MessageCodeTextContainer, visibleHeight: CGFloat) {
+        guard let manager = container.layoutManager, let storage = manager.textStorage else {
+            return
+        }
+        let clipped = visibleHeight < codeSize.height
+        container.wrapping = wrapping
+        container.size = CGSize(
+            width: wrapping == nil ? 1_000_000 : containerWidth,
+            height: clipped
+                ? max(1, visibleHeight - 2 * Self.verticalPadding) : .greatestFiniteMagnitude)
+        storage.setAttributedString(displayedCode)
+        visibleCodeLength = nil
+        if clipped {
+            let glyphs = manager.glyphRange(for: container)
+            let end = NSMaxRange(
+                manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
+            if end < storage.length {
+                visibleCodeLength = end
+                storage.deleteCharacters(in: NSRange(location: end, length: storage.length - end))
+            }
+        }
+    }
+
+    // Visible views install the engine's measured height instead of running a
+    // second full layout just to calculate their containing attachment bounds.
+    func fit(width: CGFloat, wraps: Bool, measuredHeight: CGFloat? = nil) -> Bool {
         let width = max(1, min(naturalSize.width, width))
-        guard bounds.width != width else { return false }
-        bounds.size.width = width
+        guard bounds.width != width || self.wraps != wraps else { return false }
+        self.wraps = wraps
+        if wraps, width < naturalCodeSize.width {
+            let innerWidth = max(1, width - Self.horizontalPadding * 2)
+            let wrapped = MessageCodeWrapping(
+                attributedCode, width: innerWidth, column: columnWidth)
+            wrapping = wrapped
+            let height =
+                measuredHeight.map { $0 - headerHeight }
+                ?? Self.measure(wrapped.text, width: innerWidth, wrapping: wrapped).height
+            codeSize = CGSize(width: width, height: height)
+        } else {
+            wrapping = nil
+            codeSize = naturalCodeSize
+        }
+        bounds.size = CGSize(width: width, height: codeSize.height + headerHeight)
         return true
     }
 }

@@ -70,12 +70,14 @@ public final class ChahuaLocalStore: Sendable {
 
     public func saveDraft(
         chatID: String, threadID: String? = nil, text: String, editRevision: Int64, updatedAt: Date,
-        replyToMessage: MessagePreview? = nil, linkPreviews: [LinkPreviewInput] = []
+        replyToMessage: MessagePreview? = nil, linkPreviews: [LinkPreviewInput] = [],
+        mentionNames: [Int32: String] = [:]
     ) async throws -> LocalConversationSnapshot {
         try await update(ConversationKey(chatID: chatID, threadID: threadID)) { db, key, stamp in
             guard editRevision > stamp.draftRevision else { return .unchanged }
             var draft = try self.readDraft(db, key)
             draft.text = text
+            draft.mentionNames = mentionNames.isEmpty ? nil : mentionNames
             draft.reply = replyToMessage
             draft.metadata =
                 linkPreviews.isEmpty ? nil : MessageMetadataInput(linkPreviews: linkPreviews)
@@ -87,20 +89,33 @@ public final class ChahuaLocalStore: Sendable {
     public func enqueueText(
         chatID: String, threadID: String? = nil, clientGeneratedID: String, text: String,
         enqueuedAt: Date, clearedDraftRevision: Int64, replyToMessage: MessagePreview? = nil,
-        metadata: MessageMetadataInput? = nil
+        metadata: MessageMetadataInput? = nil, convertedFile: LocalOutgoingAttachment? = nil
     ) async throws -> LocalConversationSnapshot {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        try MessageTextPolicy.validate(text)
         return try await update(ConversationKey(chatID: chatID, threadID: threadID)) {
             db, key, stamp in
             guard clearedDraftRevision > stamp.draftRevision else {
                 throw LocalStorageError.staleDraft
             }
             var draft = try self.readDraft(db, key)
+            if let convertedFile {
+                // Conversion consumes only this draft, in the same transaction as the enqueue.
+                guard draft.attachments.isEmpty, text.isEmpty, convertedFile.isFile,
+                    !convertedFile.isUploaded, convertedFile.failure == nil
+                else { throw LocalStorageError.invalidAttachments }
+                try self.validateAttachments([convertedFile], requireSource: true)
+                draft.attachments = [convertedFile]
+            }
             guard !text.isEmpty || !draft.attachments.isEmpty else {
                 throw LocalStorageError.blankMessage
             }
             let isFile = draft.attachments.contains(where: \.isFile)
+            if isFile, !draft.attachments.allSatisfy(\.isFile) {
+                throw MessageCompositionError.mixedAttachments
+            }
             draft.text = isFile ? "" : text
+            draft.mentionNames = nil
             draft.reply = replyToMessage
             draft.metadata = isFile ? nil : metadata
             let failure = draft.attachments.lazy.compactMap(\.failure).first.map(
@@ -126,6 +141,7 @@ public final class ChahuaLocalStore: Sendable {
     ) async throws -> LocalConversationSnapshot {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw LocalStorageError.blankMessage }
+        try MessageTextPolicy.validate(text)
         return try await enqueue(
             ConversationKey(chatID: chatID, threadID: threadID), id: clientGeneratedID,
             Content(text: text), date: enqueuedAt)
@@ -233,6 +249,7 @@ public final class ChahuaLocalStore: Sendable {
         metadata: MessageMetadataInput? = nil
     ) async throws -> LocalConversationSnapshot {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        try MessageTextPolicy.validate(text)
         return try await update(key) { db, key, _ in
             guard let row = try Self.outgoingRow(db, key, id: itemID) else {
                 throw LocalStorageError.missingOutgoing
@@ -410,6 +427,8 @@ public final class ChahuaLocalStore: Sendable {
 
     private struct Content: Codable, Sendable {
         var text = ""
+        // Older drafts and outgoing records do not include presentation-only names.
+        var mentionNames: [Int32: String]?
         var reply: MessagePreview?
         var attachments: [LocalOutgoingAttachment] = []
         var compressionEnabled = true
@@ -517,7 +536,8 @@ public final class ChahuaLocalStore: Sendable {
         return LocalConversationSnapshot(
             chatID: key.chatID, threadID: key.threadID, revision: stamp.revision,
             draft: LocalDraft(
-                text: content.text, replyToMessage: content.reply,
+                text: content.text, mentionNames: content.mentionNames ?? [:],
+                replyToMessage: content.reply,
                 editRevision: stamp.draftRevision,
                 updatedAt: row.map { Date(timeIntervalSince1970: $0["updated_at"]) }
                     ?? stamp.draftDate,

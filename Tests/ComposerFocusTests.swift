@@ -478,6 +478,37 @@ final class ComposerFocusTests: XCTestCase {
         XCTAssertNil(session.controller)
     }
 
+    func testAudioFileSeekIsIndependentWithinMessageAndRevocationStopsOnlyThatTrack() async throws {
+        let url = try voicePlaybackSample()
+        let first = AttachmentResponse(
+            id: "one", url: url.absoluteString, kind: "audio/aiff",
+            size: 1, fileName: "one.aiff")
+        let second = AttachmentResponse(
+            id: "two", url: url.absoluteString, kind: "audio/aiff",
+            size: 1, fileName: "two.aiff", state: .unavailable)
+        let message = try TimelineTestFixtures.message(id: 10, at: 0, type: .file)
+            .replacingAttachments([first, second])
+        let session = VoicePlaybackSession.shared
+        defer { session.stop() }
+        let player = VoicePlaybackController.controller(
+            for: message, url: url, reusing: nil, fileID: first.id)
+        await player.load(url: url)
+        XCTAssertGreaterThan(player.duration, 0)
+        let target = player.duration * 0.75
+        player.seek(to: target)
+        XCTAssertFalse(player.isPlaying)
+        XCTAssertEqual(player.position, target, accuracy: 0.001)
+        let other = VoicePlaybackController.controller(
+            for: message, url: url, reusing: player, fileID: second.id)
+        XCTAssertEqual(other.position, 0)
+        session.adopt(player)
+        session.receive(.realtime(.messageUpdated(message)))
+        XCTAssertTrue(session.controller === player)
+        session.receive(.realtime(.messageUpdated(message.replacingAttachments([second]))))
+        XCTAssertNil(session.controller)
+        XCTAssertEqual(player.duration, 0)
+    }
+
     func testVoiceNaturalEndMarksOnlyTheSourceMessagePlayed() async throws {
         let url = try voicePlaybackSample()
         let session = VoicePlaybackSession.shared

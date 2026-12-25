@@ -2,6 +2,12 @@ import SwiftUI
 
 struct TimelineLayoutEnvironment: Hashable {
     let timelineWidth: CGFloat
+    /// macOS media adapts to the visible timeline rather than a phone-shaped width cap.
+    var mediaHeightLimit: CGFloat? = nil
+
+    static func mediaHeightLimit(viewportHeight: CGFloat) -> CGFloat {
+        min(720, max(80, (viewportHeight * 0.65).rounded()))
+    }
     let displayScale: CGFloat
     let bodySize: CGFloat
     let captionSize: CGFloat
@@ -37,7 +43,8 @@ struct TimelineLayoutEnvironment: Hashable {
     }
 
     static func current(
-        timelineWidth: CGFloat, displayScale: CGFloat = 2, bodySize: CGFloat = 17,
+        timelineWidth: CGFloat, mediaHeightLimit: CGFloat? = nil,
+        displayScale: CGFloat = 2, bodySize: CGFloat = 17,
         captionSize: CGFloat = 12, caption2Size: CGFloat = 11, avatarSize: CGFloat = 36,
         locale: Locale = .current, timeZone: TimeZone = .current,
         layoutDirection: LayoutDirection = .leftToRight,
@@ -47,7 +54,8 @@ struct TimelineLayoutEnvironment: Hashable {
         isWideChatLayout: Bool = false
     ) -> Self {
         .init(
-            timelineWidth: timelineWidth, displayScale: displayScale, bodySize: bodySize,
+            timelineWidth: timelineWidth, mediaHeightLimit: mediaHeightLimit,
+            displayScale: displayScale, bodySize: bodySize,
             captionSize: captionSize, caption2Size: caption2Size, avatarSize: avatarSize,
             localeIdentifier: locale.identifier, timeZoneIdentifier: timeZone.identifier,
             layoutDirection: layoutDirection, language: language,

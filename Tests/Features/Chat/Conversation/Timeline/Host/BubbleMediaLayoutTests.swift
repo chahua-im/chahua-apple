@@ -171,6 +171,111 @@ final class BubbleMediaLayoutTests: XCTestCase {
                 .media(entry.mediaAttachments.map(\.mediaDimensions), category: "gallery")))
     }
 
+    func testMovieRotationCanApplyOrUndoTrackRotation() {
+        let size = CGSize(width: 1920, height: 1080)
+        let turn = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0)
+        XCTAssertEqual(
+            VideoDisplayGeometry.displaySize(size, track: .identity, movie: turn),
+            CGSize(width: 1080, height: 1920))
+        XCTAssertEqual(
+            VideoDisplayGeometry.displaySize(size, track: turn, movie: turn.inverted()), size)
+    }
+
+    func testPortraitAndStackScaleTogetherAfterGutters() throws {
+        let items = [
+            try attachment(id: "portrait", width: 1, height: 2),
+            try attachment(id: "top", width: 1, height: 1),
+            try attachment(id: "bottom", width: 1, height: 1),
+        ]
+        for width in [CGFloat(200), CGFloat(600)] {
+            let album = try XCTUnwrap(BubbleMediaLayout.gallery(for: items, resolvedWidth: width))
+            let frames = album.cells.map(\.frame)
+            XCTAssertEqual(frames[0].height, album.size.height)
+            XCTAssertEqual(frames[1].minX, frames[0].maxX + 2)
+            XCTAssertEqual(frames[2].minY, frames[1].maxY + 2)
+            XCTAssertEqual(frames[2].maxX, width)
+            XCTAssertEqual(frames[2].height, frames[2].width, accuracy: 0.001)
+        }
+    }
+
+    func testPendingVideoOpensOriginalRatherThanPosterFromComposerAndTimeline() throws {
+        let video = LocalOutgoingAttachment(
+            id: "video", generation: "g", position: 0, sourcePath: "/tmp/portrait.mov",
+            previewPath: "/tmp/poster.jpg", fileName: "portrait.mov", mimeType: "video/quicktime",
+            width: 1080, height: 1920, byteCount: 42)
+        var pending = TimelineTestFixtures.pending(id: "video")
+        pending.attachments = [video]
+        let composer = try XCTUnwrap(
+            MessageImageGallery(attachments: [video], selectedID: video.id))
+        let timeline = try XCTUnwrap(
+            MessageImageGallery(entry: .pending(pending), attachmentIndex: 0))
+        XCTAssertEqual(composer.items, timeline.items)
+        let item = try XCTUnwrap(timeline.items.first)
+        XCTAssertTrue(item.isVideo)
+        XCTAssertEqual(item.url, URL(fileURLWithPath: video.sourcePath))
+        XCTAssertEqual(item.pixelSize, CGSize(width: 1080, height: 1920))
+    }
+
+    func testFileExpansionRestoresHiddenAudioAndDoesNotCoverLastFileWithStatus() throws {
+        let files = (0..<5).map { index in
+            AttachmentResponse(
+                id: "\(index)", url: "https://example.test/\(index)",
+                kind: index == 4 ? "audio/mp4" : "application/pdf", size: 24,
+                fileName: "item\(index)")
+        }
+        let message = try TimelineTestFixtures.message(id: 18, at: 0, type: .file, text: "")
+            .replacingAttachments(files)
+        let environment = TimelineLayoutEnvironment.current(timelineWidth: 400)
+        let cache = TimelineLayoutCache()
+        func layout(expanded: Bool) -> TimelineRowLayout {
+            let row = TimelineMessageRow(
+                entry: .remote(message), isOutgoing: false,
+                groupPosition: .single, showsSenderName: false,
+                displayOptions: .init(filesExpanded: expanded))
+            let presentation = TimelineRowPresentation.make(
+                row: .message(row), currentUserID: 1,
+                isThreadTimeline: false, environment: environment)
+            return cache.layout(for: presentation, environment: environment)
+        }
+        let collapsed = layout(expanded: false)
+        let expanded = layout(expanded: true)
+        XCTAssertEqual(collapsed.mediaFrames.count, 3)
+        XCTAssertEqual(expanded.mediaFrames.count, files.count)
+        XCTAssertEqual(layout(expanded: false).mediaFrames, collapsed.mediaFrames)
+        let audio = try XCTUnwrap(expanded.mediaFrames.last)
+        XCTAssertGreaterThan(audio.height, expanded.mediaFrames[0].height)
+        for layout in [collapsed, expanded] {
+            let media = try XCTUnwrap(layout.frames[.media])
+            let last = try XCTUnwrap(layout.mediaFrames.last)
+            XCTAssertGreaterThanOrEqual(media.height - last.maxY, 44)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(layout.frames[.metadata]).minY, media.maxY)
+        }
+    }
+
+    func testUncaptionedPortraitPreservesHeightAndDesktopViewportCapsIt() throws {
+        let portrait = try attachment(id: "portrait", width: 800, height: 1600)
+        let message = try TimelineTestFixtures.message(
+            id: 8, at: 0,
+            fields: ["message": NSNull()]
+        ).replacingAttachments([portrait])
+        let row = TimelineRow.message(
+            .init(
+                entry: .remote(message), isOutgoing: false,
+                groupPosition: .single, showsSenderName: false))
+        let cases: [(CGFloat?, CGFloat)] = [(nil, 560), (390, 390)]
+        for (limit, height) in cases {
+            let e = TimelineLayoutEnvironment.current(timelineWidth: 800, mediaHeightLimit: limit)
+            let presentation = TimelineRowPresentation.make(
+                row: row, currentUserID: 1,
+                isThreadTimeline: false, environment: e)
+            let layout = TimelineLayoutEngine().layout(presentation, environment: e)
+            let frame = try XCTUnwrap(layout.frames[.media])
+            XCTAssertEqual(frame.height, height, accuracy: 0.5)
+            XCTAssertEqual(frame.width, height / 2, accuracy: 0.5)
+            XCTAssertTrue(frame.contains(try XCTUnwrap(layout.frames[.metadata])))
+        }
+    }
+
     func testRemovingLastPendingSlotRemovesLayoutAndPreview() throws {
         let local = LocalOutgoingAttachment(
             id: "local", generation: "generation", position: 0,
@@ -232,19 +337,23 @@ final class BubbleMediaLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(gallery.size.height, 400)
     }
 
-    func testGalleryCapacityKeepsOverflowInTheSixthVisibleTile() throws {
-        for count in [2, 3, 4, 5, 6, 7, 20] {
+    func testGalleryCapacityKeepsOverflowInTheNinthVisibleTile() throws {
+        for count in [2, 3, 4, 5, 6, 7, 8, 9, 10, 20] {
             let images = try (0..<count).map {
                 try attachment(id: String($0), width: 100 + $0 * 40, height: 200)
             }
             let gallery = try XCTUnwrap(BubbleMediaLayout.gallery(for: images, availableWidth: 300))
-            XCTAssertEqual(gallery.cells.map(\.attachment.id), (0..<min(count, 6)).map(String.init))
-            XCTAssertEqual(gallery.cells.last?.overflowCount, count > 6 ? count - 5 : 0)
+            XCTAssertEqual(gallery.cells.map(\.attachment.id), (0..<min(count, 9)).map(String.init))
+            XCTAssertEqual(gallery.cells.last?.overflowCount, count > 9 ? count - 8 : 0)
             for cell in gallery.cells {
                 XCTAssertGreaterThan(cell.frame.width, 0)
                 XCTAssertGreaterThan(cell.frame.height, 0)
                 XCTAssertLessThanOrEqual(cell.frame.maxX, 300.001)
-                XCTAssertLessThanOrEqual(cell.frame.maxY, 400.001)
+                XCTAssertLessThanOrEqual(cell.frame.maxY, gallery.size.height + 0.001)
+                XCTAssertEqual(
+                    cell.frame.width / cell.frame.height,
+                    CGFloat(cell.attachment.width!) / CGFloat(cell.attachment.height!),
+                    accuracy: 0.001)
             }
         }
     }

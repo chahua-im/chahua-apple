@@ -5,6 +5,9 @@ import SwiftUI
 /// used to select a pin. Scrolling must not invalidate the screen or its composer.
 struct ChatDetailPinnedMessageBar: View {
     let scope: ConversationKey
+    let sourceGroupID: String?
+    @Environment(\.openUserProfile) private var openUserProfile
+    @State private var selectedProfile: UserProfileRoute?
     @ObservedObject var controller: ChatPinController
     @ObservedObject var viewport: TimelineViewportPresentation
     let canManage: () -> Bool
@@ -12,6 +15,8 @@ struct ChatDetailPinnedMessageBar: View {
     let onJump: (MessageResponse) -> Void
     let onOpenThread: ((MessageResponse) -> Void)?
     let onRequestPinChange: (MessageResponse) -> Void
+    @Binding var selectedPin: String?
+    let jumpInGroup: (MessageID) async -> TimelineMessageJumpOutcome
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -28,15 +33,29 @@ struct ChatDetailPinnedMessageBar: View {
     private var pins: [PinResponse] { controller.pinsByScope[scope] ?? [] }
 
     var body: some View {
-        if let pin = ChatPinSelection.activePin(
-            in: pins, bottomVisibleMessageDate: viewport.value.bottomVisibleMessageDate)
+        if let pin = pins.first(where: { $0.id == selectedPin })
+            ?? ChatPinSelection.activePin(
+                in: pins, bottomVisibleMessageDate: viewport.value.bottomVisibleMessageDate)
         {
             ChatPinnedMessageBar(
                 pin: pin, count: pins.count,
                 position: pins.firstIndex(where: { $0.message.id == pin.message.id }).map {
                     $0 + 1
                 },
-                onJump: { onJump(pin.message) },
+                onJump: {
+                    guard scope.threadID == nil, sourceGroupID != nil,
+                        pin.message.replyRootId == nil
+                    else {
+                        onJump(pin.message)
+                        return
+                    }
+                    Task {
+                        guard await jumpInGroup(pin.message.id) == .reached,
+                            let index = pins.firstIndex(where: { $0.id == pin.id })
+                        else { return }
+                        selectedPin = pins[(index + 1) % pins.count].id
+                    }
+                },
                 onShowAll: { showsPinnedMessages = true },
                 onOpenThread: scope.threadID == nil && pin.message.threadInfo != nil
                     && onOpenThread != nil ? { onOpenThread?(pin.message) } : nil,
@@ -49,10 +68,24 @@ struct ChatDetailPinnedMessageBar: View {
             ) {
                 ChatPinnedMessagesSheet(
                     scope: scope, controller: controller, canManage: canManage,
-                    onSelect: onJump, onOpenThread: scope.threadID == nil ? onOpenThread : nil
+                    onSelect: onJump,
+                    onProfile: { selectedProfile = .init(uid: $0, groupID: sourceGroupID) },
+                    onOpenThread: scope.threadID == nil ? onOpenThread : nil
                 )
                 .frame(width: 420, height: 420)
             }
+            .onChange(of: showsPinnedMessages) { _, presented in
+                if !presented, let selectedProfile {
+                    self.selectedProfile = nil
+                    openUserProfile(selectedProfile)
+                }
+            }
+        } else if sourceGroupID != nil && scope.threadID == nil
+            && controller.loadingScopes.contains(scope)
+        {
+            ProgressView("Loading pinned messages…")
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .modifier(ChatGlassSurface(shape: RoundedRectangle(cornerRadius: 24)))
         } else if controller.failedScopes.contains(scope) {
             Button {
                 Task {

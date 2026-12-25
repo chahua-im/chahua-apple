@@ -117,11 +117,11 @@
             guard let hit = content.hitTest(hitTestPoint),
                 hit === tableView || hit.isDescendant(of: tableView)
             else { return event }
-            // Code-copy controls keep their native selection/context behavior.
+            // Text controls keep their native selection/context behavior.
             do {
                 var target: NSView? = hit
                 while let view = target {
-                    if view is MessageCodeCopyButton { return event }
+                    if view is MessageTextActionButton { return event }
                     target = view.superview
                 }
             }

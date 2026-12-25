@@ -34,7 +34,7 @@ enum ChatPresenceDisplay {
         case .group:
             guard let presence = state.groupPresence[chat.id] else { return nil }
             return AppLanguage.localized(
-                "\(Int(presence.onlineCount)) online · \(Int(presence.memberCount)) members")
+                "\(Int(presence.memberCount)) members · \(Int(presence.onlineCount)) online")
         }
     }
 

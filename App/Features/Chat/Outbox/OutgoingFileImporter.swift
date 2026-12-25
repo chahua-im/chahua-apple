@@ -6,6 +6,25 @@ import UniformTypeIdentifiers
 nonisolated struct OutgoingFileImporter: Sendable {
     let directory: URL
 
+    func makeTextFile(_ text: String, named name: String) async throws -> LocalOutgoingAttachment {
+        try await Task.detached(priority: .userInitiated) {
+            let root = try OutgoingImageFiles.root(directory)
+            let outbox = root.appendingPathComponent("Outbox", isDirectory: true)
+            try FileManager.default.createDirectory(at: outbox, withIntermediateDirectories: true)
+            try OutgoingImageFiles.checkOutbox(outbox, root: root)
+            let id = UUID().uuidString
+            let folder = outbox.appendingPathComponent(id, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let source = folder.appendingPathComponent("source")
+            try text.write(to: source, atomically: true, encoding: .utf8)
+            return LocalOutgoingAttachment(
+                id: id, generation: UUID().uuidString, position: 0,
+                sourcePath: source.path, preparedPath: source.path, previewPath: source.path,
+                fileName: name, mimeType: "text/plain", width: 0, height: 0,
+                byteCount: Int64(text.utf8.count), preservesOriginal: true)
+        }.value
+    }
+
     func importFile(from url: URL, position: Int) async throws -> LocalOutgoingAttachment {
         let worker = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()

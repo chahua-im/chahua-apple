@@ -98,6 +98,7 @@ struct FriendVerificationSettingsView: View {
         } else if loaded {
             ForEach(FriendVerificationMode.allCases, id: \.self) { choice in
                 Button {
+                    guard !saving, mode != choice else { return }
                     mode = choice
                     saveError = nil
                 } label: {
@@ -152,7 +153,7 @@ struct FriendVerificationSettingsView: View {
     }
 
     private var isDirty: Bool {
-        loaded && (mode != originalMode || question != originalQuestion)
+        loaded && (mode != originalMode || (mode == .question && question != originalQuestion))
     }
 
     private var canSave: Bool {
@@ -246,7 +247,6 @@ struct FriendVerificationSettingsView: View {
         guard revision == requestRevision, loaded, saving,
             store.currentUserProfile?.uid == uid, store.sessionRevision == sessionRevision
         else { return }
-        saveError = nil
         defer { if revision == requestRevision { saving = false } }
         do {
             try Task.checkCancellation()
@@ -259,6 +259,7 @@ struct FriendVerificationSettingsView: View {
             question = settings.question ?? ""
             originalMode = mode
             originalQuestion = question
+            saveError = nil
             if !usesSplitLayout { finish() }
         } catch is CancellationError {} catch {
             guard revision == requestRevision, store.currentUserProfile?.uid == uid,

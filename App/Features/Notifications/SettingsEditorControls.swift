@@ -41,6 +41,7 @@ private struct SettingsEditorControls: ViewModifier {
     @Environment(\.settingsUsesSplitLayout) private var usesSplitLayout
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.voicePlaybackHeaderRoute) private var voiceHeaderRoute
+    @State private var showSaving = false
     @StateObject private var exitGuard = FormExitGuard()
     @State private var exitOwner = UUID()
 
@@ -112,6 +113,12 @@ private struct SettingsEditorControls: ViewModifier {
         .interactiveDismissDisabled(isDirty || isSaving)
         .preference(key: SettingsEditorExitProtectionKey.self, value: isDirty || isSaving)
         .formDiscardConfirmation(exitGuard)
+        .task(id: isSaving) {
+            showSaving = false
+            guard isSaving else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            if !Task.isCancelled { showSaving = true }
+        }
         .onChange(of: exitState, initial: true) { _, _ in
             updateExitGuard()
         }
@@ -142,26 +149,30 @@ private struct SettingsEditorControls: ViewModifier {
 
     private var saveButton: some View {
         Button(action: onSave) {
-            Group {
-                if isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(isDirty ? .white : .secondary)
-                        .accessibilityLabel("Saving…")
-                } else {
-                    Text("Save")
-                }
-            }
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(isDirty ? Color.white : Color.secondary)
-            .padding(.horizontal, 18)
-            .frame(minHeight: 36)
-            .background(
-                isDirty ? Color.blue : Color.primary.opacity(0.06),
-                in: Capsule())
+            saveLabel
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(isDirty ? Color.white : Color.secondary)
+                .padding(.horizontal, 18)
+                .frame(minHeight: 36)
+                .background(
+                    isDirty ? Color.blue : Color.primary.opacity(0.06),
+                    in: Capsule())
         }
         .buttonStyle(.plain)
         .disabled(!canCommit)
+    }
+
+    private var saveLabel: some View {
+        Text("Save")
+            .opacity(isSaving && showSaving ? 0 : 1)
+            .overlay {
+                if isSaving && showSaving {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                        .accessibilityLabel("Saving…")
+                }
+            }
     }
 
     #if os(macOS)
@@ -174,13 +185,7 @@ private struct SettingsEditorControls: ViewModifier {
                 Button("Revert", action: onRevert)
                     .disabled(isSaving)
                 Button(action: onSave) {
-                    if isSaving {
-                        ProgressView()
-                            .controlSize(.small)
-                            .accessibilityLabel("Saving…")
-                    } else {
-                        Text("Save")
-                    }
+                    saveLabel
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)

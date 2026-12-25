@@ -463,7 +463,11 @@ final class AccountHistoryCache {
         }
         // Redaction must still be attempted when disk pressure pauses growth.
         let required: Bool
-        if case .delete = normalized { required = true } else { required = false }
+        switch normalized {
+        case .delete: required = true
+        case .update(let message, _): required = message.isDeleted
+        default: required = false
+        }
         submit(required: required) { try await $0.cacheChange(normalized, epoch: $1) }
     }
 
@@ -572,7 +576,11 @@ final class AccountHistoryCache {
         case .messageUpdated(let value) where !value.isDeleted:
             .update(value, .init(chatID: value.chatId, threadID: value.replyRootId))
         case .message(let value), .messageUpdated(let value), .messageDeleted(let value):
-            .delete(chatID: value.chatId, ids: [value.id])
+            if (value.threadInfo?.replyCount ?? 0) > 0 {
+                .update(value.redactedForDeletion(), .init(chatID: value.chatId))
+            } else {
+                .delete(chatID: value.chatId, ids: [value.id])
+            }
         case .messagesBulkDeleted(let payload):
             .delete(chatID: payload.chatId, ids: Set(payload.messageIds))
         case .reactionUpdated(let payload):

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum GroupInviteType: String, Codable, Hashable, CaseIterable, Sendable {
-    case generic, targeted, membership
+    case generic, targeted
 }
 
 public struct GroupInvite: Codable, Hashable, Identifiable, Sendable {
@@ -12,25 +12,34 @@ public struct GroupInvite: Codable, Hashable, Identifiable, Sendable {
     public let creatorUid: Int32?
     public let inviteType: GroupInviteType
     public let targetUid: Int32?
+    public let targetName: String?
+    /// Only populated for a mandatory membership, not for an anyOf alternative.
     public let requiredChatId: String?
+    public let requiredChatName: String?
+    public let requirement: InviteRequirement?
+    public let requiresApproval: Bool
+    public let approvalQuestion: String?
     public let expiresAt: Date?
     public let revokedAt: Date?
     public let usedAt: Date?
 
-    public var status: String {
-        if revokedAt != nil { return "Revoked" }
-        if usedAt != nil { return "Used" }
-        if let expiresAt, expiresAt <= Date() { return "Expired" }
-        return "Active"
+    public var isActive: Bool {
+        revokedAt == nil && usedAt == nil && (expiresAt.map { $0 > Date() } ?? true)
     }
-    public var isActive: Bool { status == "Active" }
 }
 
 public struct GroupInvitePreview: Codable, Sendable {
     public let alreadyMember: Bool
     public let canJoin: Bool
+    public private(set) var canApply: Bool
+    public private(set) var requestStatus: InviteJoinRequestStatus?
     public let chat: GroupInfoResponse
     public let invite: GroupInvite
+
+    public mutating func acceptApplication(_ request: InviteJoinRequest) {
+        canApply = false
+        requestStatus = request.status
+    }
 }
 
 public struct GroupInvitesPage: Codable, Sendable {
@@ -53,17 +62,22 @@ public struct CreateGroupInviteBody: Encodable, Sendable {
     public let chatId: String
     public let inviteType: GroupInviteType
     public let targetUid: Int32?
-    public let requiredChatId: String?
+    public let requirement: InviteRequirement?
+    public let requiresApproval: Bool
+    public let approvalQuestion: String?
     public let expiresAt: Date?
 
     public init(
         chatId: String, inviteType: GroupInviteType, targetUid: Int32? = nil,
-        requiredChatId: String? = nil, expiresAt: Date? = nil
+        requirement: InviteRequirement? = nil, requiresApproval: Bool = false,
+        approvalQuestion: String? = nil, expiresAt: Date? = nil
     ) {
         self.chatId = chatId
         self.inviteType = inviteType
         self.targetUid = targetUid
-        self.requiredChatId = requiredChatId
+        self.requirement = requirement
+        self.requiresApproval = requiresApproval
+        self.approvalQuestion = approvalQuestion
         self.expiresAt = expiresAt
     }
 }
@@ -116,6 +130,17 @@ public struct SendGroupInviteResponse: Decodable, Sendable {
 
 public protocol GroupAPIClient: Sendable {
     func createGroup(name: String) async throws -> CreateGroupResponse
+    func groupInviteCard(code: String) async throws -> GroupInviteCard
+    func inviteMedals(chatID: String) async throws -> [InviteMedal]
+    func inviteReadAccessGroups(chatID: String) async throws -> [InviteReadAccessGroup]
+    func applyForGroupInvite(code: String, verificationMessage: String?) async throws
+        -> InviteJoinRequest
+    func myInviteJoinRequest(chatID: String) async throws -> InviteJoinRequest?
+    func listInviteJoinRequests(chatID: String, after: String?) async throws
+        -> InviteJoinRequestsPage
+    func pendingInviteChats() async throws -> [PendingInviteChat]
+    func decideInviteJoinRequest(id: String, decision: InviteJoinRequestDecision) async throws
+        -> InviteJoinRequest
     func previewGroupInvite(code: String) async throws -> GroupInvitePreview
     func redeemGroupInvite(code: String) async throws -> GroupInfoResponse
     func listGroupInvites(chatID: String, activeOnly: Bool, after: String?) async throws

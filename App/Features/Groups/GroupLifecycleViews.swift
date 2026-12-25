@@ -126,6 +126,7 @@ struct JoinGroupView: View {
     @ObservedObject var exitGuard: FormExitGuard
     let onOpenChat: (ChatListItem) -> Void
     @StateObject private var model: JoinGroupModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var exitOwner = UUID()
 
     private struct PreviewLookupIdentity: Hashable {
@@ -194,6 +195,38 @@ struct JoinGroupView: View {
                         Text("This invitation never expires.")
                     }
                 }
+                if let status = preview.requestStatus {
+                    Section("Join request") {
+                        switch status {
+                        case .pending: Text("Request pending")
+                        case .approved: Text("Request approved")
+                        case .rejected: Text("Rejected")
+                        case .cancelled: Text("Request cancelled")
+                        case .joined: Text("Joined group")
+                        }
+                        Button("Refresh") { Task { await model.refreshStatus() } }
+                            .disabled(model.isSubmitting)
+                    }
+                }
+                if preview.canApply, preview.invite.isActive {
+                    Section("Administrator approval required") {
+                        if let question = preview.invite.approvalQuestion {
+                            Text(question).textSelection(.enabled)
+                            TextField("Answer", text: $model.verificationMessage, axis: .vertical)
+                                .lineLimit(1...6)
+                        } else {
+                            TextField(
+                                "Optional message", text: $model.verificationMessage,
+                                axis: .vertical
+                            )
+                            .lineLimit(1...6)
+                        }
+                        Text("Up to 200 characters").font(.caption)
+                            .foregroundStyle(
+                                model.verificationTooLong ? Color.red : Color.secondary)
+                    }
+                    .disabled(model.isSubmitting)
+                }
             }
             Button {
                 Task {
@@ -206,6 +239,19 @@ struct JoinGroupView: View {
                 if model.isSubmitting { ProgressView() } else { Text(model.actionTitle) }
             }
             .disabled(!model.canSubmit)
+        }
+        .formStyle(.grouped)
+        .onReceive(store.inviteMembershipChanges) { chatID in
+            guard chatID == model.preview?.chat.id else { return }
+            Task { await model.refreshStatus() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, model.preview?.requestStatus == .pending {
+                Task { await model.refreshStatus() }
+            }
+        }
+        .onChange(of: store.state.realtimeStatus) { _, status in
+            if status == .connected { Task { await model.refreshStatus() } }
         }
         .navigationTitle("Join Group")
         .onChange(of: model.isDirty, initial: true) { _, _ in updateProtection() }

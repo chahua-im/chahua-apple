@@ -4,6 +4,20 @@ import XCTest
 @testable import ChahuaAPI
 
 final class LinkPreviewTests: XCTestCase {
+    func testCompactPreviewKeepsLiteralUIDsInsideCode() {
+        let labels = MessagePreviewRenderer.Labels(
+            attachment: "[File]", deleted: "[Deleted]", image: "[Image]", invite: "[Invite]",
+            sticker: "[Sticker]", video: "[Video]", voiceMessage: "[Voice]")
+        let preview = MessagePreview(
+            id: MessageID(1), clientGeneratedId: "one", createdAt: .distantPast,
+            sender: .init(uid: 1, gender: 0, name: "Ada", avatarUrl: nil, userGroup: nil),
+            messageType: .text, attachments: [],
+            message: "Hi @[uid:2] `@[uid:2]`\n```\n@[uid:3]\n```")
+        XCTAssertEqual(
+            MessagePreviewRenderer.render(preview, labels: labels),
+            "Hi @User 2 `@[uid:2]` ``` @[uid:3] ```")
+    }
+
     func testCompactAttachmentSummaryUsesKindAndPreservesBodyAndDeletionPrecedence() {
         let sender = User(uid: 1, gender: 0, name: "Ada", avatarUrl: nil, userGroup: nil)
         let labels = MessagePreviewRenderer.Labels(
@@ -19,7 +33,7 @@ final class LinkPreviewTests: XCTestCase {
         }
         for (kind, expected) in [
             ("image/jpeg", "[Image]"), ("video/mp4", "[Video]"),
-            ("application/pdf", "[File]"), ("audio/ogg", "[Voice]"),
+            ("application/pdf", "[File]"), ("audio/ogg", "[File]"),
         ] {
             let attachments = [MessagePreviewAttachment(kind: kind)]
             for body in [nil, "", " \n\t"] as [String?] {
@@ -42,11 +56,27 @@ final class LinkPreviewTests: XCTestCase {
         let attachments = Array(repeating: MessagePreviewAttachment(kind: "image/jpeg"), count: 3)
         XCTAssertEqual(
             MessagePreviewRenderer.render(preview(attachments: attachments), labels: labels),
-            "[Image][Image][Image]")
+            "[3 photos]")
         XCTAssertEqual(
             MessagePreviewRenderer.render(
                 preview(body: "Caption\ncontinues", attachments: attachments), labels: labels),
-            "[Image][Image][Image] Caption continues")
+            "[3 photos] Caption continues")
+        XCTAssertEqual(
+            MessagePreviewRenderer.render(
+                preview(attachments: [
+                    .init(kind: "video/mp4"), .init(kind: "image/jpeg"),
+                    .init(kind: " VIDEO/webm; codecs=vp9"),
+                ]), labels: labels),
+            "[2 videos, 1 photo]")
+        let file = MessagePreviewAttachment(kind: "image/png", fileName: " **@[uid:1]**.png ")
+        XCTAssertEqual(
+            MessagePreviewRenderer.render(
+                preview(type: .file, body: "Caption", attachments: [file]), labels: labels),
+            "[File] **@[uid:1]**.png Caption")
+        XCTAssertEqual(
+            MessagePreviewRenderer.render(
+                preview(type: .file, attachments: [file, file]), labels: labels),
+            "[2 files]")
     }
 
     func testExistingPreviewPayloadWithoutDescriptionRemainsValid() throws {

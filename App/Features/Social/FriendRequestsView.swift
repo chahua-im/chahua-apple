@@ -1,6 +1,27 @@
 import ChahuaAPI
 import SwiftUI
 
+extension FriendRequest {
+    func isIncoming(for account: Int32) -> Bool {
+        direction.map { $0 == .incoming } ?? (to.uid == account)
+    }
+
+    func visibleStatus(for account: Int32) -> FriendRequestStatus {
+        status == .archived && !isIncoming(for: account) ? .pending : status
+    }
+
+    private var unresolved: Bool { status == .pending || status == .archived }
+
+    static func history(_ records: [Self], for account: Int32) -> [Self] {
+        var history = records.filter { $0.status != .pending || !$0.isIncoming(for: account) }
+        history.sort { a, b in
+            if a.unresolved != b.unresolved { return a.unresolved }
+            return a.createdAt > b.createdAt
+        }
+        return history
+    }
+}
+
 struct FriendRequestProfileContext: Hashable, Identifiable {
     let id: String
     let peerUID: Int32
@@ -8,8 +29,7 @@ struct FriendRequestProfileContext: Hashable, Identifiable {
     let message: String?
 
     init(request: FriendRequest, currentUserID: Int32) {
-        let incoming =
-            request.direction.map { $0 == .incoming } ?? (request.to.uid == currentUserID)
+        let incoming = request.isIncoming(for: currentUserID)
         id = request.id
         peerUID = incoming ? request.from.uid : request.to.uid
         question = request.question
@@ -60,11 +80,10 @@ struct FriendRequestsView: View {
     }
 
     private func requestRow(_ request: FriendRequest) -> some View {
-        let incoming =
-            request.direction.map { $0 == .incoming } ?? (request.to.uid == currentUserID)
+        let incoming = request.isIncoming(for: currentUserID)
         let peer = incoming ? request.from : request.to
         let displayName = peer.username ?? String(peer.uid)
-        let actionable = incoming && (request.status == .pending || request.status == .archived)
+        let actionable = incoming && request.status == .archived
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Button {
@@ -93,7 +112,7 @@ struct FriendRequestsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Text(statusTitle(request.status))
+                Text(statusTitle(request.visibleStatus(for: currentUserID)))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: true, vertical: false)
@@ -113,9 +132,6 @@ struct FriendRequestsView: View {
                 HStack {
                     Button("Accept") { Task { await decide(request, .accept) } }
                     Button("Reject", role: .destructive) { Task { await decide(request, .reject) } }
-                    if request.status == .pending {
-                        Button("Archive") { Task { await decide(request, .archive) } }
-                    }
                     if busyID == request.id { ProgressView().controlSize(.small) }
                 }
                 .buttonStyle(.bordered)
@@ -149,7 +165,7 @@ struct FriendRequestsView: View {
             else { return }
             // Match the PWA history: sent, resolved, and archived incoming requests.
             // The pending inbox belongs to the Messages and Friends lists.
-            requests = records.requests
+            requests = FriendRequest.history(records.requests, for: currentUserID)
         } catch is CancellationError {} catch {
             guard revision == requestRevision, store.currentUserProfile?.uid == currentUserID else {
                 return

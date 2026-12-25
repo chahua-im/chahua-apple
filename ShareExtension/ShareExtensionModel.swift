@@ -22,7 +22,10 @@ final class ShareExtensionModel: ObservableObject {
     @Published private(set) var state: State = .preparing
     @Published private(set) var destinations: [ShareDestination] = []
     @Published private(set) var selectedDestination: ShareDestination?
-    @Published var caption = ""
+    @Published var caption = "" {
+        didSet { if oldValue != caption { lengthPrompt = nil } }
+    }
+    @Published var lengthPrompt: MessageTextPolicy.Prompt?
     @Published private(set) var media: [ShareMedia] = []
     @Published private(set) var contentSummary = String(localized: "Preparing shared content…")
     @Published private(set) var errorMessage: String?
@@ -99,6 +102,7 @@ final class ShareExtensionModel: ObservableObject {
     }
 
     func load() async {
+        lengthPrompt = nil
         loadTask?.cancel()
         destinationTask?.cancel()
         preparationTask?.cancel()
@@ -223,6 +227,7 @@ final class ShareExtensionModel: ObservableObject {
 
     func selectDestination(_ destination: ShareDestination) {
         guard let api, canChangeDestination, destinations.contains(destination) else { return }
+        lengthPrompt = nil
         selectedDestination = destination
         canWriteToDestination = false
         destinationPermissionMessage = nil
@@ -321,6 +326,27 @@ final class ShareExtensionModel: ObservableObject {
     }
 
     func send() {
+        guard canSend, lengthPrompt == nil else { return }
+        if pendingMessageRequest == nil,
+            let prompt = MessageTextPolicy.Prompt(
+                text: caption, convertibleText: media.isEmpty ? caption : nil,
+                fallback: String(localized: "Message"))
+        {
+            lengthPrompt = prompt
+            return
+        }
+        submit(fileName: nil)
+    }
+
+    func confirmLength(_ prompt: MessageTextPolicy.Prompt, fileName: String?) {
+        guard caption == prompt.wireText, !prompt.oversized || fileName != nil,
+            fileName == nil || (media.isEmpty && fileName == prompt.fileName)
+        else { return }
+        lengthPrompt = nil
+        submit(fileName: fileName)
+    }
+
+    private func submit(fileName: String?) {
         guard let api, let destination = lockedDestination ?? selectedDestination, canSend else {
             return
         }
@@ -328,12 +354,17 @@ final class ShareExtensionModel: ObservableObject {
         sendTask?.cancel()
         state = .sending
         errorMessage = nil
+        let text = caption
         sendTask = Task { [weak self] in
-            await self?.performSend(using: api, destination: destination)
+            await self?.performSend(
+                using: api, destination: destination, text: text, fileName: fileName)
         }
     }
 
-    private func performSend(using api: any ChahuaAPIClient, destination: ShareDestination) async {
+    private func performSend(
+        using api: any ChahuaAPIClient, destination: ShareDestination, text: String,
+        fileName: String?
+    ) async {
         let currentGeneration = generation
         do {
             // Recheck on every attempt, including frozen-request retries, before any upload.
@@ -353,14 +384,25 @@ final class ShareExtensionModel: ObservableObject {
             if let pendingMessageRequest {
                 request = pendingMessageRequest
             } else {
-                try await uploadMedia(using: api, generation: currentGeneration)
+                let ids: [String]
+                if let fileName {
+                    ids = [
+                        try await uploadTextFile(
+                            text, name: fileName, using: api, generation: currentGeneration)
+                    ]
+                } else {
+                    try MessageTextPolicy.validate(Self.message(from: text))
+                    try await uploadMedia(using: api, generation: currentGeneration)
+                    ids = attachmentIDs
+                }
                 try Task.checkCancellation()
                 guard generation == currentGeneration else { return }
                 request = ShareMessageRequest(
                     destination: destination,
                     body: CreateMessageBody(
-                        messageType: .text, clientGeneratedId: sendID,
-                        message: Self.message(from: caption), attachmentIds: attachmentIDs))
+                        messageType: fileName == nil ? .text : .file, clientGeneratedId: sendID,
+                        message: fileName == nil ? Self.message(from: text) : nil,
+                        attachmentIds: ids))
                 // Freeze the exact request only after upload succeeds. A retry after a lost
                 // response keeps the same body and idempotency identifier.
                 pendingMessageRequest = request
@@ -385,6 +427,10 @@ final class ShareExtensionModel: ObservableObject {
         } catch {
             guard generation == currentGeneration else { return }
             state = .ready
+            if (error as? APIError)?.isMessageTooLarge == true {
+                pendingMessageRequest = nil
+                sendID = UUID().uuidString
+            }
             if pendingMessageRequest == nil { lockedDestination = nil }
             if let apiError = error as? APIError, apiError.isGroupChatWriteRestricted {
                 canWriteToDestination = false
@@ -454,6 +500,29 @@ final class ShareExtensionModel: ObservableObject {
         }
     }
 
+    private func uploadTextFile(
+        _ text: String, name: String, using api: any ChahuaAPIClient,
+        generation currentGeneration: Int
+    ) async throws -> String {
+        isUploading = true
+        defer { isUploading = false }
+        let size = Int64(text.utf8.count)
+        let limit = try await api.attachmentConfig().maxFileSizeBytes
+        try Task.checkCancellation()
+        guard generation == currentGeneration else { throw CancellationError() }
+        guard size <= limit else { throw ShareExtensionError.fileTooLarge(limit) }
+        let file = temporaryFiles.directory.appendingPathComponent("message.txt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        let allocation = try await api.requestAttachmentUpload(
+            fileName: name, contentType: "text/plain", purpose: .file, size: size, width: 0,
+            height: 0)
+        try Task.checkCancellation()
+        guard generation == currentGeneration else { throw CancellationError() }
+        try await ShareAttachmentUploader.upload(file: file, allocation: allocation)
+        return allocation.attachmentId
+    }
+
     private func uploadMedia(using api: any ChahuaAPIClient, generation currentGeneration: Int)
         async throws
     {
@@ -513,6 +582,11 @@ final class ShareExtensionModel: ObservableObject {
 
     private static func message(for error: Error) -> String {
         if let error = error as? ShareExtensionError { return error.localizedDescription }
+        if (error as? APIError)?.isMessageTooLarge == true
+            || error as? MessageCompositionError == .messageTooLarge
+        {
+            return String(localized: "Message text exceeds the 64 KiB limit.")
+        }
         if let error = error as? APIError {
             if error.isGroupChatWriteRestricted {
                 return String(localized: "Your user group cannot post in group chats.")
@@ -630,9 +704,31 @@ final class ShareExtensionModel: ObservableObject {
         let rendered = MessagePreviewRenderer.render(
             preview,
             labels: .init(
-                attachment: "[Attachment]", deleted: "[Deleted]", image: "[Image]",
-                invite: "[Invite]", sticker: "[Sticker]", video: "[Video]",
-                voiceMessage: "[Voice message]"))
+                attachment: String(localized: "[Attachment]"),
+                deleted: String(localized: "[Deleted]"),
+                image: String(localized: "[Image]"), invite: String(localized: "[Invite]"),
+                sticker: String(localized: "[Sticker]"), video: String(localized: "[Video]"),
+                voiceMessage: String(localized: "[Voice message]"),
+                forwarded: String(localized: "[Forwarded Messages]"),
+                pendingAudio: String(localized: "[Pending voice message]"),
+                nestedForward: String(localized: "[Forwarded Messages]"),
+                unavailable: String(localized: "[Unavailable message]"),
+                share: String(localized: "[Share]"),
+                separator: String(localized: ", "),
+                group: { kind, count in
+                    switch kind {
+                    case .photo:
+                        count == 1
+                            ? String(localized: "1 photo") : String(localized: "\(count) photos")
+                    case .video:
+                        count == 1
+                            ? String(localized: "1 video") : String(localized: "\(count) videos")
+                    case .file:
+                        count == 1
+                            ? String(localized: "1 file") : String(localized: "\(count) files")
+                    case .voice: String(localized: "\(count) voice messages")
+                    }
+                }))
         return rendered.isEmpty ? fallback : rendered
     }
 
@@ -705,7 +801,7 @@ nonisolated private struct ShareDraft: Sendable {
 
     var messageText: String? {
         let lines = text + urls.map(\.absoluteString)
-        let message = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = lines.joined(separator: "\n")
         return message.isEmpty ? nil : message
     }
 
@@ -789,6 +885,27 @@ nonisolated private enum ShareContentAcquirer {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var draft = ShareDraft()
         var failures: [String] = []
+        // The media share target cannot silently drop a document or turn its
+        // text fallback into a caption when another provider is a photo/video.
+        var includesMedia = false
+        var includesFiles = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+            {
+                includesMedia = true
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.archive.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.audio.identifier)
+                || (provider.hasItemConformingToTypeIdentifier(UTType.data.identifier)
+                    && !provider.hasItemConformingToTypeIdentifier(UTType.url.identifier)
+                    && !provider.hasItemConformingToTypeIdentifier(UTType.text.identifier))
+            {
+                includesFiles = true
+            }
+        }
+        if includesFiles && includesMedia { throw ShareExtensionError.mixedAttachments }
         for provider in providers {
             do {
                 if let media = try await loadMedia(
@@ -865,7 +982,7 @@ nonisolated private enum ShareContentAcquirer {
             (item as? String) ?? (item as? Data).flatMap { String(data: $0, encoding: .utf8) }
         guard let text else { throw ShareExtensionError.unavailable }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        return trimmed.isEmpty ? nil : text
     }
 
     private static func item(from provider: NSItemProvider, type: UTType) async throws
@@ -978,10 +1095,9 @@ nonisolated private enum ShareContentAcquirer {
         guard playable, duration.isFinite, duration > 0,
             let track = try await asset.loadTracks(withMediaType: .video).first
         else { throw ShareExtensionError.unsupportedMedia }
-        let size = try await track.load(.naturalSize)
-        let transform = try await track.load(.preferredTransform)
-        let bounds = CGRect(origin: .zero, size: size).applying(transform).standardized
-        guard bounds.width >= 1, bounds.height >= 1, bounds.width.isFinite, bounds.height.isFinite
+        let bounds = try await VideoDisplayGeometry.size(asset: asset, track: track)
+        guard bounds.width >= 1, bounds.height >= 1,
+            bounds.width < CGFloat(Int32.max), bounds.height < CGFloat(Int32.max)
         else {
             throw ShareExtensionError.unsupportedMedia
         }
@@ -1096,6 +1212,7 @@ nonisolated private enum ShareExtensionError: LocalizedError {
     case unavailable
     case invalidConfiguration
     case unsupportedMedia
+    case mixedAttachments
     case fileTooLarge(Int64)
     case noSupportedContent([String])
     case incompleteAcquisition([String])
@@ -1118,6 +1235,8 @@ nonisolated private enum ShareExtensionError: LocalizedError {
             String(localized: "Chahua isn’t configured for sharing on this device.")
         case .unsupportedMedia:
             String(localized: "Only images and videos can be sent as media.")
+        case .mixedAttachments:
+            String(localized: "Files must be sent separately from photos and videos.")
         case .fileTooLarge(let limit):
             String(
                 localized:

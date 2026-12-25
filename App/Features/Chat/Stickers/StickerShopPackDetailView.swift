@@ -6,6 +6,8 @@ struct StickerShopPackDetailView: View {
     let packID: String
     var discoveryItem: StickerPackDiscoveryItem? = nil
     var isWide = false
+    var onSend: ((MessageStickerResponse) async -> Bool)?
+    @State private var confirmsUnsubscribe = false
 
     @State private var preview: PreviewSelection?
     @State private var showsEditor = false
@@ -54,6 +56,7 @@ struct StickerShopPackDetailView: View {
                         } else {
                             phoneHeader(detail, width: geometry.size.width)
                         }
+                        StickerPackNotice(pack: detail.pack, uid: library.accountID)
                         stickerGrid(detail)
                         if library.loadingPackIDs.contains(packID) {
                             ProgressView().controlSize(.small)
@@ -64,6 +67,11 @@ struct StickerShopPackDetailView: View {
                         if loadFailure == nil, let error = library.error {
                             Text(error).font(.callout).foregroundStyle(.secondary)
                         }
+                    } else if let pack = library.packs.first(where: { $0.id == packID }),
+                        !pack.canBrowse(by: library.accountID)
+                    {
+                        StickerPackNotice(pack: pack, uid: library.accountID)
+                        Button("Unsubscribe", role: .destructive) { confirmsUnsubscribe = true }
                     } else if let loadFailure {
                         ContentUnavailableView {
                             Label(
@@ -75,8 +83,7 @@ struct StickerShopPackDetailView: View {
                             retryButton
                         }
                     } else {
-                        ProgressView("Loading sticker pack…")
-                            .frame(maxWidth: .infinity, minHeight: 240)
+                        StickerLoadingGrid()
                     }
                 }
                 .padding(.horizontal, isWide ? 24 : 16)
@@ -112,7 +119,7 @@ struct StickerShopPackDetailView: View {
                 if let sticker = selectedSticker, let pack = detail?.pack {
                     StickerShopStickerPreview(
                         library: library, sticker: sticker, pack: pack,
-                        isWide: isWide, onDismiss: { preview = nil }
+                        isWide: isWide, onSend: onSend, onDismiss: { preview = nil }
                     )
                     .id(sticker.id)
                 }
@@ -138,7 +145,13 @@ struct StickerShopPackDetailView: View {
                     #endif
             }
         }
-        .task(id: request) { await load() }
+        .modifier(
+            StickerUnsubscribeConfirmation(
+                library: library,
+                pack: detail?.pack ?? library.packs.first { $0.id == packID },
+                presented: $confirmsUnsubscribe)
+        )
+        .task(id: library.packRevisions[packID]) { await load() }
         .onChange(of: request) { _, _ in
             preview = nil
             showsEditor = false
@@ -182,7 +195,7 @@ struct StickerShopPackDetailView: View {
 
     private func removeFromPacksButton(_ pack: StickerPackSummary) -> some View {
         Button("Remove from My Packs", systemImage: "minus.circle", role: .destructive) {
-            Task { _ = await library.setSubscribed(false, pack: pack) }
+            confirmsUnsubscribe = true
         }
         .disabled(library.pendingMutationIDs.contains(pack.id))
     }
@@ -190,7 +203,7 @@ struct StickerShopPackDetailView: View {
     private var shareURL: URL? {
         // A public web route exists at /stickers/:packId. Do not expose a share
         // action for packs whose public visibility is not known from discovery.
-        guard ranking?.visibility == .public else { return nil }
+        guard detail?.pack.visibility == .public, detail?.pack.deletedAt == nil else { return nil }
         return AppConfiguration.applicationURL.appendingPathComponent("stickers")
             .appendingPathComponent(packID)
     }
@@ -332,7 +345,7 @@ struct StickerShopPackDetailView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(sticker.name ?? sticker.emoji)
+        .accessibilityLabel(sticker.stickerLabel)
     }
 
     @ViewBuilder
@@ -425,17 +438,23 @@ private struct StickerShopStickerPreview: View {
     let sticker: MessageStickerResponse
     let pack: StickerPackSummary
     let isWide: Bool
+    let onSend: ((MessageStickerResponse) async -> Bool)?
     let onDismiss: () -> Void
+    @State private var sending = false
 
     private var isFavorite: Bool { library.isFavorite(sticker) }
     private var canAddPack: Bool {
-        !pack.isSubscribed && pack.ownerUid != library.accountID && !library.isOwnedPack(pack.id)
+        pack.deletedAt == nil && pack.visibility == .public && !pack.isSubscribed
+            && pack.ownerUid != library.accountID && !library.isOwnedPack(pack.id)
     }
 
     var body: some View {
         GeometryReader { geometry in
             let side = max(
-                0, min(isWide ? 260 : 240, geometry.size.width - 48, geometry.size.height - 200))
+                0,
+                min(
+                    isWide ? 260 : 240, geometry.size.width - 48,
+                    geometry.size.height - (onSend == nil ? 200 : 244)))
             ZStack {
                 Color.black.opacity(0.2)
                     .contentShape(Rectangle())
@@ -444,13 +463,14 @@ private struct StickerShopStickerPreview: View {
                 VStack(spacing: 12) {
                     StickerShopStickerSlot(media: sticker.media, emoji: sticker.emoji)
                         .frame(width: side, height: side)
-                        .accessibilityLabel(sticker.name ?? sticker.emoji)
+                        .accessibilityLabel(sticker.stickerLabel)
                         .allowsHitTesting(false)
-                    if !sticker.emoji.isEmpty {
-                        Text(sticker.emoji)
-                            .font(.subheadline)
-                            .padding(.horizontal, 12).padding(.vertical, 5)
-                            .background(.regularMaterial, in: Capsule())
+                    if !sticker.preview.caption.isEmpty {
+                        RoundChipLayout(isCircular: sticker.preview.caption.count == 1) {
+                            Text(verbatim: sticker.preview.caption)
+                                .font(.subheadline)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                        }.background(.regularMaterial, in: Capsule())
                     }
                     VStack(spacing: 0) {
                         Button {
@@ -474,6 +494,20 @@ private struct StickerShopStickerPreview: View {
                             .contentShape(Rectangle())
                         }
                         .disabled(library.pendingMutationIDs.contains(sticker.id))
+                        if let onSend {
+                            Divider()
+                            Button("Send", systemImage: "paperplane") {
+                                sending = true
+                                Task {
+                                    defer { sending = false }
+                                    if await onSend(sticker) {
+                                        library.recordFavoriteUse(sticker)
+                                        await library.recordPackUse(pack.id)
+                                    }
+                                }
+                            }
+                            .padding(12).disabled(sending)
+                        }
                         if canAddPack {
                             Divider()
                             Button {

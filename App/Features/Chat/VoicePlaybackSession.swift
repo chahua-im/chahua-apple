@@ -10,12 +10,26 @@ final class VoicePlaybackSession: ObservableObject {
         let chatID: String
         let messageID: MessageID
         let captured: Bool
+        let fileID: String?
 
-        init(_ message: MessageResponse) {
+        init(_ message: MessageResponse, fileID: String? = nil) {
+            self.fileID = fileID
             chatID = message.chatId
             messageID = message.id
             captured = message.clientGeneratedId.hasPrefix("captured-")
         }
+    }
+
+    /// File messages can contain several independent audio tracks, some unavailable.
+    static func canPlay(_ message: MessageResponse, fileID: String?) -> Bool {
+        guard !message.isDeleted else { return false }
+        if let fileID {
+            return message.attachments.contains {
+                $0.id == fileID && $0.state == .available
+                    && $0.kind.lowercased().hasPrefix("audio/")
+            }
+        }
+        return !message.attachments.contains { $0.state == .unavailable }
     }
 
     struct Progress {
@@ -79,10 +93,8 @@ final class VoicePlaybackSession: ObservableObject {
             case .messageDeleted(let message):
                 receive(.realtime(.messageUpdated(message.redactedForDeletion())))
             case .message(let message), .messageUpdated(let message):
-                guard Identity(message) == identity else { return }
-                if message.isDeleted || message.attachments.isEmpty
-                    || message.attachments.contains(where: { $0.state == .unavailable })
-                {
+                guard Identity(message, fileID: identity.fileID) == identity else { return }
+                if message.attachments.isEmpty || !Self.canPlay(message, fileID: identity.fileID) {
                     controller?.receive(message)
                     progress.removeValue(forKey: identity)
                 }

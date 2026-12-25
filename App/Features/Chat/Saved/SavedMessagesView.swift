@@ -114,7 +114,8 @@ struct SavedMessagesView: View {
                 mentionsEveryone: item.metadata?.mentionsEveryone == true)
         }
         if let sticker = item.sticker {
-            return "\(sticker.emoji) \(sticker.name ?? AppLanguage.localized("Sticker"))"
+            return MessagePreviewSticker(emoji: sticker.emoji, name: sticker.name)
+                .summary(label: AppLanguage.localized("[Sticker]"))
         }
         if !item.attachments.isEmpty {
             return item.attachments.map(\.fileName).joined(separator: ", ")
@@ -162,7 +163,7 @@ private struct SavedMessageDetailView: View {
     @State private var openingSource = false
     @State private var presentedGalleryID: UUID?
     @State private var presentedFile: AttachmentResponse?
-    @State private var profileUID: Int32?
+    @State private var profileRoute: UserProfileRoute?
     @State private var profileChat: ChatListItem?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.imageDetailPresenter) private var imageDetailPresenter
@@ -214,9 +215,9 @@ private struct SavedMessageDetailView: View {
         if let currentUserID = store.currentUserProfile?.uid {
             content.modifier(
                 UserProfilePresentation(
-                    uid: $profileUID, currentUserID: currentUserID, store: store,
+                    route: $profileRoute, currentUserID: currentUserID, store: store,
                     onOpenChat: { chat in
-                        profileUID = nil
+                        profileRoute = nil
                         profileChat = chat
                     }))
         } else {
@@ -354,7 +355,7 @@ private struct SavedMessageDetailView: View {
     private var actions: TimelineBubbleActions {
         var actions = TimelineBubbleActions()
         actions.interactionContext = readOnlyContext
-        actions.openMention = { profileUID = $0 }
+        actions.openMention = { profileRoute = .init(uid: $0) }
         actions.openAttachment = { attachment, _ in
             guard attachment.state == .available else { return }
             presentedFile = attachment

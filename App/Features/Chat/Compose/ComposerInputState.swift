@@ -18,7 +18,8 @@ final class ComposerInputState: ObservableObject {
     }
     private(set) var mentionText = NSAttributedString(string: "")
 
-    private var mentionNames: [Int32: String] = [:]
+    private(set) var mentionNames: [Int32: String] = [:]
+    var hasMarkedMentionInput: Bool { hasPendingComposition || nativeInput?.markedRange != nil }
     private var everyoneName: String?
     private var needsEveryoneRefresh = false
     private var draft: Binding<String>?
@@ -41,7 +42,9 @@ final class ComposerInputState: ObservableObject {
         compositionChanged = onCompositionChanged
     }
 
-    func receiveExternalText(_ text: String, everyoneName: String? = nil) {
+    func receiveExternalText(
+        _ text: String, everyoneName: String? = nil, restoringNames: [Int32: String]? = nil
+    ) {
         if self.everyoneName != everyoneName {
             self.everyoneName = everyoneName
             needsEveryoneRefresh = true
@@ -49,7 +52,11 @@ final class ComposerInputState: ObservableObject {
         // Restoration must not replace an in-flight user edit. A binding echo of
         // our own commit must not recreate spans or erase the native undo stack.
         guard !isComposing, !hasPendingComposition, !hasPendingEdit else { return }
-        if editorText != nil, ComposerMentionText.wireText(mentionText) == text {
+        // A draft and a message edit can have byte-identical wire text but
+        // different labels. A scope switch is not a binding echo.
+        if let restoringNames {
+            mentionNames = restoringNames
+        } else if editorText != nil, ComposerMentionText.wireText(mentionText) == text {
             guard needsEveryoneRefresh else { return }
             guard text.contains(EveryoneMention.token) else {
                 needsEveryoneRefresh = false
@@ -58,12 +65,26 @@ final class ComposerInputState: ObservableObject {
             // Cosmetic changes cannot move ranges owned by a live native undo stack.
             guard nativeInput?.canHydrateMentionLabels != false else { return }
         }
+        if text.isEmpty { mentionNames.removeAll() }
         needsEveryoneRefresh = false
         mentionText = ComposerMentionText.expand(
             text, names: mentionNames, everyoneName: everyoneName)
         editorText = mentionText.string
         nativeInput?.installMentionText(mentionText)
         refreshMentionQuery()
+    }
+
+    /// Publish text and the corresponding labels in the same draft revision.
+    func committedDraft(
+        _ draft: Binding<String>, onCommit: ((String, [Int32: String]) -> Void)?
+    ) -> Binding<String> {
+        guard let onCommit else { return draft }
+        return Binding(
+            get: { draft.wrappedValue },
+            set: { [weak self] text in
+                guard let self else { return }
+                onCommit(text, self.mentionNames)
+            })
     }
 
     func setMentionNames(_ names: [Int32: String]) {
@@ -134,33 +155,45 @@ final class ComposerInputState: ObservableObject {
         // The end snapshot may still hold IME preedit while SwiftUI is
         // reconciling focus. Settlement publishes its composition state.
         guard !hasPendingComposition else { return }
-        guard !isComposing, let nativeInput,
-            case .committed = nativeInput.snapshot(),
-            let text = nativeInput.attributedText, let selection = nativeInput.selection
+        guard let nativeInput, let text = nativeInput.attributedText,
+            var selection = nativeInput.selection
         else {
             if mentionQuery != nil { mentionQuery = nil }
             return
+        }
+        if let marked = nativeInput.markedRange {
+            selection = NSRange(location: NSMaxRange(marked), length: 0)
         }
         let query = ComposerMentionText.query(in: text, selection: selection)
         if mentionQuery != query { mentionQuery = query }
     }
 
     func insertMention(
-        _ target: ComposerMentionTarget, label: String, query: ComposerMentionQuery
+        _ target: ComposerMentionTarget, label: String, query: ComposerMentionQuery,
+        hasName: Bool = true
     ) -> Bool {
-        refreshMentionQuery()
-        guard !isComposing, !hasPendingComposition, mentionQuery == query, let nativeInput,
-            let visible = nativeInput.attributedText
-        else {
-            return false
+        guard let nativeInput else { return false }
+        // Only a deliberate tap/click can arrive here during preedit. Unmark
+        // without publishing the intermediate text or consuming an IME Return.
+        if let marked = nativeInput.markedRange {
+            guard let text = nativeInput.attributedText,
+                ComposerMentionText.query(
+                    in: text, selection: .init(location: NSMaxRange(marked), length: 0)) == query,
+                case .committed = nativeInput.commitMarkedText(),
+                nativeInput.attributedText?.string == text.string
+            else { return false }
+        } else {
+            refreshMentionQuery()
+            guard !hasPendingComposition, mentionQuery == query else { return false }
         }
+        guard let visible = nativeInput.attributedText else { return false }
         let replacement = ComposerMentionText.replacement(
             for: query.range, in: visible, target: target, label: label)
         guard
             nativeInput.replaceMention(
                 in: replacement.range, with: replacement.text, caret: replacement.caret)
         else { return false }
-        if case .member(let uid) = target { mentionNames[uid] = label }
+        if case .member(let uid) = target { mentionNames[uid] = hasName ? label : nil }
         hasPendingEdit = true
         finishEditing(snapshot: nativeInput.snapshot())
         return true
@@ -227,7 +260,7 @@ final class ComposerInputState: ObservableObject {
 
     private func beginComposition() {
         hasPendingComposition = false
-        mentionQuery = nil
+        refreshMentionQuery()
         guard !isComposing else { return }
         isComposing = true
         compositionChanged?(true)

@@ -22,11 +22,21 @@ final class StickerLibrary: ObservableObject {
     @Published private(set) var discoveryCursor: Int?
     @Published private(set) var discoveryRecentWindowDays = 30
     @Published private(set) var discoveryRevision = 0
+    @Published private(set) var reconnectRevision = 0
     @Published private(set) var discoveryPageRequest = false
     @Published private(set) var accountID: Int32?
     @Published private(set) var hasLoadedLibrary = false
+    @Published private(set) var contentRevision = 0
+    @Published private(set) var packRevisions: [String: Int] = [:]
+    @Published private(set) var shortcuts: [String] = []
+    private var shortcutExpiry = Date.distantPast
+    @Published private(set) var loadingShortcuts = false
+    private var subscriptionRevisions: [String: Int] = [:]
+    private var discoveryUpdates: [String: StickerPackChangedPayload] = [:]
+    private var refreshAgain = false
 
     private let apiClient: any ChahuaAPIClient
+    var searchHistory: GlobalSearchHistoryStore?
     private let onInvalidToken: @MainActor @Sendable () async -> Void
     private var generation = 0
     private var messageStickerSaves: [String: MessageStickerResponse] = [:]
@@ -36,7 +46,7 @@ final class StickerLibrary: ObservableObject {
     private var discoveryQuery = ""
     private var discoverySort = StickerPackSort.trending
     private var displayedDiscoveryQuery = ""
-    private var displayedDiscoverySort = StickerPackSort.trending
+    @Published private(set) var displayedDiscoverySort = StickerPackSort.trending
     private var discoverySubscriptionChanges: [String: Bool] = [:]
     private var discoveryDeletedIDs = Set<String>()
     private var preferences = StickerPreferences()
@@ -47,18 +57,20 @@ final class StickerLibrary: ObservableObject {
     private var favoriteOverrides: [String: Bool] = [:]
     private var serverFavoriteIDs: [String] = []
     private var subscriptionOverrides: [String: Bool] = [:]
-    private var stickerDetails: [String: StickerDetailResponse] = [:]
+
     private var refreshTask: Task<Void, Never>?
     private var packTasks: [String: Task<StickerPackDetailResponse?, Never>] = [:]
     private var packLoadIDs: [String: UUID] = [:]
-    private var stickerTasks: [String: Task<StickerDetailResponse?, Never>] = [:]
-    private var stickerLoadIDs: [String: UUID] = [:]
+    private var orderRevision = 0
     // Successful mutations are replayed over an HTTP snapshot that began before them.
     private var refreshChanges: [Change] = []
 
     private enum Change {
         case favorite(MessageStickerResponse, Bool)
         case subscription(StickerPackSummary, Bool)
+        case membership(StickerPackSubscriptionChange)
+        case packChanged(StickerPackChangedPayload)
+        case stickerEdited(String, MessageStickerResponse)
         case packCreated(StickerPackSummary)
         case packUpdated(StickerPackSummary)
         case packDeleted(String)
@@ -138,13 +150,18 @@ final class StickerLibrary: ObservableObject {
     /// this read override its subscription snapshot; subsequent reads trust the server.
     func discover(query: String, sort: StickerPackSort, more: Bool = false) async {
         guard accountID != nil, !Task.isCancelled else { return }
-        let query = String(query.prefix(255)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = StickerSearchTerms.limited(
+            query.trimmingCharacters(in: .whitespacesAndNewlines), limitEmoji: false)
         if more {
             guard !isDiscovering, discoveryCursor != nil,
                 query == discoveryQuery, sort == discoverySort
             else { return }
         }
         let offset = more ? discoveryCursor! : 0
+        let refreshDepth =
+            !more && query.isEmpty && query == displayedDiscoveryQuery
+                && sort == displayedDiscoverySort
+            ? discoveryCursor ?? discoveryPacks.count : 0
         let requestGeneration = generation
         let requestID = UUID()
         discoveryTask?.cancel()
@@ -154,6 +171,7 @@ final class StickerLibrary: ObservableObject {
         discoveryPageRequest = more
         discoverySubscriptionChanges.removeAll()
         discoveryDeletedIDs.removeAll()
+        discoveryUpdates.removeAll()
         if !more { discoveryCursor = nil }
         isDiscovering = true
         discoveryError = nil
@@ -166,8 +184,23 @@ final class StickerLibrary: ObservableObject {
         do {
             let apiClient = apiClient
             let task = Task {
-                try await apiClient.discoverStickerPacks(
+                var page = try await apiClient.discoverStickerPacks(
                     query: query.isEmpty ? nil : query, sort: sort, limit: 20, offset: offset)
+                guard page.hasMore, !page.packs.isEmpty, refreshDepth > page.packs.count else {
+                    return page
+                }
+                // Restore all previously loaded rankings on reconnect, not just
+                // the first screen. Offsets always count unfiltered server rows.
+                var rows = page.packs
+                repeat {
+                    try Task.checkCancellation()
+                    page = try await apiClient.discoverStickerPacks(
+                        query: nil, sort: sort, limit: 20, offset: rows.count)
+                    rows.append(contentsOf: page.packs)
+                } while page.hasMore && !page.packs.isEmpty && rows.count < refreshDepth
+                return StickerPackDiscoveryResponse(
+                    packs: rows, hasMore: page.hasMore && !page.packs.isEmpty,
+                    recentWindowDays: page.recentWindowDays, statsUpdatedAt: page.statsUpdatedAt)
             }
             discoveryTask = task
             let page = try await withTaskCancellationHandler {
@@ -179,6 +212,7 @@ final class StickerLibrary: ObservableObject {
             guard discoveryRequestID == requestID else { return }
             let incoming = page.packs.filter { !discoveryDeletedIDs.contains($0.id) }.map {
                 var item = $0
+                if let change = discoveryUpdates[item.id] { item = item.applying(change) }
                 if let subscribed = discoverySubscriptionChanges[item.id] {
                     item.pack.isSubscribed = subscribed
                 }
@@ -197,7 +231,9 @@ final class StickerLibrary: ObservableObject {
             }
             discoveryPacks = rows
             // Advance by the unfiltered server count, not deduplicated visible rows.
-            discoveryCursor = page.hasMore ? offset + page.packs.count : nil
+            discoveryCursor =
+                query.isEmpty && page.hasMore && !page.packs.isEmpty
+                ? offset + page.packs.count : nil
             discoveryRecentWindowDays = page.recentWindowDays
             hasLoadedDiscovery = true
             if !more,
@@ -246,7 +282,11 @@ final class StickerLibrary: ObservableObject {
                     self.refreshChanges.removeAll()
                 }
             }
-            await self.loadLibrary(generation: requestGeneration)
+            repeat {
+                self.refreshAgain = false
+                self.refreshChanges.removeAll(keepingCapacity: true)
+                await self.loadLibrary(generation: requestGeneration)
+            } while self.refreshAgain && self.generation == requestGeneration && !Task.isCancelled
         }
         refreshTask = task
         await task.value
@@ -254,6 +294,11 @@ final class StickerLibrary: ObservableObject {
 
     func loadPack(_ id: String, force: Bool = false) async -> StickerPackDetailResponse? {
         guard !id.isEmpty, !Task.isCancelled else { return nil }
+        if !force, let pack = serverPacks.first(where: { $0.id == id }),
+            !pack.canBrowse(by: accountID)
+        {
+            return nil
+        }
         let requestGeneration = generation
         if let task = packTasks[id] {
             let result = await task.value
@@ -281,6 +326,13 @@ final class StickerLibrary: ObservableObject {
                 guard self.packLoadIDs[id] == requestID else { return nil }
                 guard response.pack.id == id else { throw APIError.unexpectedResponse }
                 let detail = self.normalized(response)
+                guard detail.pack.canBrowse(by: self.accountID) else {
+                    if self.serverPacks.contains(where: { $0.id == id }) {
+                        self.replacePack(detail.pack)
+                    }
+                    self.packDetails[id] = nil
+                    return nil
+                }
                 self.packDetails[id] = detail
                 return detail
             } catch {
@@ -300,47 +352,22 @@ final class StickerLibrary: ObservableObject {
     }
 
     func loadSticker(_ id: String) async -> StickerDetailResponse? {
-        guard !id.isEmpty, !Task.isCancelled else { return nil }
-        let requestGeneration = generation
-        if let task = stickerTasks[id] {
-            let result = await task.value
-            guard generation == requestGeneration, !Task.isCancelled else { return nil }
-            return result.map(normalized)
-        }
-        if let cached = stickerDetails[id] { return normalized(cached) }
-        let requestID = UUID()
-        stickerLoadIDs[id] = requestID
+        guard accountID != nil, !id.isEmpty, !Task.isCancelled else { return nil }
+        let session = generation
         error = nil
-        let task = Task<StickerDetailResponse?, Never> { [weak self] in
-            guard let self else { return nil }
-            defer {
-                if self.stickerLoadIDs[id] == requestID {
-                    self.stickerLoadIDs.removeValue(forKey: id)
-                    self.stickerTasks.removeValue(forKey: id)
-                }
-            }
-            do {
-                try self.checkSession(requestGeneration)
-                let response = try await self.apiClient.getSticker(id: id)
-                try self.checkSession(requestGeneration)
-                guard self.stickerLoadIDs[id] == requestID else { return nil }
-                guard response.sticker.id == id else { throw APIError.unexpectedResponse }
-                let detail = self.normalized(response)
-                self.stickerDetails[id] = detail
-                return detail
-            } catch {
-                if self.stickerLoadIDs[id] == requestID {
-                    await self.report(
-                        error, generation: requestGeneration,
-                        message: AppLanguage.localized("Couldn’t load sticker. Please try again."))
-                }
-                return nil
-            }
+        do {
+            // Pack membership is viewer-specific and can disappear independently
+            // of the sticker. Never reuse a previous preview's access decision.
+            let response = try await apiClient.getSticker(id: id)
+            try checkSession(session)
+            guard response.sticker.id == id else { throw APIError.unexpectedResponse }
+            return normalized(response)
+        } catch {
+            await report(
+                error, generation: session,
+                message: AppLanguage.localized("Couldn’t load sticker. Please try again."))
+            return nil
         }
-        stickerTasks[id] = task
-        let result = await task.value
-        guard generation == requestGeneration, !Task.isCancelled else { return nil }
-        return result.map(normalized)
     }
 
     func isFavorite(_ sticker: MessageStickerResponse) -> Bool {
@@ -385,9 +412,10 @@ final class StickerLibrary: ObservableObject {
 
     func setSubscribed(_ subscribed: Bool, pack: StickerPackSummary) async -> Bool {
         guard !pack.id.isEmpty, !isOwnedPack(pack.id), !pendingMutationIDs.contains(pack.id),
-            !Task.isCancelled
+            !subscribed || (pack.deletedAt == nil && pack.visibility == .public), !Task.isCancelled
         else { return false }
         let requestGeneration = generation
+        let subscriptionRevision = subscriptionRevisions[pack.id]
         pendingMutationIDs.insert(pack.id)
         error = nil
         defer {
@@ -396,11 +424,22 @@ final class StickerLibrary: ObservableObject {
         do {
             try await apiClient.setStickerPackSubscription(id: pack.id, subscribed: subscribed)
             try checkSession(requestGeneration)
+            if subscriptionRevision != subscriptionRevisions[pack.id] {
+                return subscriptionOverrides[pack.id] == subscribed
+            }
+            let current =
+                packDetails[pack.id]?.pack ?? discoveryPacks.first { $0.id == pack.id }?.pack
+                ?? pack
             subscriptionOverrides[pack.id] = subscribed
             updateDiscoverySubscription(pack.id, subscribed: subscribed)
-            updateSubscription(pack, subscribed: subscribed, in: &serverPacks)
-            if subscribed { packOrder[pack.id] = Self.currentTimestamp() }
-            if isLoading { refreshChanges.append(.subscription(pack, subscribed)) }
+            updateSubscription(current, subscribed: subscribed, in: &serverPacks)
+            if subscribed {
+                packOrder[pack.id] = Self.currentTimestamp()
+            } else if current.deletedAt != nil || current.visibility == .private {
+                invalidatePack(pack.id)
+            }
+            if isLoading { refreshChanges.append(.subscription(current, subscribed)) }
+            contentRevision += 1
             sortPacks()
             normalizeCaches()
             return true
@@ -413,7 +452,159 @@ final class StickerLibrary: ObservableObject {
         }
     }
 
+    func receive(_ payload: StickerPackOrderUpdatePayload) {
+        guard accountID != nil else { return }
+        setPackOrder(payload.order)
+        guard let change = payload.subscription else { return }
+        subscriptionRevisions[change.packId, default: 0] += 1
+        applyMembership(change)
+        if isLoading { refreshChanges.append(.membership(change)) }
+        if change.isSubscribed, !serverPacks.contains(where: { $0.id == change.packId }) {
+            // A membership event carries no summary. Re-read even if a snapshot is
+            // already underway, since that snapshot may predate the subscription.
+            requestRefresh()
+        }
+    }
+
+    private func applyMembership(_ change: StickerPackSubscriptionChange) {
+        let id = change.packId
+        let subscribed = change.isSubscribed
+        subscriptionOverrides[id] = subscribed
+        updateDiscoverySubscription(id, subscribed: subscribed)
+        if subscribed {
+            if let pack = serverPacks.first(where: { $0.id == id }) ?? packDetails[id]?.pack
+                ?? discoveryPacks.first(where: { $0.id == id })?.pack
+            {
+                updateSubscription(pack, subscribed: true, in: &serverPacks)
+            }
+        } else {
+            let pack = serverPacks.first { $0.id == id } ?? packDetails[id]?.pack
+            serverPacks.removeAll { $0.id == id }
+            ownedPackIDs.remove(id)
+            if pack?.deletedAt != nil || pack?.visibility == .private { invalidatePack(id) }
+        }
+        if let detail = packDetails[id] { packDetails[id] = normalized(detail) }
+        sortPacks()
+        contentRevision += 1
+    }
+
+    func receive(_ change: StickerPackChangedPayload) {
+        guard accountID != nil else { return }
+        applyPackChange(change)
+        if isLoading { refreshChanges.append(.packChanged(change)) }
+        if change.contentChanged && (!favorites.isEmpty || isLoading) { requestRefresh() }
+    }
+
+    private func applyPackChange(_ change: StickerPackChangedPayload) {
+        let id = change.packId
+        let index = serverPacks.firstIndex { $0.id == id }
+        let current =
+            index.map { serverPacks[$0] } ?? packDetails[id]?.pack
+            ?? discoveryPacks.first { $0.id == id }?.pack
+        if let current, change.updatedAt < current.updatedAt { return }
+        if isDiscovering { discoveryUpdates[id] = change }
+        if change.deleted || change.visibility == .private || change.stickerCount == 0 {
+            discoveryDeletedIDs.insert(id)
+            discoveryPacks.removeAll { $0.id == id }
+        } else if let row = discoveryPacks.firstIndex(where: { $0.id == id }) {
+            discoveryPacks[row] = discoveryPacks[row].applying(change)
+        }
+        if change.deleted && (current?.ownerUid == accountID || current?.isSubscribed != true) {
+            removePack(id)
+            return
+        }
+        if let index {
+            serverPacks[index] = serverPacks[index].applying(change)
+            sortPacks()
+        }
+        if change.contentChanged || change.visibility != current?.visibility || packTasks[id] != nil
+        {
+            invalidatePack(id)
+        } else if let detail = packDetails[id] {
+            packDetails[id] = .init(pack: detail.pack.applying(change), stickers: detail.stickers)
+        }
+    }
+
+    private func invalidatePack(_ id: String) {
+        packTasks.removeValue(forKey: id)?.cancel()
+        packLoadIDs.removeValue(forKey: id)
+        loadingPackIDs.remove(id)
+        packDetails.removeValue(forKey: id)
+        contentRevision += 1
+        packRevisions[id] = contentRevision
+    }
+
+    private func reconcileDetails() {
+        for (id, detail) in packDetails {
+            let summary = serverPacks.first { $0.id == id } ?? normalized(detail.pack)
+            if !summary.canBrowse(by: accountID) || summary.updatedAt > detail.pack.updatedAt {
+                invalidatePack(id)
+            }
+        }
+        for index in discoveryPacks.indices {
+            let current = discoveryPacks[index].pack
+            let updated = normalized(current)
+            if current.isSubscribed != updated.isSubscribed { discoveryPacks[index].pack = updated }
+        }
+    }
+
+    func recoverAfterReconnect() {
+        reconnectRevision += 1
+        guard accountID != nil, hasLoadedLibrary || isLoading else { return }
+        for id in Set(packDetails.keys).union(packTasks.keys) { invalidatePack(id) }
+        contentRevision += 1
+        requestRefresh()
+    }
+
+    private func requestRefresh() {
+        if isLoading {
+            refreshAgain = true
+            return
+        }
+        let session = generation
+        Task { [weak self] in
+            guard let self, self.generation == session else { return }
+            await self.refresh()
+        }
+    }
+
+    func refreshShortcuts() async {
+        guard accountID != nil, !loadingShortcuts, shortcutExpiry <= Date() else { return }
+        let session = generation
+        loadingShortcuts = true
+        defer { if generation == session { loadingShortcuts = false } }
+        do {
+            let response = try await apiClient.stickerSearchShortcuts()
+            try checkSession(session)
+            shortcuts = response.emojis
+            shortcutExpiry = Date().addingTimeInterval(TimeInterval(response.maxAgeSeconds))
+        } catch {
+            guard generation == session, !Task.isCancelled else { return }
+            if case APIError.invalidToken = error {
+                await onInvalidToken()
+            } else {
+                shortcutExpiry = Date().addingTimeInterval(60)
+            }
+        }
+    }
+
+    func searchStickers(_ term: String) async throws -> [StickerSearchItem] {
+        let session = generation
+        do {
+            let response = try await apiClient.searchStickers(
+                query: term,
+                emojis: StickerSearchTerms.keywords(term), limit: 40, offset: 0)
+            try checkSession(session)
+            return response.stickers
+        } catch {
+            try checkSession(session)
+            if case APIError.invalidToken = error { await onInvalidToken() }
+            throw error
+        }
+    }
+
     func setPackOrder(_ order: [StickerPackOrderItem]) {
+        orderRevision += 1
         packOrder.removeAll(keepingCapacity: true)
         for item in order { packOrder[item.stickerPackId] = item.lastUsedOn }
         sortPacks()
@@ -448,12 +639,15 @@ final class StickerLibrary: ObservableObject {
         }
     }
 
-    func updatePack(id: String, name: String?, description: String? = nil) async
+    func updatePack(
+        id: String, name: String?, description: String? = nil,
+        visibility: StickerPackVisibility? = nil
+    ) async
         -> StickerPackSummary?
     {
         let name = name.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard
-            !id.isEmpty,
+            !id.isEmpty, isOwnedPack(id),
             name != "",
             !pendingMutationIDs.contains(id),
             !Task.isCancelled
@@ -466,8 +660,15 @@ final class StickerLibrary: ObservableObject {
         }
         do {
             let updated = try await apiClient.updateStickerPack(
-                id: id, name: name, description: trimmedOptional(description))
+                id: id, name: name, description: trimmedOptional(description),
+                visibility: visibility)
             try checkSession(requestGeneration)
+            guard isOwnedPack(id) else { return nil }
+            if let current = serverPacks.first(where: { $0.id == id }),
+                current.updatedAt > updated.updatedAt
+            {
+                return current
+            }
             replacePack(updated)
             if isLoading { refreshChanges.append(.packUpdated(updated)) }
             return normalized(updated)
@@ -480,7 +681,9 @@ final class StickerLibrary: ObservableObject {
     }
 
     func deletePack(id: String) async -> Bool {
-        guard !id.isEmpty, !pendingMutationIDs.contains(id), !Task.isCancelled else { return false }
+        guard isOwnedPack(id), !pendingMutationIDs.contains(id), !Task.isCancelled else {
+            return false
+        }
         let requestGeneration = generation
         pendingMutationIDs.insert(id)
         error = nil
@@ -502,13 +705,10 @@ final class StickerLibrary: ObservableObject {
     }
 
     func addSticker(
-        toPack id: String, upload: StickerUpload, emoji: String, name: String? = nil,
-        description: String? = nil
+        toPack id: String, upload: StickerUpload, emoji: String, name: String? = nil
     ) async -> MessageStickerResponse? {
-        let emoji = StickerPreferences.normalizedEmojiSequences(
-            emoji, maximum: StickerPreferences.maximumStickerEmojiCount
-        ).joined()
-        guard accountID != nil, isOwnedPack(id), !emoji.isEmpty,
+        let caption = StickerCaption(emoji: emoji, name: name ?? "")
+        guard accountID != nil, isOwnedPack(id), caption.canCreate,
             !pendingMutationIDs.contains(id), !Task.isCancelled
         else { return nil }
         let requestGeneration = generation
@@ -518,13 +718,16 @@ final class StickerLibrary: ObservableObject {
             if generation == requestGeneration { pendingMutationIDs.remove(id) }
         }
         do {
+            let revision = packRevisions[id]
             let sticker = try await apiClient.uploadStickerToPack(
-                id: id, upload: upload, emoji: emoji,
-                name: trimmedOptional(name), description: trimmedOptional(description))
+                id: id, upload: upload, emoji: caption.submittedEmoji, name: caption.submittedName)
             try checkSession(requestGeneration)
             guard isOwnedPack(id) else { return nil }
-            addSticker(sticker, toCachedPack: id)
-            if isLoading { refreshChanges.append(.stickerAdded(packID: id, sticker: sticker)) }
+            if revision == packRevisions[id] {
+                addSticker(sticker, toCachedPack: id)
+                if isLoading { refreshChanges.append(.stickerAdded(packID: id, sticker: sticker)) }
+            }
+            contentRevision += 1
             return withFavorite(sticker, isFavorite(sticker))
         } catch {
             await report(
@@ -554,10 +757,8 @@ final class StickerLibrary: ObservableObject {
             )
             return nil
         }
-        let emoji = StickerPreferences.normalizedEmojiSequences(
-            emoji, maximum: StickerPreferences.maximumStickerEmojiCount
-        ).joined()
-        guard !emoji.isEmpty, !pendingMutationIDs.contains(id),
+        let caption = StickerCaption(emoji: emoji, name: name ?? "")
+        guard caption.canCreate, !pendingMutationIDs.contains(id),
             !pendingMutationIDs.contains(key)
         else { return nil }
         let requestGeneration = generation
@@ -567,14 +768,18 @@ final class StickerLibrary: ObservableObject {
             if generation == requestGeneration { pendingMutationIDs.subtract([id, key]) }
         }
         do {
+            let revision = packRevisions[id]
             let sticker = try await apiClient.createStickerFromMessage(
                 packID: id, chatID: message.chatId, messageID: message.id,
-                emoji: emoji, name: trimmedOptional(name))
+                emoji: caption.submittedEmoji, name: caption.submittedName)
             // A confirmed result still updates the shared library if its sheet closed.
-            guard generation == requestGeneration else { return nil }
+            guard generation == requestGeneration, isOwnedPack(id) else { return nil }
             messageStickerSaves[key] = sticker
-            addSticker(sticker, toCachedPack: id)
-            if isLoading { refreshChanges.append(.stickerAdded(packID: id, sticker: sticker)) }
+            if revision == packRevisions[id] {
+                addSticker(sticker, toCachedPack: id)
+                if isLoading { refreshChanges.append(.stickerAdded(packID: id, sticker: sticker)) }
+            }
+            contentRevision += 1
             _ = await loadPack(id, force: true)
             return sticker
         } catch {
@@ -603,10 +808,53 @@ final class StickerLibrary: ObservableObject {
         "message-sticker:\(message.chatId):\(message.id):\(message.attachments.first?.id ?? ""):\(packID)"
     }
 
+    func editSticker(packID: String, stickerID: String, caption: StickerCaption) async -> Bool {
+        guard isOwnedPack(packID), caption.canEdit, !pendingMutationIDs.contains(packID),
+            !Task.isCancelled
+        else { return false }
+        let session = generation
+        pendingMutationIDs.insert(packID)
+        error = nil
+        defer { if generation == session { pendingMutationIDs.remove(packID) } }
+        do {
+            let sticker = try await apiClient.updateSticker(
+                id: stickerID,
+                emoji: caption.submittedEmoji, name: caption.submittedName)
+            try checkSession(session)
+            guard isOwnedPack(packID), sticker.id == stickerID else { return false }
+            applyStickerEdit(sticker, packID: packID)
+            if isLoading { refreshChanges.append(.stickerEdited(packID, sticker)) }
+            return true
+        } catch {
+            await report(
+                error, generation: session,
+                message: AppLanguage.localized("Couldn’t edit sticker. Please try again."))
+            return false
+        }
+    }
+
+    private func applyStickerEdit(_ sticker: MessageStickerResponse, packID: String) {
+        let updated = withFavorite(sticker, isFavorite(sticker))
+        if let detail = packDetails[packID],
+            let index = detail.stickers.firstIndex(where: { $0.id == sticker.id })
+        {
+            var stickers = detail.stickers
+            stickers[index] = updated
+            packDetails[packID] = .init(pack: detail.pack, stickers: stickers)
+        }
+        if let index = favorites.firstIndex(where: { $0.id == sticker.id }) {
+            favorites[index] = updated
+        }
+        for key in messageStickerSaves.keys where messageStickerSaves[key]?.id == sticker.id {
+            messageStickerSaves[key] = updated
+        }
+        contentRevision += 1
+    }
+
     func removeSticker(fromPack id: String, stickerID: String) async -> Bool {
         guard
             !id.isEmpty,
-            !stickerID.isEmpty,
+            !stickerID.isEmpty, isOwnedPack(id),
             !pendingMutationIDs.contains(id),
             !Task.isCancelled
         else { return false }
@@ -617,9 +865,16 @@ final class StickerLibrary: ObservableObject {
             if generation == requestGeneration { pendingMutationIDs.remove(id) }
         }
         do {
+            let revision = packRevisions[id]
             try await apiClient.removeStickerFromPack(id: id, stickerID: stickerID)
             try checkSession(requestGeneration)
+            if revision != packRevisions[id] {
+                messageStickerSaves = messageStickerSaves.filter { $0.value.id != stickerID }
+                return true
+            }
+            messageStickerSaves = messageStickerSaves.filter { $0.value.id != stickerID }
             removeSticker(stickerID, fromCachedPack: id)
+            contentRevision += 1
             if isLoading {
                 refreshChanges.append(.stickerRemoved(packID: id, stickerID: stickerID))
             }
@@ -645,8 +900,10 @@ final class StickerLibrary: ObservableObject {
             if generation == requestGeneration { pendingMutationIDs.subtract(ids) }
         }
         do {
+            let revision = orderRevision
             try await apiClient.updateStickerPackOrder(updates)
             try checkSession(requestGeneration)
+            guard revision == orderRevision else { return true }
             for update in updates { packOrder[update.stickerPackId] = update.lastUsedOn }
             sortPacks()
             return true
@@ -664,11 +921,10 @@ final class StickerLibrary: ObservableObject {
         refreshTask?.cancel()
         refreshTask = nil
         for task in packTasks.values { task.cancel() }
-        for task in stickerTasks.values { task.cancel() }
+
         packTasks.removeAll()
         packLoadIDs.removeAll()
-        stickerTasks.removeAll()
-        stickerLoadIDs.removeAll()
+
         ownedPackIDs.removeAll()
         serverPacks.removeAll()
         packOrder.removeAll()
@@ -690,7 +946,14 @@ final class StickerLibrary: ObservableObject {
         discoveryPageRequest = false
         discoverySubscriptionChanges.removeAll()
         discoveryDeletedIDs.removeAll()
-        stickerDetails.removeAll()
+        shortcutExpiry = .distantPast
+        shortcuts.removeAll()
+        loadingShortcuts = false
+        packRevisions.removeAll()
+        subscriptionRevisions.removeAll()
+        discoveryUpdates.removeAll()
+        refreshAgain = false
+        contentRevision += 1
         refreshChanges.removeAll()
         packs.removeAll()
         favorites.removeAll()
@@ -733,6 +996,7 @@ final class StickerLibrary: ObservableObject {
             subscriptionOverrides.removeAll()
             hasLoadedLibrary = true
             for change in refreshChanges { apply(change) }
+            reconcileDetails()
             sortPacks()
             sortFavorites()
             normalizeCaches()
@@ -784,6 +1048,12 @@ final class StickerLibrary: ObservableObject {
             guard !ownedPackIDs.contains(pack.id) else { return }
             subscriptionOverrides[pack.id] = subscribed
             updateSubscription(pack, subscribed: subscribed, in: &serverPacks)
+        case .membership(let change):
+            applyMembership(change)
+        case .packChanged(let change):
+            applyPackChange(change)
+        case .stickerEdited(let id, let sticker):
+            applyStickerEdit(sticker, packID: id)
         case .packCreated(let pack):
             ownedPackIDs.insert(pack.id)
             subscriptionOverrides.removeValue(forKey: pack.id)
@@ -800,7 +1070,10 @@ final class StickerLibrary: ObservableObject {
     }
 
     private func replacePack(_ pack: StickerPackSummary) {
-        if let index = discoveryPacks.firstIndex(where: { $0.id == pack.id }) {
+        if pack.visibility == .private || pack.deletedAt != nil {
+            discoveryDeletedIDs.insert(pack.id)
+            discoveryPacks.removeAll { $0.id == pack.id }
+        } else if let index = discoveryPacks.firstIndex(where: { $0.id == pack.id }) {
             discoveryPacks[index].pack = pack
         }
         var replacement = pack
@@ -810,7 +1083,9 @@ final class StickerLibrary: ObservableObject {
         } else {
             serverPacks.append(replacement)
         }
-        if let detail = packDetails[replacement.id] {
+        if !replacement.canBrowse(by: accountID) && packDetails[replacement.id] != nil {
+            invalidatePack(replacement.id)
+        } else if let detail = packDetails[replacement.id] {
             packDetails[replacement.id] = StickerPackDetailResponse(
                 pack: normalized(replacement), stickers: detail.stickers)
         }
@@ -824,11 +1099,7 @@ final class StickerLibrary: ObservableObject {
         ownedPackIDs.remove(id)
         subscriptionOverrides.removeValue(forKey: id)
         packOrder.removeValue(forKey: id)
-        packTasks[id]?.cancel()
-        packTasks.removeValue(forKey: id)
-        packLoadIDs.removeValue(forKey: id)
-        loadingPackIDs.remove(id)
-        packDetails.removeValue(forKey: id)
+        invalidatePack(id)
         sortPacks()
     }
 
@@ -864,7 +1135,8 @@ final class StickerLibrary: ObservableObject {
             id: current.id, ownerUid: current.ownerUid, ownerName: current.ownerName,
             name: current.name, description: current.description, createdAt: current.createdAt,
             updatedAt: current.updatedAt, stickerCount: max(0, current.stickerCount + difference),
-            isSubscribed: current.isSubscribed, previewSticker: current.previewSticker)
+            isSubscribed: current.isSubscribed, previewSticker: current.previewSticker,
+            visibility: current.visibility, deletedAt: current.deletedAt)
         serverPacks[index] = updated
         if let detail = packDetails[id] {
             packDetails[id] = StickerPackDetailResponse(
@@ -953,7 +1225,7 @@ final class StickerLibrary: ObservableObject {
     private func normalized(_ detail: StickerDetailResponse) -> StickerDetailResponse {
         StickerDetailResponse(
             sticker: withFavorite(detail.sticker, isFavorite(detail.sticker)),
-            packs: detail.packs.map(normalized))
+            pack: detail.pack.map(normalized))
     }
 
     private func withFavorite(_ sticker: MessageStickerResponse, _ favorite: Bool)
@@ -963,13 +1235,12 @@ final class StickerLibrary: ObservableObject {
         return MessageStickerResponse(
             id: sticker.id, emoji: sticker.emoji, createdAt: sticker.createdAt,
             isFavorited: favorite,
-            media: sticker.media, name: sticker.name, description: sticker.description
+            media: sticker.media, name: sticker.name
         )
     }
 
     private func normalizeCaches() {
         packDetails = packDetails.mapValues(normalized)
-        stickerDetails = stickerDetails.mapValues(normalized)
     }
 
     private func checkSession(_ requestGeneration: Int) throws {

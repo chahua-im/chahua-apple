@@ -3,6 +3,7 @@ import Combine
 import SwiftUI
 
 struct ThreadDetailView: View {
+    @Environment(\.conversationDisplayValues) private var display
     let thread: ThreadListItem
     let currentUserID: Int32
     let store: ChatStore
@@ -45,6 +46,9 @@ struct ThreadDetailView: View {
     }
 
     private var threadTitle: String {
+        if thread.chatKind == .group, display.hidesGroupPreview(thread.threadRootMessage) {
+            return AppLanguage.localized("[Blocked message]")
+        }
         let title = messagePreview(thread.threadRootMessage)
         return title.isEmpty ? AppLanguage.localized("Message") : title
     }

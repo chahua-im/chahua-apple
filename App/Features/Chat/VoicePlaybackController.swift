@@ -16,19 +16,30 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
     @Published private(set) var hasPlayed = false
     private(set) var message: MessageResponse?
     private(set) var identity: VoicePlaybackSession.Identity?
+    private(set) var fileID: String?
+    var fileName: String? {
+        guard let fileID else { return nil }
+        return message?.attachments.first { $0.id == fileID }?.fileName
+    }
+
+    private var canPlay: Bool {
+        guard let message else { return true }
+        return VoicePlaybackSession.canPlay(message, fileID: fileID)
+    }
 
     /// Adopted players are bound to a message, not an attachment shared by several messages.
     static func controller(
-        for message: MessageResponse?, url: URL?, reusing controller: VoicePlaybackController?
+        for message: MessageResponse?, url: URL?, reusing controller: VoicePlaybackController?,
+        fileID: String? = nil
     ) -> VoicePlaybackController {
         let session = VoicePlaybackSession.shared
-        let identity = message.map(VoicePlaybackSession.Identity.init)
+        let identity = message.map { VoicePlaybackSession.Identity($0, fileID: fileID) }
         if let identity, let retained = session.controller, retained.identity == identity {
             retained.message = message
             if url == nil { retained.stop() }
             return retained
         }
-        if let controller, controller.identity == identity {
+        if let controller, controller.identity == identity, controller.fileID == fileID {
             controller.message = message
             if url == nil { controller.stop() }
             return controller
@@ -36,6 +47,7 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
         let next = VoicePlaybackController()
         next.message = message
         next.identity = identity
+        next.fileID = fileID
         next.source = url
         next.restoreProgress()
         return next
@@ -68,14 +80,12 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
     }
 
     func setSpeed(_ speed: Float) {
-        player?.rate = speed
+        if fileID == nil { player?.rate = speed }
     }
 
     func receive(_ message: MessageResponse) {
         self.message = message
-        if message.isDeleted || message.attachments.isEmpty
-            || message.attachments.contains(where: { $0.state == .unavailable })
-        {
+        if message.attachments.isEmpty || !canPlay {
             stop()
         }
     }
@@ -145,9 +155,7 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
     }
 
     private func prepare(url requestedURL: URL) -> Task<Void, Never>? {
-        guard message?.isDeleted != true,
-            message?.attachments.contains(where: { $0.state == .unavailable }) != true
-        else { return nil }
+        guard canPlay else { return nil }
         let session = VoicePlaybackSession.shared
         let url = session.controller === self ? source ?? requestedURL : requestedURL
         if source == url {
@@ -164,9 +172,10 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
         error = nil
         isLoading = true
         let current = generation
+        let isFile = fileID != nil
         let task = Task { [weak self] in
             let work = Task.detached(priority: .userInitiated) {
-                try await PreparedVoice.make(source: url)
+                try await PreparedVoice.make(source: url, isFile: isFile)
             }
             do {
                 let prepared = try await withTaskCancellationHandler {
@@ -193,7 +202,7 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
                 if wantsPlayback {
                     failPlayback()
                 } else {
-                    self.error = AppLanguage.localized("Couldn’t play voice message. Try again.")
+                    self.error = playbackFailure
                 }
             }
         }
@@ -207,15 +216,16 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
     }
 
     func toggle(url: URL) {
-        guard message?.isDeleted != true,
-            message?.attachments.contains(where: { $0.state == .unavailable }) != true
-        else { return }
+        guard canPlay else { return }
         if isPlaying || wantsPlayback {
             pause()
             return
         }
         guard !Self.recordingActive else {
-            error = AppLanguage.localized("Finish recording before playing a voice message.")
+            error =
+                fileID == nil
+                ? AppLanguage.localized("Finish recording before playing a voice message.")
+                : AppLanguage.localized("Finish recording before playing audio.")
             return
         }
         Self.requested?.pause()
@@ -236,14 +246,14 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
             #endif
             let player = try AVAudioPlayer(contentsOf: preparedURL)
             player.delegate = self
-            player.enableRate = true
+            player.enableRate = fileID == nil
             #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback, mode: .spokenAudio)
+                try session.setCategory(.playback, mode: fileID == nil ? .spokenAudio : .default)
                 try session.setActive(true)
                 ownsAudioSession = true
             #endif
-            player.rate = VoicePlaybackSession.shared.speed
+            if fileID == nil { player.rate = VoicePlaybackSession.shared.speed }
             player.currentTime = position >= duration ? 0 : position
             guard player.prepareToPlay() else { throw VoicePlaybackError.unreadable }
             guard player.play() else { throw VoicePlaybackError.unreadable }
@@ -262,9 +272,15 @@ final class VoicePlaybackController: NSObject, ObservableObject, AVAudioPlayerDe
         }
     }
 
+    private var playbackFailure: String {
+        fileID == nil
+            ? AppLanguage.localized("Couldn’t play voice message. Try again.")
+            : AppLanguage.localized("Unable to play audio")
+    }
+
     private func failPlayback() {
         pause()
-        error = AppLanguage.localized("Couldn’t play voice message. Try again.")
+        error = playbackFailure
         VoicePlaybackSession.shared.remove(self)
     }
 
@@ -382,7 +398,7 @@ nonisolated private struct PreparedVoice: Sendable {
     let duration: TimeInterval
     let waveform: [Float]
 
-    static func make(source: URL) async throws -> Self {
+    static func make(source: URL, isFile: Bool) async throws -> Self {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             "chahua-voice-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -411,6 +427,14 @@ nonisolated private struct PreparedVoice: Sendable {
                 try VoiceAudioCodec.decode(input: original, output: playback)
             } else {
                 playback = original
+            }
+            if isFile {
+                // Ordinary audio files can be hours long. Seeking needs duration, not a
+                // full decode for the short voice-message waveform.
+                let duration = try await AVURLAsset(url: playback).load(.duration).seconds
+                try Task.checkCancellation()
+                guard duration.isFinite, duration > 0 else { throw VoicePlaybackError.unreadable }
+                return Self(directory: directory, url: playback, duration: duration, waveform: [])
             }
             let audio = try VoiceAudioCodec.waveform(input: playback)
             try Task.checkCancellation()

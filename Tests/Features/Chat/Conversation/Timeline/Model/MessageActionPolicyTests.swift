@@ -383,6 +383,20 @@ final class MessageActionPolicyTests: XCTestCase {
             .hidden)
     }
 
+    func testBrowserChatLinksKeepExactIDsAndRejectOtherRoutes() throws {
+        let url = URL(string: "https://chahua.app/chats/chat/9007199254740993")!
+        let link = try XCTUnwrap(
+            ChatPermalink(url: url.appending(path: "thread/9223372036854775807")))
+        XCTAssertEqual(link.chatID, "9007199254740993")
+        XCTAssertEqual(link.threadID, MessageID(UInt64(Int64.max)))
+        XCTAssertNil(ChatPermalink(url: url)?.threadID)
+        for path in [
+            "thread/0", "thread/-1", "thread/9223372036854775808", "unknown/42", "thread/2/extra",
+        ] {
+            XCTAssertNil(ChatPermalink(url: url.appending(path: path)))
+        }
+    }
+
     func testMessageLinksKeepFullWidthIDsAndExcludeDMsAndPendingMessages() throws {
         let link = try XCTUnwrap(
             MessagePermalink(
@@ -433,12 +447,14 @@ final class MessageActionPolicyTests: XCTestCase {
                 messageType: .text, context: .init(canWrite: true, isThreadView: true)
             )
             .availability(of: .thread), .hidden)
-        XCTAssertEqual(
-            MessageActionPolicy(messageType: .audio, context: writable)
-                .availability(of: .thread), .hidden)
-        XCTAssertEqual(
-            MessageActionPolicy(messageType: .file, context: writable)
-                .availability(of: .thread), .hidden)
+        for type in [MessageType.audio, .file] {
+            XCTAssertEqual(
+                MessageActionPolicy(messageType: type, context: writable)
+                    .availability(of: .thread), .enabled)
+            XCTAssertEqual(
+                MessageActionPolicy(messageType: type, isThreadReply: true, context: writable)
+                    .availability(of: .thread), .hidden)
+        }
     }
 
     func testStickerAndInviteUseTheirRestrictedActionSets() {

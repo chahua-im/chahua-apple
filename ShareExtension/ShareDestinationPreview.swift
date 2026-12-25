@@ -208,18 +208,7 @@ private enum ShareMediaThumbnailLoader {
         -> CGImage?
     {
         guard !Task.isCancelled else { return nil }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: maximumPixelSize, height: maximumPixelSize)
-        do {
-            return try await withTaskCancellationHandler {
-                guard !Task.isCancelled else { return nil }
-                return try await generator.image(at: .zero).image
-            } onCancel: {
-                generator.cancelAllCGImageGeneration()
-            }
-        } catch {
-            return nil
-        }
+        return try? await VideoDisplayGeometry.poster(
+            asset: AVURLAsset(url: url), maximum: maximumPixelSize)
     }
 }

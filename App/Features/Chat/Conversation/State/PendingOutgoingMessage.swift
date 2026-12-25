@@ -35,6 +35,10 @@ extension OutboxFailure.Reason {
             AppLanguage.localized("Sign in again to send this message.")
         case .rejected:
             AppLanguage.localized("The server rejected this message.")
+        case .messageTooLarge:
+            AppLanguage.localized("Message text exceeds the 64 KiB limit.")
+        case .mixedAttachments:
+            AppLanguage.localized("Files must be sent separately from photos and videos.")
         case .attachment:
             AppLanguage.localized("An attachment could not be prepared or uploaded.")
         case .tooLarge(let bytes):
@@ -88,7 +92,7 @@ struct PendingOutgoingMessage: Codable, Hashable, Identifiable, Sendable {
         }
         switch phase {
         case .preparing, .queued: return true
-        case .failed(let failure, _): return failure.stage == .preparation
+        case .failed(let failure, _): return failure.allowsCorrection
         case .sending: return false
         }
     }
@@ -126,12 +130,13 @@ struct PendingOutgoingMessage: Codable, Hashable, Identifiable, Sendable {
                     $0.messageType == .forwarded
                 },
                 messages: request.sources.prefix(3).map { source in
-                    ForwardedMessagePreviewResponse(
+                    let compact = source.compactForwardPreview
+                    return ForwardedMessagePreviewResponse(
                         originalMessageId: source.id, originalChatId: source.chatId,
                         message: source.message, messageType: source.messageType,
                         sender: source.sender, originalCreatedAt: source.createdAt,
-                        attachments: source.replyPreview.attachments,
-                        sticker: source.replyPreview.sticker, mentions: source.mentions,
+                        attachments: compact.attachments,
+                        sticker: compact.sticker, mentions: source.mentions,
                         metadata: metadata(source),
                         forwardedThreadReplyCount: source.forwardedThreadReplyCount
                             ?? source.threadInfo?.replyCount)

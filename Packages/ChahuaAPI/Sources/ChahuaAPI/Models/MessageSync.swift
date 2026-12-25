@@ -69,6 +69,30 @@ public struct MessageSyncBatch: Decodable, Sendable {
     }
 }
 
+public struct ThreadDiscoverySnapshot: Decodable, Sendable {
+    public let requestID: UInt64
+    public let chatID: String
+    public let at: String?
+    public let serverNow: Date
+    public let items: [ActiveThread]
+
+    public init(
+        requestID: UInt64, chatID: String, at: String?, serverNow: Date, items: [ActiveThread]
+    ) {
+        self.requestID = requestID
+        self.chatID = chatID
+        self.at = at
+        self.serverNow = serverNow
+        self.items = items
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestID = "requestId"
+        case chatID = "chatId"
+        case at, serverNow, items
+    }
+}
+
 public struct MessageSyncPageResult: Decodable, Sendable {
     public let requestID: UInt64
     public let chatID: String

@@ -11,7 +11,10 @@ enum TimelineTestFixtures {
             -> TimelineLayoutEnvironment
         {
             .current(
-                timelineWidth: width, displayScale: parent.view.window?.backingScaleFactor ?? 2,
+                timelineWidth: width,
+                mediaHeightLimit: TimelineLayoutEnvironment.mediaHeightLimit(
+                    viewportHeight: parent.view.bounds.height),
+                displayScale: parent.view.window?.backingScaleFactor ?? 2,
                 bodySize: NSFont.preferredFont(forTextStyle: .body).pointSize,
                 captionSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize,
                 caption2Size: NSFont.preferredFont(forTextStyle: .caption2).pointSize,

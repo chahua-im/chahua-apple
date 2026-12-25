@@ -1,3 +1,4 @@
+import ChahuaAPI
 import Combine
 import SwiftUI
 
@@ -85,6 +86,20 @@ final class VoiceTimelineReporter {
             index = rows.firstIndex { $0.messageID == identity.messageID }
         }
         return index
+    }
+
+    func region(for row: TimelineRow, layout: TimelineRowLayout, in rowFrame: CGRect) -> CGRect? {
+        guard let fileID = target?.identity.fileID else { return layout.voiceRegion(in: rowFrame) }
+        guard case .message(let item) = row,
+            let index = item.entry.remoteMessage?.attachments.firstIndex(where: { $0.id == fileID }
+            ),
+            let media = layout.frames[.media], layout.mediaFrames.indices.contains(index)
+        else { return nil }
+        let file = layout.mediaFrames[index]
+        let height = BubbleMediaLayout.controlHeight
+        return CGRect(
+            x: rowFrame.minX + media.minX + file.minX,
+            y: rowFrame.minY + media.minY + file.maxY - height, width: file.width, height: height)
     }
 
     func report(region: CGRect, in viewport: CGRect) {

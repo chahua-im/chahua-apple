@@ -5,6 +5,9 @@
     @MainActor
     final class TimelineForwardedCardView: UIControl {
         var onActivate: (() -> Void)?
+        var inviteCard: GroupInviteTimelineCard? {
+            willSet { inviteCard?.clear() }
+        }
         private var labels: [UILabel] = []
         private var lineCount = 0
         private let divider = UIView()
@@ -61,7 +64,7 @@
             guard let cardLayout else { return }
             marker.frame = bounds
             for (label, frame) in zip(labels.prefix(lineCount), cardLayout.labelFrames) {
-                label.frame = frame
+                label.frame = inviteCard?.labelFrame(frame) ?? frame
             }
             divider.frame = cardLayout.dividerFrame
         }

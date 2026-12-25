@@ -44,15 +44,10 @@ enum ComposerMentionText {
         -> NSAttributedString
     {
         let text = wireText as NSString
-        let code = EveryoneMention.codeRanges(in: wireText)
-        var mentions: [(NSRange, ComposerMentionTarget, String)] = []
-        for match in MessageMentions.pattern.matches(
-            in: wireText, range: NSRange(location: 0, length: text.length))
-        {
-            guard let uid = Int32(text.substring(with: match.range(at: 1))),
-                !isInCode(match.range.location, regions: code)
-            else { continue }
-            mentions.append((match.range, .member(uid), names[uid] ?? "User \(uid)"))
+        var mentions: [(NSRange, ComposerMentionTarget, String)] = PersonalMention.tokens(
+            in: wireText
+        ).map {
+            ($0.range, .member($0.uid), MessageMentions.label($0.uid, name: names[$0.uid]))
         }
         if let everyoneName {
             let allRanges = EveryoneMention.ranges(in: wireText)
@@ -187,6 +182,9 @@ enum ComposerMentionText {
         let range = NSRange(location: start, length: caret - start)
         let term = string.substring(with: NSRange(location: start + 1, length: range.length - 1))
         guard !term.contains("@"), !term.contains("["), !term.contains("]") else { return nil }
+        guard !isInCode(start, regions: EveryoneMention.codeRanges(in: text.string)) else {
+            return nil
+        }
         return ComposerMentionQuery(query: term, range: range)
     }
 }

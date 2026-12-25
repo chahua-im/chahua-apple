@@ -1,5 +1,39 @@
 import Foundation
 
+public struct ThreadActivity: Codable, Hashable, Sendable {
+    public let lastReplyAt: Date
+    public let activeUntil: Date
+    public let warmUntil: Date?
+    public let hotUntil: Date?
+
+    public init(lastReplyAt: Date, activeUntil: Date, warmUntil: Date? = nil, hotUntil: Date? = nil)
+    {
+        self.lastReplyAt = lastReplyAt
+        self.activeUntil = activeUntil
+        self.warmUntil = warmUntil
+        self.hotUntil = hotUntil
+    }
+}
+
+public struct ActiveThread: Decodable, Hashable, Identifiable, Sendable {
+    public let threadRootId: MessageID
+    public let rootPreview: MessagePreview?
+    public let replyCount: Int64
+    public let activity: ThreadActivity
+
+    public var id: MessageID { threadRootId }
+
+    public init(
+        threadRootId: MessageID, rootPreview: MessagePreview?, replyCount: Int64,
+        activity: ThreadActivity
+    ) {
+        self.threadRootId = threadRootId
+        self.rootPreview = rootPreview
+        self.replyCount = replyCount
+        self.activity = activity
+    }
+}
+
 /// One subscribed thread projection returned by `GET /threads`.
 ///
 /// A thread is identified by both `chatId` and `threadRootMessage.id`. Previews

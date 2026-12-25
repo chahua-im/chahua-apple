@@ -41,6 +41,7 @@ struct ThreadAvatarView: View {
     var isSelected = false
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
+    @Environment(\.conversationDisplayValues) private var display
     private var isDM: Bool { chatKind == .dm }
     private var primaryName: String {
         if isDM {
@@ -61,7 +62,10 @@ struct ThreadAvatarView: View {
         AvatarView(url: primaryURL, displayName: primaryName, diameter: diameter)
             .overlay(alignment: .topTrailing) {
                 // Do not infer group-vs-DM styling while the parent kind is unresolved.
-                if isDM || (chatKind == .group && !(rootSender?.name ?? "").isEmpty) {
+                if isDM
+                    || (chatKind == .group && !(rootSender?.name ?? "").isEmpty
+                        && rootSender.map { !display.hidesGroupSender($0.uid) } == true)
+                {
                     Group {
                         if isDM {
                             Image(systemName: "bubble.left.and.bubble.right.fill")

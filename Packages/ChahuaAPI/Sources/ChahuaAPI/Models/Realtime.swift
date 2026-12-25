@@ -5,6 +5,7 @@ public enum RealtimeServerEvent: Decodable, Sendable {
     case pong
     case groupSpeakingModeChanged(GroupSpeakingModeResponse)
     case memberSpeakingModeChanged(MemberSpeakingModeResponse)
+    case inviteJoinRequestsChanged(chatID: String)
     case chatMembershipChanged(ChatMembershipChangedPayload)
     case membershipMessagePolicyChanged(MembershipMessagePolicyChangedPayload)
     case chatSettingsChanged(ChatSettings)
@@ -19,6 +20,7 @@ public enum RealtimeServerEvent: Decodable, Sendable {
     case messageSyncReset(chatID: String, cursor: String, reason: MessageSyncResetReason)
     case messageSyncRevoked(chatID: String)
     case messageSyncPageResult(MessageSyncPageResult)
+    case threadDiscoverySnapshot(ThreadDiscoverySnapshot)
     case messageSyncResumed
     case unreadSyncHello(Int)
     case notification(NotificationPayload)
@@ -41,6 +43,7 @@ public enum RealtimeServerEvent: Decodable, Sendable {
     case pinRemoved(PinUpdatePayload)
     case threadPinRemoved(PinUpdatePayload)
     case stickerPackOrderUpdated(StickerPackOrderUpdatePayload)
+    case stickerPackChanged(StickerPackChangedPayload)
     case friendRequestReceived(FriendRequestReceivedPayload)
     case friendRequestResolved(FriendRequestResolvedPayload)
     case friendshipRemoved(FriendshipRemovedPayload)
@@ -64,6 +67,11 @@ public enum RealtimeServerEvent: Decodable, Sendable {
         case "memberSpeakingModeChanged":
             self = .memberSpeakingModeChanged(
                 try container.decode(MemberSpeakingModeResponse.self, forKey: .payload))
+        case "inviteJoinRequestsChanged":
+            let payload = try container.nestedContainer(
+                keyedBy: SyncPayloadKeys.self, forKey: .payload)
+            self = .inviteJoinRequestsChanged(
+                chatID: try payload.decode(String.self, forKey: .chatID))
         case "chatMembershipChanged":
             self = .chatMembershipChanged(
                 try container.decode(ChatMembershipChangedPayload.self, forKey: .payload))
@@ -111,6 +119,9 @@ public enum RealtimeServerEvent: Decodable, Sendable {
         case "messageSyncPageResult":
             self = .messageSyncPageResult(
                 try container.decode(MessageSyncPageResult.self, forKey: .payload))
+        case "threadDiscoverySnapshot":
+            self = .threadDiscoverySnapshot(
+                try container.decode(ThreadDiscoverySnapshot.self, forKey: .payload))
         case "messageSyncResumed":
             _ = try container.nestedContainer(keyedBy: SyncPayloadKeys.self, forKey: .payload)
             self = .messageSyncResumed
@@ -170,6 +181,9 @@ public enum RealtimeServerEvent: Decodable, Sendable {
             self = .pinRemoved(try container.decode(PinUpdatePayload.self, forKey: .payload))
         case "threadPinRemoved":
             self = .threadPinRemoved(try container.decode(PinUpdatePayload.self, forKey: .payload))
+        case "stickerPackChanged":
+            self = .stickerPackChanged(
+                try container.decode(StickerPackChangedPayload.self, forKey: .payload))
         case "stickerPackOrderUpdated":
             self = .stickerPackOrderUpdated(
                 try container.decode(StickerPackOrderUpdatePayload.self, forKey: .payload))
@@ -421,10 +435,30 @@ public struct PinResponse: Decodable, Sendable {
     }
 }
 
+public struct StickerPackChangedPayload: Decodable, Sendable {
+    public let packId: String
+    public let visibility: StickerPackVisibility
+    public let deleted: Bool
+    public let deletedAt: Date?
+    public let updatedAt: Date
+    public let name: String
+    public let description: String?
+    public let stickerCount: Int
+    public let previewStickers: [StickerPackPreviewSticker]
+    public let contentChanged: Bool
+}
+
+public struct StickerPackSubscriptionChange: Decodable, Sendable {
+    public let packId: String
+    public let isSubscribed: Bool
+}
+
 public struct StickerPackOrderUpdatePayload: Decodable, Sendable {
     public let order: [StickerPackOrderItem]
+    public let subscription: StickerPackSubscriptionChange?
 
-    public init(order: [StickerPackOrderItem]) {
+    public init(order: [StickerPackOrderItem], subscription: StickerPackSubscriptionChange? = nil) {
+        self.subscription = subscription
         self.order = order
     }
 }

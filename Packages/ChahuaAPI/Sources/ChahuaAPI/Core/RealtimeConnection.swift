@@ -20,10 +20,12 @@ public protocol RealtimeConnection: Sendable {
         requestID: UInt32, conversations: [ConversationRef]
     ) async throws
     func sendMessageSyncResume(
-        chats: [MessageSyncCheckpoint], last: Bool, priorityChatID: String?
+        chats: [MessageSyncCheckpoint], last: Bool, priorityChatID: String?,
+        threadDiscoveryChatID: String?
     ) async throws
     func sendMessageSyncPage(requestID: UInt64, chatID: String, query: ListMessagesQuery)
         async throws
+    func sendThreadDiscoverySnapshot(requestID: UInt64, chatID: String, stop: Bool) async throws
     func close() async
 }
 
@@ -105,10 +107,17 @@ actor URLSessionRealtimeConnection: RealtimeConnection {
     }
 
     func sendMessageSyncResume(
-        chats: [MessageSyncCheckpoint], last: Bool, priorityChatID: String?
+        chats: [MessageSyncCheckpoint], last: Bool, priorityChatID: String?,
+        threadDiscoveryChatID: String?
     ) async throws {
         try await send(
-            MessageSyncResumeFrame(chats: chats, last: last, priorityChatId: priorityChatID))
+            MessageSyncResumeFrame(
+                chats: chats, last: last, priorityChatId: priorityChatID,
+                threadDiscoveryChatId: threadDiscoveryChatID))
+    }
+
+    func sendThreadDiscoverySnapshot(requestID: UInt64, chatID: String, stop: Bool) async throws {
+        try await send(ThreadDiscoveryFrame(requestId: requestID, chatId: chatID, stop: stop))
     }
 
     func sendMessageSyncPage(requestID: UInt64, chatID: String, query: ListMessagesQuery)
@@ -158,6 +167,14 @@ actor URLSessionRealtimeConnection: RealtimeConnection {
         let chats: [MessageSyncCheckpoint]
         let last: Bool
         let priorityChatId: String?
+        let threadDiscoveryChatId: String?
+    }
+
+    private struct ThreadDiscoveryFrame: Encodable {
+        let type = "threadDiscoverySnapshot"
+        let requestId: UInt64
+        let chatId: String
+        let stop: Bool
     }
 
     private struct MessageSyncPageFrame: Encodable {

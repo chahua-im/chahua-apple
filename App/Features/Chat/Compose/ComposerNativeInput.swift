@@ -19,6 +19,7 @@ protocol ComposerNativeInput: AnyObject {
     func insertNewline() -> Bool
     var attributedText: NSAttributedString? { get }
     var selection: NSRange? { get }
+    var markedRange: NSRange? { get }
     var canHydrateMentionLabels: Bool { get }
     func installMentionText(_ text: NSAttributedString)
     func replaceMention(in range: NSRange, with text: NSAttributedString, caret: Int) -> Bool
@@ -556,6 +557,22 @@ final class ComposerInputMarker: ComposerMarkerView, ComposerNativeInput {
         #endif
     }
 
+    // SwiftUI exposes neither the preedit range nor the candidate selection
+    // inside it. A mention query uses the full native preedit, not just its caret.
+    var markedRange: NSRange? {
+        #if os(macOS)
+            guard let editor = resolveEditor(), editor.hasMarkedText() else { return nil }
+            let range = editor.markedRange()
+            return range.location == NSNotFound ? nil : range
+        #else
+            guard let editor = resolveEditor() as? UITextView, let range = editor.markedTextRange
+            else { return nil }
+            return NSRange(
+                location: editor.offset(from: editor.beginningOfDocument, to: range.start),
+                length: editor.offset(from: range.start, to: range.end))
+        #endif
+    }
+
     var canHydrateMentionLabels: Bool {
         // Renaming underneath a live undo stack changes the ranges stored by
         // native undo. Defer that cosmetic refresh until a fresh editing session.
@@ -729,8 +746,8 @@ final class ComposerInputMarker: ComposerMarkerView, ComposerNativeInput {
     }
 
     func replaceMention(in range: NSRange, with text: NSAttributedString, caret: Int) -> Bool {
-        guard case .committed = snapshot(), let selection, selection.length == 0,
-            range.location <= selection.location, selection.location <= NSMaxRange(range),
+        guard case .committed = snapshot(), let selection,
+            range.location <= selection.location, NSMaxRange(selection) <= NSMaxRange(range),
             let editor = resolveEditor(), let storage = mentionStorage,
             NSMaxRange(range) <= storage.length
         else { return false }
@@ -837,11 +854,7 @@ final class ComposerInputMarker: ComposerMarkerView, ComposerNativeInput {
                 return
             }
             let selection = editor.selectedRange
-            let marked = editor.markedTextRange.map {
-                NSRange(
-                    location: editor.offset(from: editor.beginningOfDocument, to: $0.start),
-                    length: editor.offset(from: $0.start, to: $0.end))
-            }
+            let marked = markedRange
             guard selection != lastSelection || marked != lastMarkedRange else { return }
             lastSelection = selection
             lastMarkedRange = marked

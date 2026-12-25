@@ -76,6 +76,8 @@ struct ChatListView: View {
         let threadCursor: CachedListPage.Cursor?
     }
 
+    @State private var showsGroupRequests = false
+
     private struct ConsumerID: Equatable {
         let conversations: [ConversationRef]
         let active: Bool
@@ -250,6 +252,18 @@ struct ChatListView: View {
                 #if os(iOS)
                     .background(ConversationListScrollMarker(scope: scrollScope))
                 #endif
+            }
+            if !archivedMode, scope == .messages {
+                GroupInviteInboxEntry(inbox: store.joinRequestInbox) { showsGroupRequests = true }
+                    #if os(iOS)
+                        .background(ConversationListScrollMarker(scope: scrollScope))
+                        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+                    #else
+                        .padding(.horizontal, usesDesktopDensity ? 8 : 0)
+                        .padding(.bottom, usesDesktopDensity ? 2 : 0)
+                    #endif
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
             if !archivedMode, let onOpenArchived, hasArchivedConversations {
                 Button(action: onOpenArchived) { archivedEntry }
@@ -481,6 +495,9 @@ struct ChatListView: View {
                 } else {
                     store.removeConversationStateScope(for: conversationStateConsumer)
                 }
+            }
+            .sheet(isPresented: $showsGroupRequests) {
+                GroupInviteInboxView(store: store, inbox: store.joinRequestInbox)
             }
             .sheet(item: $notificationChat) { chat in
                 NavigationStack {
@@ -720,6 +737,7 @@ struct ChatListView: View {
 
     private func refreshFriendRequestsIfNeeded() async {
         guard includesFriendRequests, store.canFetchHistory else { return }
+        if scope == .messages, store.joinRequestInbox.failed { store.joinRequestInbox.refresh() }
         await store.friendRequestInbox.refresh()
     }
 

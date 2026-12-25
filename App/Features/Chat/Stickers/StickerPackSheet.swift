@@ -5,6 +5,9 @@ struct StickerPackSheet: View {
     let stickerID: String
     @ObservedObject var library: StickerLibrary
     let currentUserID: Int32
+    var onSend: ((MessageStickerResponse) async -> Bool)?
+    @State private var isSending = false
+    @State private var confirmsUnsubscribe = false
     @Environment(\.dismiss) private var dismiss
     @State private var selectedSticker: MessageStickerResponse?
     @State private var packID: String?
@@ -23,9 +26,12 @@ struct StickerPackSheet: View {
                     if let sticker = selectedSticker {
                         StickerMediaView(media: sticker.media, emoji: sticker.emoji)
                             .frame(width: 176, height: 176)
-                            .accessibilityLabel(sticker.name ?? sticker.emoji)
-                        Text(sticker.emoji).font(.title2)
+                            .accessibilityLabel(sticker.stickerLabel)
+                        if !sticker.preview.caption.isEmpty {
+                            Text(verbatim: sticker.preview.caption).font(.title2)
+                        }
                         if let pack = packDetail?.pack {
+                            StickerPackNotice(pack: pack, uid: library.accountID)
                             VStack(spacing: 4) {
                                 Text(pack.name).font(.headline)
                                 Text("\(pack.stickerCount) stickers").font(.subheadline)
@@ -47,17 +53,39 @@ struct StickerPackSheet: View {
                                 )
                             }
                             .disabled(library.pendingMutationIDs.contains(sticker.id))
-                            if let pack = packDetail?.pack, pack.ownerUid != currentUserID {
-                                Button(
-                                    pack.isSubscribed
-                                        ? LocalizedStringKey("Unsubscribe") : "Subscribe"
-                                ) {
+                            if let onSend {
+                                Button("Send", systemImage: "paperplane") {
+                                    isSending = true
                                     Task {
-                                        _ = await library.setSubscribed(
-                                            !pack.isSubscribed, pack: pack)
+                                        defer { isSending = false }
+                                        if await onSend(sticker) {
+                                            dismiss()
+                                            library.recordFavoriteUse(sticker)
+                                            if let packID { await library.recordPackUse(packID) }
+                                        }
                                     }
+                                }.disabled(isSending)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        Group {
+                            if let pack = packDetail?.pack {
+                                if pack.ownerUid == currentUserID {
+                                    NavigationLink("Manage Pack") {
+                                        StickerPackDetailSettingsView(
+                                            library: library, currentUserID: currentUserID,
+                                            packID: pack.id)
+                                    }
+                                } else if pack.isSubscribed {
+                                    Button("Unsubscribe", role: .destructive) {
+                                        confirmsUnsubscribe = true
+                                    }
+                                    .disabled(library.pendingMutationIDs.contains(pack.id))
+                                } else if pack.deletedAt == nil && pack.visibility == .public {
+                                    Button("Subscribe") {
+                                        Task { _ = await library.setSubscribed(true, pack: pack) }
+                                    }.disabled(library.pendingMutationIDs.contains(pack.id))
                                 }
-                                .disabled(library.pendingMutationIDs.contains(pack.id))
                             }
                         }
                         .buttonStyle(.bordered)
@@ -87,17 +115,23 @@ struct StickerPackSheet: View {
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel(item.name ?? item.emoji)
+                                    .accessibilityLabel(item.stickerLabel)
                                     .accessibilityAddTraits(
                                         selectedSticker?.id == item.id ? .isSelected : [])
                                 }
                             }
                         } else if hasLoaded, packID == nil {
-                            Text("This sticker is not part of any pack")
+                            Text("No pack is available for this sticker.")
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
-                    if isLoading { ProgressView("Loading sticker pack…") }
+                    if isLoading {
+                        if selectedSticker == nil {
+                            RoundedRectangle(cornerRadius: 16).fill(.quaternary).frame(
+                                width: 176, height: 176)
+                        }
+                        StickerLoadingGrid()
+                    }
                     if let error = library.error {
                         VStack(spacing: 8) {
                             Text(error).font(.subheadline).foregroundStyle(.secondary)
@@ -125,17 +159,34 @@ struct StickerPackSheet: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         #endif
-        .task(id: stickerID) { await load() }
+        .modifier(
+            StickerUnsubscribeConfirmation(
+                library: library, pack: packDetail?.pack, presented: $confirmsUnsubscribe)
+        )
+        .task(id: library.contentRevision) { await load() }
+        .onChange(of: library.accountID) { _, _ in dismiss() }
     }
 
     private func load(force: Bool = false) async {
-        guard !hasLoaded || force else { return }
+        let preferredID = selectedSticker?.id ?? stickerID
         isLoading = true
-        defer { isLoading = false }
+        hasLoaded = false
+        if let packID, library.packDetails[packID] == nil {
+            self.packID = nil
+            selectedSticker = nil
+        }
+        defer { if !Task.isCancelled { isLoading = false } }
         guard let detail = await library.loadSticker(stickerID), !Task.isCancelled else { return }
         selectedSticker = detail.sticker
-        packID = detail.packs.first?.id
-        if let packID { _ = await library.loadPack(packID, force: force) }
+        packID = detail.pack?.id
+        if let packID {
+            let result = await library.loadPack(packID, force: force)
+            guard !Task.isCancelled else { return }
+            if let item = result?.stickers.first(where: { $0.id == preferredID }) {
+                selectedSticker = item
+            }
+            if result == nil, library.error == nil { self.packID = nil }
+        }
         hasLoaded = true
     }
 }

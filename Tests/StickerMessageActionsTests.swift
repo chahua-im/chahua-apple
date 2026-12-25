@@ -6,6 +6,55 @@ import XCTest
 
 @MainActor
 final class StickerMessageActionsTests: XCTestCase {
+    func testWeightedCaptionLimitsPreserveScriptExtensionsAndRejectInvisibleCharacters() {
+        XCTAssertEqual(StickerCaption(name: " 笑死我了2333 ").weight, 12)
+        XCTAssertEqual(StickerCaption(name: "ㄅㄆˊˇ˙").weight, 10)
+        XCTAssertEqual(StickerCaption(name: "你好、世界。").weight, 12)
+        XCTAssertEqual(StickerCaption(name: "ｱ㋐🈀𠮷").weight, 8)
+        XCTAssertFalse(StickerCaption(name: "１２３４５６７").canCreate)
+        for name in ["茶🍵", "\u{200B}A", "A\nB", "\u{3164}", "lǜ"] {
+            XCTAssertNil(StickerCaption(name: name).weight)
+        }
+        XCTAssertTrue(StickerCaption(name: "Tea").canCreate)
+        XCTAssertTrue(StickerCaption().canEdit)
+        XCTAssertFalse(StickerCaption().canCreate)
+        XCTAssertFalse(StickerCaption(emoji: "abc", name: "Tea").canEdit)
+    }
+
+    func testPrivateAndDeletedSubscriptionNoticesFenceAccessWithoutLosingFavorites() async throws {
+        let api = FakeChatAPI()
+        let subscribed = pack("pack", owner: 2)
+        let favorite = sticker()
+        await api.setStickerLibrary(owned: [], subscribed: [subscribed], favorites: [favorite])
+        let library = StickerLibrary(apiClient: api, onInvalidToken: {})
+        library.setAccount(1)
+        await library.refresh()
+        _ = await library.loadPack(subscribed.id)
+        func change(_ visibility: String, time: Int, deleted: Bool = false) throws
+            -> StickerPackChangedPayload
+        {
+            let wire =
+                #"{"packId":"pack","visibility":"\#(visibility)","updatedAt":\#(time),"deleted":\#(deleted),"deletedAt":\#(deleted ? "3" : "null"),"name":"Tea","description":null,"stickerCount":0,"previewStickers":[],"contentChanged":false}"#
+            return try JSONDecoder().decode(StickerPackChangedPayload.self, from: Data(wire.utf8))
+        }
+        library.receive(try change("private", time: 1))
+        XCTAssertNil(library.packDetails[subscribed.id])
+        XCTAssertEqual(library.packs.first?.isSubscribed, true)
+        XCTAssertEqual(library.packs.first?.canBrowse(by: 1), false)
+        library.receive(try change("public", time: 2))
+        library.receive(try change("private", time: 1))
+        XCTAssertEqual(library.packs.first?.canBrowse(by: 1), true)
+        library.receive(try change("public", time: 3, deleted: true))
+        XCTAssertEqual(library.packs.first?.canBrowse(by: 1), true)
+        library.receive(
+            try JSONDecoder().decode(
+                StickerPackOrderUpdatePayload.self,
+                from: Data(
+                    #"{"order":[],"subscription":{"packId":"pack","isSubscribed":false}}"#.utf8)))
+        XCTAssertTrue(library.packs.isEmpty)
+        XCTAssertEqual(library.favorites.map(\.id), [favorite.id])
+    }
+
     func testUploadRequiresOwnershipAndPublishesOnlyConfirmedSticker() async throws {
         let api = FakeChatAPI()
         await api.setStickerLibrary(owned: [pack("owned", owner: 1)])
@@ -144,6 +193,27 @@ final class StickerMessageActionsTests: XCTestCase {
         XCTAssertEqual(requests.first?.name, "Smile")
         XCTAssertEqual(requests.first?.emoji, "😊")
         XCTAssertTrue(library.pendingMutationIDs.isEmpty)
+    }
+
+    func testNameOnlyConversionOmitsEmojiAndFallbackShortcutsUseFavoriteCaptions() async throws {
+        let api = FakeChatAPI()
+        await api.setStickerLibrary(owned: [pack("owned", owner: 1)])
+        let library = StickerLibrary(apiClient: api, onInvalidToken: {})
+        library.setAccount(1)
+        await library.refresh()
+        let source = try source()
+        let save = Task {
+            await library.addMessageSticker(source, toPack: "owned", emoji: " ", name: " 茶 ")
+        }
+        await api.waitForMessageStickerRequests(1)
+        await api.finishMessageSticker(0, with: .success(sticker()))
+        _ = await save.value
+        let requests = await api.recordedMessageStickerRequests()
+        XCTAssertEqual(requests.first?.name, "茶")
+        XCTAssertNil(requests.first?.emoji)
+        XCTAssertEqual(
+            StickerSearchTerms.shortcuts(
+                publicEmojis: [], favorites: [sticker(), sticker()], recent: []), ["😊"])
     }
 
     func testNewlyCreatedPackIsImmediatelyOwnedAndAcceptsMessageSticker() async throws {

@@ -19,7 +19,7 @@
 
         private struct Position {
             let messageID: TimelineRowID?
-            let messageOffset: CGFloat
+            var messageOffset: CGFloat
             let top: CGFloat
         }
 
@@ -288,7 +288,7 @@
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
             isDisappearing = true
-            model.suspendReadViewport()
+            reportReadVisibility()
             voiceReporter.report(false)
         }
 
@@ -647,12 +647,16 @@
             .init(
                 openMedia: actions.openMedia == nil
                     ? nil : { [weak self] in self?.actions.openMedia?($0) },
+                toggleDisplayOption: { [weak self] in self?.model.toggleDisplayOption(for: $0, $1)
+                },
                 openSticker: actions.openSticker == nil
                     ? nil : { [weak self] in self?.actions.openSticker?($0) },
                 openReply: actions.openReply == nil
                     ? nil : { [weak self] in self?.actions.openReply?($0) },
                 openSystemMessage: actions.openSystemMessage == nil
                     ? nil : { [weak self] in self?.actions.openSystemMessage?($0) },
+                toggleBlockedGroup: actions.toggleBlockedGroup == nil
+                    ? nil : { [weak self] in self?.actions.toggleBlockedGroup?($0) },
                 openReactionDetails: actions.openReactionDetails == nil
                     ? nil : { [weak self] in self?.actions.openReactionDetails?($0) },
                 replyToMessage: actions.replyToMessage == nil
@@ -880,7 +884,7 @@
             applying = true
             stopPhysicalAnimation()
             collectionView.layoutIfNeeded()
-            let previousPosition =
+            var previousPosition =
                 geometry == currentGeometry ? capturePosition() : (position ?? capturePosition())
             heightChanges.removeAll()
             for (index, row) in snapshot.rows.enumerated() {
@@ -888,6 +892,16 @@
                 guard let old = preparedRows[row.id], let new = prepared.rows[row.id], old !== new,
                     old.layout.size.height != new.layout.size.height
                 else { continue }
+                // A collapse near the end of a tall row must not leave the reader
+                // looking at the next message. Expansion keeps the exact old inset.
+                if previousPosition.messageID == row.id,
+                    old.row.displayOptions != row.displayOptions,
+                    old.layout.size.height > new.layout.size.height
+                {
+                    previousPosition.messageOffset = max(
+                        previousPosition.messageOffset,
+                        unobscuredHeaderInset - collectionView.adjustedContentInset.top)
+                }
                 heightChanges.insert(index)
             }
             preparedRows = prepared.rows
@@ -1113,7 +1127,8 @@
                 } else {
                     target =
                         id == .unreadSeparator
-                        ? frame.minY - topInset : frame.midY - height / 2 - topInset
+                        ? frame.minY - topInset
+                        : frame.minY - max(0, (height - frame.height) / 2) - topInset
                 }
                 scroll(to: target, animated: animated, requestID: request.id)
             }
@@ -1255,7 +1270,8 @@
                     in: rows, chatID: model.chatID, revision: installedRevision),
                 let row = collectionView.layoutAttributesForItem(
                     at: .init(item: index, section: 0)),
-                let region = preparedRows[rows[index].id]?.layout.voiceRegion(in: row.frame)
+                let layout = preparedRows[rows[index].id]?.layout,
+                let region = voiceReporter.region(for: rows[index], layout: layout, in: row.frame)
             else {
                 voiceReporter.report(false)
                 return
@@ -1290,7 +1306,9 @@
         }
 
         private func reportReadVisibility() {
-            if allowsReadTracking {
+            let visible = allowsReadTracking
+            model.updateWindowVisibility(visible: visible, focused: visible)
+            if visible {
                 reportViewport(reason: .layout)
             } else {
                 model.suspendReadViewport()

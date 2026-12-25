@@ -35,6 +35,22 @@ final class AppDiagnosticsTests: XCTestCase {
         XCTAssertTrue(lines.last?.hasSuffix(newest) == true)
     }
 
+    func testJSONExportPreservesEventBoundariesAndExcludesPrivateIdentifiers() throws {
+        let diagnostics = AppDiagnostics()
+        diagnostics.record(.app, "old session")
+        diagnostics.clear()
+        diagnostics.record(
+            .timeline, AppDiagnostics.scope(chatID: "private-chat", threadID: "private-thread"))
+        diagnostics.record(.http, "status=403")
+        let data = try diagnostics.jsonReport(version: "1.0", build: "42", platform: "iOS")
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(report["build"] as? String, "42")
+        let events = try XCTUnwrap(report["events"] as? [String])
+        XCTAssertEqual(events.count, 2)
+        XCTAssertFalse(events.joined().contains("private-"))
+        XCTAssertTrue(events.last?.hasSuffix("[http] status=403") == true)
+    }
+
     func testClearingDropsPriorEventsWithoutDisablingCapture() throws {
         let diagnostics = AppDiagnostics()
         diagnostics.record(.timeline, "previous account")

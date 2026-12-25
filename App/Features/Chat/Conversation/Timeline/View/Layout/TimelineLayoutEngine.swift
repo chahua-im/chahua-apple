@@ -63,8 +63,10 @@ struct TimelineLayoutEngine {
         let fileMessage = row.entry.messageType == .file
         let preferredMedia =
             fileMessage && mediaCount > 0
-            ? CGSize(width: min(284, bubbleWidthLimit), height: CGFloat(mediaCount) * 82 - 2)
-            : BubbleMediaLayout.size(for: attachments, availableWidth: bubbleWidthLimit)
+            ? CGSize(width: min(284, bubbleWidthLimit), height: 0)
+            : BubbleMediaLayout.preferredSize(
+                for: attachments, availableWidth: bubbleWidthLimit,
+                heightLimit: e.mediaHeightLimit)
         let hasMedia = preferredMedia != nil
         let metadata = p.metadata
         // Link cards separate the body from its footer. Do not reserve or draw a
@@ -72,6 +74,9 @@ struct TimelineLayoutEngine {
         let textMetadata = p.linkPreviews.isEmpty ? metadata : nil
         var preferredText: CGFloat = 0
         if hasBody {
+            textMeasurer.configureDisplay(
+                expanded: row.entry.messageType == .text ? row.displayOptions?.textExpanded : nil,
+                unwrappedCodeBlocks: row.displayOptions?.unwrappedCodeBlocks ?? [])
             textMeasurer.update(
                 attributedText: p.preparedText!.makeMeasurementText(
                     mentions: row.entry.remoteMessage?.mentions ?? [], fontSize: e.bodySize),
@@ -159,9 +164,14 @@ struct TimelineLayoutEngine {
         let preferredAudio =
             audio ? VoiceMessageBubbleMetrics.preferredWidth(bodySize: e.bodySize) : 0
         let preferredPreviews: CGFloat = p.linkPreviews.isEmpty ? 0 : 284 * max(1, e.bodySize / 17)
+        let preferredMetadata =
+            metadata.map {
+                mediaCount == 1 && p.metadataIsOverlay
+                    ? 2 * ($0.size.width + 12) : $0.size.width + 24
+            } ?? 0
         let preferred = max(
             preferredMedia?.width ?? 0, preferredAudio, preferredText,
-            metadata.map { $0.size.width + 24 } ?? 0, preferredTitle, preferredPreviews)
+            preferredMetadata, preferredTitle, preferredPreviews)
         var b = min(
             bubbleWidthLimit,
             pixel(
@@ -282,19 +292,27 @@ struct TimelineLayoutEngine {
         } else if let preferredMedia {
             var mediaHeight: CGFloat
             if fileMessage {
-                mediaHeight = CGFloat(mediaCount) * 82 - 2
-                mediaFrames = (0..<mediaCount).map {
-                    CGRect(x: 0, y: CGFloat($0) * 82, width: b, height: 80)
-                }
+                (mediaFrames, mediaHeight) = BubbleMediaLayout.fileFrames(
+                    attachments, width: b, expanded: row.displayOptions?.filesExpanded)
             } else if mediaCount > 1 {
                 if let gallery = BubbleMediaLayout.gallery(for: attachments, resolvedWidth: b) {
                     mediaHeight = gallery.size.height
                     mediaFrames = gallery.cells.map(\.frame)
+                    // On narrow albums a bottom-right control can fill the last
+                    // tile. Put the time in its own strip instead of covering it.
+                    if p.metadataIsOverlay, let metadata, let last = gallery.cells.last,
+                        last.frame.height < metadata.size.height + 64
+                    {
+                        mediaHeight += metadata.size.height + 16
+                    }
                 } else {
                     mediaHeight = 0
                 }
             } else {
-                mediaHeight = min(preferredMedia.height, min(560, b * 4 / 3))
+                mediaHeight = BubbleMediaLayout.singleHeight(
+                    for: attachments[0], preferred: preferredMedia,
+                    width: b, availableWidth: bubbleWidthLimit, heightLimit: e.mediaHeightLimit,
+                    overlayHeight: p.metadataIsOverlay ? metadata?.size.height : nil)
             }
             mediaHeight = pixel(mediaHeight, e)
             if mediaHeight > 0 {

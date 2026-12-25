@@ -8,7 +8,7 @@ struct ForwardedRecordsView: View {
     private let key: ForwardedRecordsSession.Key
     @State private var childBundleID: String?
     @State private var presentedGalleryID: UUID?
-    @State private var profileUID: Int32?
+    @State private var profileRoute: UserProfileRoute?
     @State private var profileChat: ChatListItem?
     @State private var presentedFile: AttachmentResponse?
     @State private var presentedFileMessageID: MessageID?
@@ -104,9 +104,9 @@ struct ForwardedRecordsView: View {
         if let currentUserID = session.store.currentUserProfile?.uid {
             content.modifier(
                 UserProfilePresentation(
-                    uid: $profileUID, currentUserID: currentUserID, store: session.store,
+                    route: $profileRoute, currentUserID: currentUserID, store: session.store,
                     onOpenChat: { chat in
-                        profileUID = nil
+                        profileRoute = nil
                         if let pushSplitDetail {
                             pushSplitDetail(.conversation(chat))
                         } else {
@@ -190,7 +190,7 @@ struct ForwardedRecordsView: View {
     private func actions(for snapshot: ForwardedRecordSnapshot) -> TimelineBubbleActions {
         var actions = TimelineBubbleActions()
         actions.interactionContext = readOnlyContext
-        actions.openMention = { profileUID = $0 }
+        actions.openMention = { profileRoute = .init(uid: $0) }
         actions.openAttachment = { attachment, messageID in
             guard attachment.state == .available,
                 case .ready(let current) = session.phase(for: key), current === snapshot

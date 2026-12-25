@@ -183,12 +183,20 @@ final class ChatPinController: ObservableObject {
             }
             knownScopes.insert(scope)
             apply(.remove(payload.pinId), scope: scope)
-        case .messageUpdated(let message):
-            applyToChat(
-                message.isDeleted ? .delete([message.id]) : .update(message), chatID: message.chatId
-            )
-        case .messageDeleted(let message):
-            applyToChat(.delete([message.id]), chatID: message.chatId)
+        case .messageUpdated(let message), .messageDeleted(let message):
+            let recalled: Bool
+            if case .messageDeleted = event {
+                recalled = true
+            } else {
+                recalled = message.isDeleted
+            }
+            if recalled && (message.threadInfo?.replyCount ?? 0) == 0 {
+                applyToChat(.delete([message.id]), chatID: message.chatId)
+            } else {
+                applyToChat(
+                    .update(recalled ? message.redactedForDeletion() : message),
+                    chatID: message.chatId)
+            }
         case .messagesBulkDeleted(let payload):
             applyToChat(.delete(Set(payload.messageIds)), chatID: payload.chatId)
         default:
@@ -353,7 +361,8 @@ final class ChatPinController: ObservableObject {
     }
 
     private func isLive(_ pin: PinResponse, scope: ConversationKey, now: Date) -> Bool {
-        validScope(pin, scope: scope) && !pin.message.isDeleted
+        validScope(pin, scope: scope)
+            && (!pin.message.isDeleted || (pin.message.threadInfo?.replyCount ?? 0) > 0)
             && (pin.expiresAt.map { $0 > now } ?? true)
             && !removedPinIDs[scope, default: []].contains(pin.id)
             && !deletedMessageIDs[scope.chatID, default: []].contains(pin.message.id)

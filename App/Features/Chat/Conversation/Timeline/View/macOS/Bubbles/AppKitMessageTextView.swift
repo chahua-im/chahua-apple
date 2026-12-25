@@ -46,6 +46,8 @@
         private let statusView = TimelineDeliveryStatusView(frame: .zero)
         private var codeViews: [Int: MessageCodeScrollView] = [:]
         private var copyEnabled = true
+        private var toggleDisplayOption: ((TimelineMessageDisplayOption) -> Void)?
+        private var foldButton: MessageTextActionButton?
         // Keep only a small number of empty TextKit/scroll graphs between rows.
         // They retain neither message text nor selection, unlike a payload cache.
         private var reusableCodeViews: [MessageCodeScrollView] = []
@@ -106,8 +108,12 @@
             }
             let selection = selectedRange()
             let geometryChanged = content.update(contentLayout, coordinator: coordinator)
-            let copyPolicyChanged = copyEnabled != content.copyEnabled
+            let copyPolicyChanged =
+                copyEnabled != content.copyEnabled
+                || (toggleDisplayOption == nil) != (content.toggleDisplayOption == nil)
             copyEnabled = content.copyEnabled
+            toggleDisplayOption = content.toggleDisplayOption
+            updateFoldButton(content)
             let length = contentLayout.storage.length
             if resetSelection {
                 let empty = NSRange(location: 0, length: 0)
@@ -131,6 +137,8 @@
             coordinator.openMention = nil
             coordinator.textInput = nil
             coordinator.document = nil
+            toggleDisplayOption = nil
+            foldButton?.isHidden = true
             contentLayout.layoutManager.revealedSpoilers.removeAll()
             spoilerAnimator.stop()
             for view in codeViews.values { recycleCodeView(view) }
@@ -217,6 +225,40 @@
             }
         }
 
+        // AppKit owns hit testing inside this selectable TextKit document. Keep
+        // the measured control beside its native footer, outside text storage.
+        private func updateFoldButton(_ content: MessageTextContent) {
+            guard let fold = content.geometry.fold else {
+                foldButton?.isHidden = true
+                return
+            }
+            let button = foldButton ?? MessageTextActionButton()
+            if foldButton == nil {
+                button.target = self
+                button.action = #selector(toggleText)
+                button.isBordered = false
+                button.imagePosition = .imageLeading
+                button.alignment = .left
+                addSubview(button)
+                foldButton = button
+            }
+            let tint = content.controlTint
+            button.contentTintColor = tint
+            button.attributedTitle = NSAttributedString(
+                string: fold.label,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: content.fontSize, weight: .medium),
+                    .foregroundColor: tint,
+                ])
+            button.image = NSImage(systemSymbolName: fold.symbol, accessibilityDescription: nil)
+            button.setAccessibilityLabel(fold.label)
+            button.isEnabled = toggleDisplayOption != nil
+            button.frame = fold.frame
+            button.isHidden = false
+        }
+
+        @objc private func toggleText() { toggleDisplayOption?(.text) }
+
         private func updateCodeViews() {
             // Applied geometry is authoritative, so synchronize here rather than
             // repeating attachment lookup and code-view updates on every native layout.
@@ -236,8 +278,12 @@
                 }
                 view.isHidden = false
                 if view.frame != geometry.frame { view.frame = geometry.frame }
+                view.toggleWrapping = toggleDisplayOption.map { toggle in
+                    { toggle(.codeWrapping(geometry.characterIndex)) }
+                }
                 view.apply(
-                    attachment, allowsSelection: isSelectable, copyEnabled: copyEnabled)
+                    attachment, allowsSelection: isSelectable, copyEnabled: copyEnabled,
+                    visibleHeight: geometry.frame.height - attachment.headerHeight)
             }
         }
 
@@ -318,6 +364,11 @@
 
         override func accessibilityChildren() -> [Any]? {
             var children = super.accessibilityChildren() ?? []
+            if let foldButton, !foldButton.isHidden,
+                !children.contains(where: { ($0 as? NSView) === foldButton })
+            {
+                children.append(foldButton)
+            }
             if let failureButton, !failureButton.isHidden,
                 !children.contains(where: { ($0 as? NSView) === failureButton })
             {

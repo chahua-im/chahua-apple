@@ -249,9 +249,15 @@ final class AccountUnreadStoreTests: XCTestCase {
         store.begin()
         store.negotiate(active: true, canRepair: true)
         await fulfillment(of: [ready], timeout: 2)
-        let message = try TimelineTestFixtures.message(id: 20, chatID: "1", senderID: 2, at: 20)
-        store.message(message, appeared: true, replay: false, memberVisible: true, uid: 1)
+        let message = try TimelineTestFixtures.message(
+            id: 20, chatID: "1", senderID: 2, at: 20,
+            fields: ["mentions": [["uid": 1, "gender": 0, "username": "Reader"]]])
+        XCTAssertTrue(MessageMentions.notifies(1, in: message))
+        store.message(
+            message, appeared: true, replay: false, memberVisible: true, uid: 1,
+            suppressAttention: true)
         XCTAssertEqual(store.value(live)?.unreadMessageCount, 1)
+        XCTAssertEqual(store.value(live)?.hasUnreadMention, false)
         store.delete(live, ids: [message.id])
         store.delete(live, ids: [message.id])
         store.message(message, appeared: true, replay: false, memberVisible: true, uid: 1)

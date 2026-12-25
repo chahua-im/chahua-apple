@@ -78,6 +78,7 @@ public struct LocalOutgoingAttachment: Codable, Hashable, Sendable, Identifiable
 
 public struct LocalDraft: Sendable, Equatable {
     public let text: String
+    public let mentionNames: [Int32: String]
     public let replyToMessage: MessagePreview?
     public let editRevision: Int64
     public let updatedAt: Date
@@ -111,6 +112,7 @@ public struct OutboxFailure: Codable, Hashable, Sendable {
     public enum Retry: String, Codable, Hashable, Sendable { case automatic, manual }
     public enum Reason: Codable, Hashable, Sendable {
         case unknownOutcome, network, conflict, invalidReceipt, authentication, rejected
+        case messageTooLarge, mixedAttachments
         case attachment
         case tooLarge(Int64)
         case speakingRestricted(SpeakingMode)
@@ -120,6 +122,12 @@ public struct OutboxFailure: Codable, Hashable, Sendable {
     public let stage: Stage
     public let reason: Reason
     public let retry: Retry
+
+    /// A definite composition rejection is safe to correct. Never mutate the
+    /// payload of an ambiguous create, which must retry the same request.
+    public var allowsCorrection: Bool {
+        stage == .preparation || reason == .messageTooLarge || reason == .mixedAttachments
+    }
 
     public init(stage: Stage, reason: Reason, retry: Retry) {
         self.stage = stage
@@ -152,7 +160,7 @@ public struct LocalOutgoingMessage: Sendable, Equatable {
 
     public var isEditable: Bool {
         guard forwardRequest == nil, sticker == nil, messageType != .audio else { return false }
-        return state == .pending || failure?.stage == .preparation
+        return state == .pending || failure?.allowsCorrection == true
     }
 
     public var messageType: MessageType {

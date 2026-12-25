@@ -12,10 +12,13 @@ let package = Package(
         .library(name: "ChahuaAPI", targets: ["ChahuaAPI"])
     ],
     dependencies: [
-        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.11.1")
+        .package(path: "../ChahuaMarkdown"),
+        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.11.1"),
     ],
     targets: [
-        .target(name: "ChahuaAPI", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
+        .target(
+            name: "ChahuaAPI",
+            dependencies: ["ChahuaMarkdown", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "ChahuaAPITests", dependencies: ["ChahuaAPI"]),
     ],
     swiftLanguageModes: [.v6],

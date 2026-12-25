@@ -5,11 +5,11 @@ import Foundation
 /// imperative targets; unrelated list updates must not redraw the open timeline.
 @MainActor
 final class ShellNavigationActions {
-    var profileHandler: ((Int32) -> Void)?
+    var profileHandler: ((UserProfileRoute) -> Void)?
     var inviteHandler: ((String) -> Void)?
 
-    lazy var openProfile: (Int32) -> Void = { [weak self] uid in
-        self?.profileHandler?(uid)
+    lazy var openProfile: (UserProfileRoute) -> Void = { [weak self] route in
+        self?.profileHandler?(route)
     }
     lazy var openInvite: (String) -> Void = { [weak self] code in
         self?.inviteHandler?(code)

@@ -81,11 +81,13 @@
                 // queued refresh. Viewport-only changes must reach just this chrome,
                 // using the emitted value because @Published fires before assignment.
                 viewportSubscription = model.viewport.$value
-                    .map(\.showsJumpToLatest)
-                    .removeDuplicates()
-                    .sink { [weak self, weak model] showsJumpToLatest in
+                    .removeDuplicates {
+                        $0.showsJumpToLatest == $1.showsJumpToLatest
+                            && $0.unreadCount == $1.unreadCount
+                    }
+                    .sink { [weak self, weak model] value in
                         guard let self, let model else { return }
-                        self.viewportShowsJumpToLatest = showsJumpToLatest
+                        self.viewportShowsJumpToLatest = value.showsJumpToLatest
                         guard let presentation = self.presentation else { return }
                         self.update(
                             model: model, headerInset: presentation.headerInset,

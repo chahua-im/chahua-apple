@@ -206,7 +206,9 @@ extension RealtimeServerEvent {
             .conversationStatesError, .conversationReadStateChanged, .unreadSyncHello,
             .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
             .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed,
+            .threadDiscoverySnapshot,
             .pinAdded, .threadPinAdded, .pinRemoved, .threadPinRemoved, .stickerPackOrderUpdated,
+            .stickerPackChanged, .inviteJoinRequestsChanged,
             .friendRequestReceived, .friendRequestResolved, .friendshipRemoved, .unknown:
             nil
         }

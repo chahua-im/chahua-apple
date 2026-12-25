@@ -33,6 +33,8 @@ public struct StickerPackSummary: Codable, Hashable, Sendable, Identifiable {
     public let description: String?
     public let createdAt: Date
     public let updatedAt: Date
+    public let visibility: StickerPackVisibility
+    public let deletedAt: Date?
     public let stickerCount: Int
     public var isSubscribed: Bool
     public let previewSticker: StickerPackPreviewSticker?
@@ -40,7 +42,8 @@ public struct StickerPackSummary: Codable, Hashable, Sendable, Identifiable {
     public init(
         id: String, ownerUid: Int32, ownerName: String? = nil, name: String,
         description: String? = nil, createdAt: Date, updatedAt: Date, stickerCount: Int,
-        isSubscribed: Bool, previewSticker: StickerPackPreviewSticker? = nil
+        isSubscribed: Bool, previewSticker: StickerPackPreviewSticker? = nil,
+        visibility: StickerPackVisibility = .public, deletedAt: Date? = nil
     ) {
         self.id = id
         self.ownerUid = ownerUid
@@ -49,6 +52,8 @@ public struct StickerPackSummary: Codable, Hashable, Sendable, Identifiable {
         self.description = description
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.visibility = visibility
+        self.deletedAt = deletedAt
         self.stickerCount = stickerCount
         self.isSubscribed = isSubscribed
         self.previewSticker = previewSticker
@@ -80,33 +85,57 @@ public struct StickerPackDetailResponse: Codable, Hashable, Sendable {
     }
 }
 
-/// The HTTP response is flat: sticker fields and `packs` share the root object.
+/// A sticker can be visible independently of its source pack.
 public struct StickerDetailResponse: Codable, Hashable, Sendable {
     public let sticker: MessageStickerResponse
-    public let packs: [StickerPackSummary]
+    public let pack: StickerPackSummary?
 
-    public init(sticker: MessageStickerResponse, packs: [StickerPackSummary]) {
+    public init(sticker: MessageStickerResponse, pack: StickerPackSummary?) {
         self.sticker = sticker
-        self.packs = packs
+        self.pack = pack
     }
 
-    private enum CodingKeys: String, CodingKey { case packs }
+    private enum CodingKeys: String, CodingKey { case pack }
 
     public init(from decoder: any Decoder) throws {
         sticker = try MessageStickerResponse(from: decoder)
-        packs = try decoder.container(keyedBy: CodingKeys.self).decode(
-            [StickerPackSummary].self, forKey: .packs)
+        pack = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(
+            StickerPackSummary.self, forKey: .pack)
     }
 
     public func encode(to encoder: any Encoder) throws {
         try sticker.encode(to: encoder)
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(packs, forKey: .packs)
+        try container.encode(pack, forKey: .pack)
     }
 }
 
+public struct StickerSearchItem: Decodable, Hashable, Sendable, Identifiable {
+    public let sticker: MessageStickerResponse
+    public let packId: String?
+    public var id: String { sticker.id }
+
+    private enum CodingKeys: String, CodingKey { case packId }
+
+    public init(from decoder: any Decoder) throws {
+        sticker = try MessageStickerResponse(from: decoder)
+        packId = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(
+            String.self, forKey: .packId)
+    }
+}
+
+public struct StickerSearchResponse: Decodable, Sendable {
+    public let stickers: [StickerSearchItem]
+    public let hasMore: Bool
+}
+
+public struct StickerSearchShortcutsResponse: Decodable, Sendable {
+    public let emojis: [String]
+    public let maxAgeSeconds: Int
+}
+
 public enum StickerPackSort: String, Codable, CaseIterable, Sendable {
-    case trending, subscribers
+    case trending, subscribers, latest
 }
 
 public enum StickerPackVisibility: String, Codable, Sendable {
@@ -116,32 +145,29 @@ public enum StickerPackVisibility: String, Codable, Sendable {
 /// Discovery uses the same flat pack fields as detail, plus ranking and preview data.
 public struct StickerPackDiscoveryItem: Codable, Hashable, Sendable, Identifiable {
     public var pack: StickerPackSummary
-    public let visibility: StickerPackVisibility
     public let previewStickers: [StickerPackPreviewSticker]
     public let recentSubscriberCount: Int
     public let subscriberCount: Int
     public var id: String { pack.id }
 
     public init(
-        pack: StickerPackSummary, visibility: StickerPackVisibility,
+        pack: StickerPackSummary,
         previewStickers: [StickerPackPreviewSticker], recentSubscriberCount: Int,
         subscriberCount: Int
     ) {
         self.pack = pack
-        self.visibility = visibility
         self.previewStickers = previewStickers
         self.recentSubscriberCount = recentSubscriberCount
         self.subscriberCount = subscriberCount
     }
 
     private enum CodingKeys: String, CodingKey {
-        case visibility, previewStickers, recentSubscriberCount, subscriberCount
+        case previewStickers, recentSubscriberCount, subscriberCount
     }
 
     public init(from decoder: any Decoder) throws {
         pack = try StickerPackSummary(from: decoder)
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        visibility = try container.decode(StickerPackVisibility.self, forKey: .visibility)
         previewStickers = try container.decode(
             [StickerPackPreviewSticker].self, forKey: .previewStickers)
         recentSubscriberCount = try container.decode(Int.self, forKey: .recentSubscriberCount)
@@ -151,7 +177,6 @@ public struct StickerPackDiscoveryItem: Codable, Hashable, Sendable, Identifiabl
     public func encode(to encoder: any Encoder) throws {
         try pack.encode(to: encoder)
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(visibility, forKey: .visibility)
         try container.encode(previewStickers, forKey: .previewStickers)
         try container.encode(recentSubscriberCount, forKey: .recentSubscriberCount)
         try container.encode(subscriberCount, forKey: .subscriberCount)

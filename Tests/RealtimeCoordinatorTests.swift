@@ -105,6 +105,57 @@ final class RealtimeCoordinatorTests: XCTestCase {
         XCTAssertTrue(rejected)
     }
 
+    func testGroupDiscoveryUsesCommittedCheckpointAcrossReconnectAndReset() async throws {
+        let (store, cache) = try makeSyncStore(RealtimeTestHTTP())
+        defer { store.endMessageSyncAttempt() }
+        cache.setSession(uid: 1)
+        try await cache.resetSyncChat(chatID: "chat", cursor: "base", purge: false)
+        let discovery = store.threadDiscovery
+        discovery.watch("chat")
+        let first = RealtimeTestSocket()
+        store.beginMessageSyncAttempt(1, socket: first)
+        try await store.startMessageSync()
+        try await store.applyMessageSync(.messageSyncResumed, currentUserID: 1)
+        await eventually { await first.frames.contains(.discovery(1, "chat", false)) }
+
+        let now = Date(timeIntervalSince1970: 100)
+        let item = ActiveThread(
+            threadRootId: MessageID(7), rootPreview: nil, replyCount: 1,
+            activity: .init(lastReplyAt: now, activeUntil: now.addingTimeInterval(300)))
+        let snapshot = ThreadDiscoverySnapshot(
+            requestID: 1, chatID: "chat", at: "base", serverNow: now, items: [item])
+        try await store.applyMessageSync(.threadDiscoverySnapshot(snapshot), currentUserID: 1)
+        try await store.applyMessageSync(
+            .messageSyncBatch(
+                .init(
+                    chatID: "chat", from: "base", to: "new",
+                    changes: [.delete(messageID: MessageID(8), threadRootID: item.id)])),
+            currentUserID: 1)
+        XCTAssertEqual(discovery.items, [item])
+
+        let second = RealtimeTestSocket()
+        store.beginMessageSyncAttempt(2, socket: second)
+        try await store.startMessageSync()
+        let resumed = await second.frames.contains(
+            .resume([.init(chatID: "chat", cursor: "new")], true, nil, "chat"))
+        XCTAssertTrue(resumed)
+        try await store.applyMessageSync(
+            .messageSyncReset(chatID: "chat", cursor: "fresh", reason: .expired), currentUserID: 1)
+        try await store.applyMessageSync(.messageSyncResumed, currentUserID: 1)
+        await eventually { await second.frames.contains(.discovery(2, "chat", false)) }
+        try await store.applyMessageSync(.threadDiscoverySnapshot(snapshot), currentUserID: 1)
+        XCTAssertTrue(discovery.items.isEmpty)
+        try await store.applyMessageSync(
+            .threadDiscoverySnapshot(
+                .init(
+                    requestID: 2, chatID: "chat",
+                    at: "new", serverNow: now, items: [item])), currentUserID: 1)
+        XCTAssertTrue(discovery.failed)
+        XCTAssertTrue(discovery.items.isEmpty)
+        discovery.watch(nil)
+        await eventually { await second.frames.contains(.discovery(3, "chat", true)) }
+    }
+
     func testSyncPageWaitsForResumeAndReturnsItsCheckpoint() async throws {
         let api = RealtimeTestHTTP()
         let socket = RealtimeTestSocket()
@@ -2082,7 +2133,8 @@ actor RealtimeTestSocket: RealtimeConnection {
         case appState(RealtimeAppState)
         case ping(RealtimeAppState)
         case watch(UInt64, [Int32], [String])
-        case resume([MessageSyncCheckpoint], Bool, String?)
+        case resume([MessageSyncCheckpoint], Bool, String?, String? = nil)
+        case discovery(UInt64, String, Bool)
         case syncPage(UInt64, String, ListMessagesQuery)
     }
     struct UnreadWatch: Sendable {
@@ -2153,10 +2205,15 @@ actor RealtimeTestSocket: RealtimeConnection {
         stateWatches.append(.init(requestID: requestID, conversations: conversations))
     }
     func sendMessageSyncResume(
-        chats: [MessageSyncCheckpoint], last: Bool, priorityChatID: String?
+        chats: [MessageSyncCheckpoint], last: Bool, priorityChatID: String?,
+        threadDiscoveryChatID: String?
     ) async throws {
         guard !closed else { throw CancellationError() }
-        frames.append(.resume(chats, last, priorityChatID))
+        frames.append(.resume(chats, last, priorityChatID, threadDiscoveryChatID))
+    }
+    func sendThreadDiscoverySnapshot(requestID: UInt64, chatID: String, stop: Bool) async throws {
+        guard !closed else { throw CancellationError() }
+        frames.append(.discovery(requestID, chatID, stop))
     }
     func sendMessageSyncPage(requestID: UInt64, chatID: String, query: ListMessagesQuery)
         async throws
@@ -2360,15 +2417,17 @@ private actor RealtimeTestHTTP: ChahuaAPIClient, SessionAuthenticating {
     func createStickerPack(name: String, description: String?) async throws -> StickerPackSummary {
         throw APIError.unavailable
     }
-    func updateStickerPack(id: String, name: String?, description: String?) async throws
+    func updateStickerPack(
+        id: String, name: String?, description: String?, visibility: StickerPackVisibility?
+    ) async throws
         -> StickerPackSummary
     { throw APIError.unavailable }
     func deleteStickerPack(id: String) async throws { throw APIError.unavailable }
     func uploadStickerToPack(
-        id: String, upload: StickerUpload, emoji: String, name: String?, description: String?
+        id: String, upload: StickerUpload, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse { throw APIError.unavailable }
     func createStickerFromMessage(
-        packID: String, chatID: String, messageID: MessageID, emoji: String, name: String?
+        packID: String, chatID: String, messageID: MessageID, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse { throw APIError.unavailable }
     func removeStickerFromPack(id: String, stickerID: String) async throws {
         throw APIError.unavailable
@@ -2383,7 +2442,9 @@ private actor RealtimeTestHTTP: ChahuaAPIClient, SessionAuthenticating {
     func updateGroupMemberRole(chatID: String, uid: Int32, role: GroupRole) async throws
         -> MemberResponse
     { throw APIError.unavailable }
-    func removeGroupMember(chatID: String, uid: Int32) async throws { throw APIError.unavailable }
+    func removeGroupMember(chatID: String, uid: Int32, deleteMessages: MemberMessageRecall?)
+        async throws
+    { throw APIError.unavailable }
     func friendRelationship(peerUID: Int32) async throws -> FriendRelationshipResponse {
         throw APIError.unavailable
     }

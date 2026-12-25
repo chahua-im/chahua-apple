@@ -50,7 +50,7 @@ final class ForwardedRecordSnapshot {
             chatID: captured.first?.chatId ?? "captured-empty",
             currentUserID: currentUserID, isGroupChat: true,
             source: source, messageStore: messages,
-            capturedReplyRedactedIDs: redactedIDs)
+            capturedReplyRedactedIDs: redactedIDs, allowsMessageFolding: false)
     }
 
     func invalidate() {

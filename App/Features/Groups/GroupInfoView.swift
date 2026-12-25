@@ -1,6 +1,7 @@
 import ChahuaAPI
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct GroupInfoView: View {
     let chat: ChatListItem
@@ -24,12 +25,8 @@ struct GroupInfoView: View {
     @State private var isChangingRelationship = false
     @State private var failure: GroupInfoFailure?
     @State private var infoRevision = 0
-    @State private var selectedSection: GroupInfoSection = .members
-    @State private var selectedMediaKind: ChatAttachmentKind = .image
-    @State private var showsEditing = false
-    @State private var editingExitOwner = UUID()
-    @State private var showsInvitations = false
-    @State private var invitationsExitOwner = UUID()
+    @State private var showsManagement = false
+    @Environment(\.imageDetailPresenter) private var imagePresenter
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openUserProfile) private var openUserProfile
     #if os(iOS)
@@ -98,19 +95,9 @@ struct GroupInfoView: View {
         ScrollView {
             VStack(spacing: usesDesignedPresentation ? (isDense ? 10 : 12) : 20) {
                 hero
-                actions
+                if isDM { actions }
                 if let description {
                     descriptionCard(description)
-                }
-                if isInspector, hasPermissionRows {
-                    permissionRows
-                        .font(.subheadline)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(
-                            ChahuaTheme.ChatBubble.incomingBackground(for: colorScheme),
-                            in: RoundedRectangle(cornerRadius: 14)
-                        )
                 }
                 if isLoadingInfo, groupInfo == nil {
                     ProgressView()
@@ -123,7 +110,7 @@ struct GroupInfoView: View {
                     }
                     .font(.footnote)
                 }
-                if isDM, let peer = groupInfo?.peer ?? chat.peer {
+                if isDM, relationship?.isFriend == true, let peer = groupInfo?.peer ?? chat.peer {
                     NavigationLink {
                         FriendPrivacySettingsView(store: store, peerUID: peer.uid)
                             .id(peer.uid)
@@ -166,8 +153,26 @@ struct GroupInfoView: View {
                     .frame(maxWidth: 560)
                     .frame(maxWidth: .infinity)
                 }
-                sectionTabs
-                sectionContent
+                if !isDM { groupLinks }
+                contentLinks
+                if !isDM {
+                    Button(role: .destructive) {
+                        safetyConfirmation = .leaveGroup
+                    } label: {
+                        HStack {
+                            Label("Leave group", systemImage: "rectangle.portrait.and.arrow.right")
+                            Spacer()
+                            if isLeaving { ProgressView().controlSize(.small) }
+                        }
+                        .foregroundStyle(.red)
+                        .padding(14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLeaving || isUpdatingNotifications || !isCurrentSession)
+                    .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityIdentifier("leave-group-button")
+                }
             }
             .frame(maxWidth: usesDesignedPresentation ? 520 : 760)
             .padding(.horizontal, usesDesignedPresentation ? (isDense ? 14 : 16) : 20)
@@ -191,68 +196,42 @@ struct GroupInfoView: View {
             .toolbar(usesContentHeader ? .hidden : .automatic, for: .navigationBar)
         #endif
         .modifier(GroupInfoRootNavigation(hidesModalToolbar: usesContentHeader))
-        .toolbar {
-            if !usesContentHeader {
-                ToolbarItem(placement: .primaryAction) {
-                    editButton
-                }
-            }
-        }
-        .navigationDestination(isPresented: $showsEditing) {
-            if let info = groupInfo {
-                GroupEditingView(
-                    store: store, exitGuard: exitGuard, exitOwner: editingExitOwner, info: info,
-                    onUpdated: { updated in
-                        groupInfo = updated
-                        infoRevision += 1
-                    },
-                    onBack: { showsEditing = false }
-                )
+        .navigationDestination(isPresented: $showsManagement) {
+            GroupManagementView(chatID: chat.id, store: store, exitGuard: exitGuard)
                 .modifier(GroupInfoDestinationNavigation())
                 .voicePlaybackHeader()
-            }
-        }
-        .navigationDestination(isPresented: $showsInvitations) {
-            GroupInvitesView(
-                store: store, exitGuard: exitGuard, exitOwner: invitationsExitOwner,
-                chatID: chat.id, onBack: { showsInvitations = false }
-            )
-            .modifier(GroupInfoDestinationNavigation())
-            .voicePlaybackHeader()
-        }
-        .onChange(of: showsEditing) { _, presented in
-            if !presented { exitGuard.unregister(owner: editingExitOwner) }
-        }
-        .onChange(of: showsInvitations) { _, presented in
-            if !presented { exitGuard.unregister(owner: invitationsExitOwner) }
         }
         .onChange(of: groupInfo?.myRole) { _, role in
-            if groupInfo != nil, role != .admin { closeFormDestinations() }
+            if role != .admin { showsManagement = false }
         }
         .onChange(of: isCurrentSession, initial: true) { _, current in
             if !current {
                 groupInfo = nil
-                closeFormDestinations()
+                showsManagement = false
             }
         }
         .onReceive(store.chatAccessInvalidations) { chatID in
             guard chatID == chat.id else { return }
             groupInfo = nil
-            closeFormDestinations()
+            showsManagement = false
         }
         .task(id: chat.id) { await loadInfo() }
         .onReceive(store.$groupInfoByChatID) { infos in
             guard isCurrentSession else {
                 groupInfo = nil
-                closeFormDestinations()
+                showsManagement = false
                 return
             }
-            if let updated = infos[chat.id] {
-                groupInfo = updated
+            if groupInfo != infos[chat.id] {
+                groupInfo = infos[chat.id]
                 infoRevision &+= 1
             }
         }
         .task(id: peerUID) { await loadRelationship() }
+        .onReceive(store.socialInvalidations) { _ in
+            guard isDM, !isChangingRelationship else { return }
+            Task { await loadRelationship() }
+        }
         .presenceScope(ChatPresenceDisplay.scope(for: chat), store: store)
         .confirmationDialog(
             safetyConfirmation?.title ?? "",
@@ -300,9 +279,6 @@ struct GroupInfoView: View {
                 .font(.subheadline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            editButton
-                .font(.subheadline.weight(.semibold))
-                .frame(minHeight: 36)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
@@ -311,79 +287,44 @@ struct GroupInfoView: View {
         .background(pageBackground)
     }
 
-    @ViewBuilder
-    private var editButton: some View {
-        if isCurrentSession, !isDM, groupInfo?.myRole == .admin {
-            Button("Edit") {
-                guard !showsEditing, !showsInvitations else { return }
-                editingExitOwner = UUID()
-                showsEditing = true
-            }
-            .foregroundStyle(Color.accentColor)
-            .accessibilityIdentifier("group-edit-button")
-            .disabled(isLeaving)
-        }
-    }
-
     private var hero: some View {
-        VStack(spacing: usesDesignedPresentation ? 3 : 6) {
+        let preview: ((URL) -> Void)? = isDM ? nil : { url in previewAvatar(url) }
+        let diameter: CGFloat = usesDesignedPresentation ? (isDense ? 68 : 84) : 104
+        return VStack(spacing: usesDesignedPresentation ? 3 : 6) {
             ChatPresenceContent(presence: store.presence) { presence in
                 AvatarView(
-                    url: avatarURL, displayName: displayName,
-                    diameter: usesDesignedPresentation ? (isDense ? 68 : 84) : 104,
-                    isOnline: ChatPresenceDisplay.isOnline(chat, in: presence)
+                    url: avatarURL, displayName: displayName, diameter: diameter,
+                    isOnline: ChatPresenceDisplay.isOnline(chat, in: presence), onPreview: preview
                 )
                 .padding(.bottom, usesDesignedPresentation ? 4 : 8)
                 Text(displayName)
                     .font(usesDesignedPresentation ? .headline : .title2.weight(.bold))
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
-                if let subtitle = ChatPresenceDisplay.subtitle(for: chat, in: presence) {
+                if isDM, let subtitle = ChatPresenceDisplay.subtitle(for: chat, in: presence) {
                     Text(subtitle)
                         .font(usesDesignedPresentation ? .caption : .subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
-            if !isInspector, isCurrentSession, !isDM, groupInfo != nil {
-                permissionRows
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: 420)
-                    .padding(.top, 6)
-            }
         }
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
     }
 
-    private var hasPermissionRows: Bool {
-        guard isCurrentSession, !isDM, let groupInfo else { return false }
-        return groupInfo.membershipMessagePolicy != nil
-            || (groupInfo.myRole == .admin
-                && (groupInfo.speakingMode != nil
-                    || (groupInfo.effectiveSpeakingMode != nil
-                        && groupInfo.effectiveSpeakingMode != .unrestricted)))
-    }
-
-    private var permissionRows: some View {
-        VStack(spacing: isInspector ? 12 : 4) {
-            if let groupInfo {
-                if groupInfo.myRole == .admin {
-                    if let mode = groupInfo.speakingMode {
-                        LabeledContent("Speaking permissions", value: mode.localizedTitle)
-                    }
-                    if let mode = groupInfo.effectiveSpeakingMode, mode != .unrestricted {
-                        LabeledContent("Your permissions", value: mode.localizedTitle)
-                        Text(mode.restrictionExplanation)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                if let policy = groupInfo.membershipMessagePolicy {
-                    LabeledContent("Membership messages", value: policy.visibility.localizedTitle)
-                }
-            }
-        }
+    private func previewAvatar(_ url: URL) {
+        guard let presenter = imagePresenter else { return }
+        let type = UTType(filenameExtension: url.pathExtension)
+        let mimeType = type?.conforms(to: .image) == true ? type?.preferredMIMEType : nil
+        let image = MessageImageItem(
+            id: url.absoluteString, url: url, contentType: mimeType ?? "image/jpeg",
+            fileName: url.lastPathComponent, width: nil, height: nil)
+        guard
+            var gallery = MessageImageGallery(
+                messageID: "avatar-\(chat.id)", items: [image], selectedID: image.id)
+        else { return }
+        gallery.conversationTitle = displayName
+        presenter.present(gallery)
     }
 
     private func descriptionCard(_ description: String) -> some View {
@@ -405,94 +346,77 @@ struct GroupInfoView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var sectionTabs: some View {
-        Picker(
-            "Chat Info",
-            selection: Binding(
-                get: { activeSection },
-                set: { selectedSection = $0 }
-            )
-        ) {
-            ForEach(GroupInfoSection.allCases.filter { !isDM || $0 != .members }, id: \.self) {
-                section in
-                Text(section.title).tag(section)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .accessibilityIdentifier("group-info-sections")
-    }
-
-    private var activeSection: GroupInfoSection {
-        isDM && selectedSection == .members ? .media : selectedSection
-    }
-
-    private var sectionContent: some View {
-        VStack(spacing: usesDesignedPresentation ? 8 : 16) {
-            if activeSection == .media {
-                if usesDesignedPresentation {
-                    HStack(spacing: 6) {
-                        mediaKindButton("Images", kind: .image)
-                        mediaKindButton("Videos", kind: .video)
-                        Spacer(minLength: 0)
-                    }
-                } else {
-                    Picker("Media", selection: $selectedMediaKind) {
-                        Text("Images").tag(ChatAttachmentKind.image)
-                        Text("Videos").tag(ChatAttachmentKind.video)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+    private var groupLinks: some View {
+        VStack(spacing: 0) {
+            if isCurrentSession, groupInfo?.myRole == .admin {
+                Button {
+                    showsManagement = true
+                } label: {
+                    GroupManagementLabel(inbox: store.joinRequestInbox, chatID: chat.id)
                 }
+                .accessibilityIdentifier("group-management-button")
+                Divider()
             }
-
-            // Keep browsers mounted so changing sections preserves each cursor, loaded
-            // page, retry, and source-navigation state. Media/threads load only when selected.
-            ZStack(alignment: .top) {
-                if !isDM {
+            NavigationLink {
+                ScrollView {
                     GroupMembersView(chatID: chat.id, currentUserID: currentUserID, store: store)
-                        .modifier(GroupInfoSectionVisibility(isSelected: activeSection == .members))
+                        .padding(12)
                 }
-                attachmentSection(
-                    .image, isSelected: activeSection == .media && selectedMediaKind == .image)
-                attachmentSection(
-                    .video, isSelected: activeSection == .media && selectedMediaKind == .video)
-                attachmentSection(.other, isSelected: activeSection == .files)
-                ChatThreadsView(
-                    store: store, chatID: chat.id, onOpenThread: onOpenThread,
-                    embedded: true, isActive: activeSection == .threads
-                )
-                .modifier(GroupInfoSectionVisibility(isSelected: activeSection == .threads))
+                .navigationTitle("Members")
+                .modifier(GroupInfoDestinationNavigation())
+                .voicePlaybackHeader()
+            } label: {
+                ChatPresenceContent(presence: store.presence) { snapshot in
+                    GroupInfoLinkLabel(
+                        title: "Members", symbol: "person.2",
+                        value: ChatPresenceDisplay.subtitle(for: chat, in: snapshot))
+                }
             }
+            Divider()
+            notificationMenu
         }
-    }
-
-    private func mediaKindButton(_ title: LocalizedStringKey, kind: ChatAttachmentKind) -> some View
-    {
-        let isSelected = selectedMediaKind == kind
-        return Button {
-            selectedMediaKind = kind
-        } label: {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .foregroundStyle(isSelected ? pageBackground : Color.primary)
-                .background(
-                    isSelected ? Color.primary : Color.secondary.opacity(0.08),
-                    in: Capsule()
-                )
-        }
+        .font(usesDesignedPresentation ? .subheadline : .body)
         .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .menuIndicator(.hidden)
+        .disabled(isLeaving)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func attachmentSection(_ kind: ChatAttachmentKind, isSelected: Bool) -> some View {
-        ChatAttachmentsView(
-            store: store, chatID: chat.id, kind: kind, onOpenMessage: onOpenMessage,
-            embedded: true, isActive: isSelected
-        )
-        .modifier(GroupInfoSectionVisibility(isSelected: isSelected))
+    private var contentLinks: some View {
+        VStack(spacing: 0) {
+            NavigationLink {
+                ChatThreadsView(
+                    store: store, chatID: chat.id, isGroup: !isDM, onOpenThread: onOpenThread
+                )
+                .modifier(GroupInfoDestinationNavigation())
+                .voicePlaybackHeader()
+            } label: {
+                GroupInfoLinkLabel(title: "Threads", symbol: "bubble.left.and.bubble.right")
+            }
+            Divider()
+            attachmentLink("Images", symbol: "photo", kind: .image)
+            Divider()
+            attachmentLink("Videos", symbol: "video", kind: .video)
+            Divider()
+            attachmentLink("Files", symbol: "doc", kind: .other)
+        }
+        .font(usesDesignedPresentation ? .subheadline : .body)
+        .buttonStyle(.plain)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func attachmentLink(
+        _ title: LocalizedStringKey, symbol: String, kind: ChatAttachmentKind
+    ) -> some View {
+        NavigationLink {
+            ChatAttachmentsView(
+                store: store, chatID: chat.id, kind: kind, onOpenMessage: onOpenMessage
+            )
+            .modifier(GroupInfoDestinationNavigation())
+            .voicePlaybackHeader()
+        } label: {
+            GroupInfoLinkLabel(title: title, symbol: symbol)
+        }
     }
 
     private var actions: some View {
@@ -509,37 +433,20 @@ struct GroupInfoView: View {
             .disabled(isLeaving)
 
             Menu {
-                if isDM {
-                    if relationship?.isFriend == true {
-                        Button(
-                            "Remove friend", systemImage: "person.badge.minus", role: .destructive
-                        ) {
-                            safetyConfirmation = .removeFriend
-                        }
-                    }
+                if relationship?.isFriend == true {
                     Button(
-                        relationship?.blocking == true ? "Unblock" : "Block",
-                        systemImage: "hand.raised.slash", role: .destructive
+                        "Remove friend", systemImage: "person.badge.minus", role: .destructive
                     ) {
-                        safetyConfirmation = relationship?.blocking == true ? .unblock : .block
+                        safetyConfirmation = .removeFriend
                     }
-                    .disabled(relationship?.blocking == nil)
-                } else {
-                    if groupInfo?.myRole == .admin {
-                        Button("Manage Invitations", systemImage: "link.badge.plus") {
-                            guard isCurrentSession, !showsEditing, !showsInvitations else { return }
-                            invitationsExitOwner = UUID()
-                            showsInvitations = true
-                        }
-                        Divider()
-                    }
-                    Button(role: .destructive) {
-                        safetyConfirmation = .leaveGroup
-                    } label: {
-                        Label("Leave group", systemImage: "rectangle.portrait.and.arrow.right")
-                    }
-                    .accessibilityIdentifier("leave-group-button")
                 }
+                Button(
+                    relationship?.blocking == true ? "Unblock" : "Block",
+                    systemImage: "hand.raised.slash", role: .destructive
+                ) {
+                    safetyConfirmation = relationship?.blocking == true ? .unblock : .block
+                }
+                .disabled(relationship?.blocking == nil)
             } label: {
                 GroupInfoActionLabel(
                     systemImage: "ellipsis", title: "More",
@@ -562,7 +469,7 @@ struct GroupInfoView: View {
     private var profileButton: some View {
         if let peerUID {
             Button {
-                openUserProfile(peerUID)
+                openUserProfile(.init(uid: peerUID))
             } label: {
                 GroupInfoActionLabel(systemImage: "person.crop.circle", title: "Profile")
             }
@@ -586,7 +493,12 @@ struct GroupInfoView: View {
     }
 
     private var avatarURL: URL? {
-        isDM ? chat.chatAvatarURL : (groupInfo?.avatar ?? chat.avatar).flatMap(URL.init(string:))
+        if isDM { return chat.chatAvatarURL }
+        guard let source = nonEmpty(groupInfo?.avatar ?? chat.avatar),
+            let url = URL(string: source), url.host != nil,
+            ["https", "http"].contains(url.scheme?.lowercased() ?? "")
+        else { return nil }
+        return url
     }
 
     private var listedChat: ChatListItem? {
@@ -623,25 +535,39 @@ struct GroupInfoView: View {
     private var notificationMenu: some View {
         Menu {
             ChatNotificationMenuContent(
-                chat: notificationChat, defaults: store.state.notificationDefaults
+                chat: notificationChat, defaults: store.state.notificationDefaults,
+                groupDetails: !isDM
             ) { request in
                 Task { await updateNotifications(request) }
             }
         } label: {
-            GroupInfoActionLabel(
-                systemImage: isMuted ? "bell.slash" : "bell",
-                title: notificationButtonTitle,
-                isProgressing: isUpdatingNotifications)
+            if isDM {
+                GroupInfoActionLabel(
+                    systemImage: isMuted ? "bell.slash" : "bell",
+                    title: notificationButtonTitle,
+                    isProgressing: isUpdatingNotifications)
+            } else {
+                GroupInfoLinkLabel(
+                    title: "Notifications", symbol: isMuted ? "bell.slash" : "bell",
+                    value: notificationStatus, busy: isUpdatingNotifications)
+            }
         }
         .accessibilityIdentifier("group-notification-settings")
         .accessibilityLabel("Notification settings")
         .disabled(isLeaving || isUpdatingNotifications || isChangingRelationship)
     }
 
-    /// A nil request is Unmute: remove an override only when the default already notifies.
+    private var notificationStatus: String {
+        switch ChatNotificationState(
+            chat: notificationChat, defaults: store.state.notificationDefaults)
+        {
+        case .on: AppLanguage.localized("On")
+        case .muted: AppLanguage.localized("Muted")
+        case .temporary: AppLanguage.localized("Temporarily muted")
+        }
+    }
     private func updateNotifications(_ request: UpdateNotificationSettingRequest?) async {
-        guard !isUpdatingNotifications, !isLeaving, !isChangingRelationship,
-            store.currentUserProfile?.uid == currentUserID
+        guard !isUpdatingNotifications, !isLeaving, !isChangingRelationship, isCurrentSession
         else { return }
         isUpdatingNotifications = true
         defer { isUpdatingNotifications = false }
@@ -654,10 +580,9 @@ struct GroupInfoView: View {
                 guard let defaults = store.state.notificationDefaults else {
                     throw APIError.unavailable
                 }
-                resolved = .init(
-                    mode: defaults.mutedByDefault(kind: chat.kind) ? .alwaysUnmuted : .inherit)
+                resolved = ChatNotificationState.unmute(notificationChat, defaults: defaults)
             }
-            guard store.currentUserProfile?.uid == currentUserID else { return }
+            guard isCurrentSession else { return }
             try await store.setNotificationSetting(chatID: chat.id, request: resolved)
         } catch is CancellationError {} catch {
             failure = .init(operation: .notifications(request), message: error.localizedDescription)
@@ -666,13 +591,6 @@ struct GroupInfoView: View {
 
     private var isCurrentSession: Bool {
         store.sessionRevision == sessionRevision && store.currentUserProfile?.uid == currentUserID
-    }
-
-    private func closeFormDestinations() {
-        showsEditing = false
-        showsInvitations = false
-        exitGuard.unregister(owner: editingExitOwner)
-        exitGuard.unregister(owner: invitationsExitOwner)
     }
 
     private func loadInfo() async {
@@ -752,7 +670,7 @@ struct GroupInfoView: View {
     }
 
     private func leaveGroup() async {
-        guard !isLeaving else { return }
+        guard isCurrentSession, !isLeaving else { return }
         isLeaving = true
         failure = nil
         defer { isLeaving = false }
@@ -813,7 +731,7 @@ private struct GroupInfoRootNavigation: ViewModifier {
 }
 
 /// Navigation-bar visibility is scoped to each pushed page, never the parent stack.
-private struct GroupInfoDestinationNavigation: ViewModifier {
+struct GroupInfoDestinationNavigation: ViewModifier {
     #if os(macOS)
         @Environment(\.chatInfoIsModal) private var chatInfoIsModal
     #endif
@@ -832,29 +750,44 @@ private struct GroupInfoDestinationNavigation: ViewModifier {
     }
 }
 
-private enum GroupInfoSection: CaseIterable {
-    case members, media, files, threads
+private struct GroupManagementLabel: View {
+    @ObservedObject var inbox: JoinRequestInbox
+    let chatID: String
 
-    var title: LocalizedStringKey {
-        switch self {
-        case .members: "Members"
-        case .media: "Media"
-        case .files: "Files"
-        case .threads: "Threads"
-        }
+    var body: some View {
+        let count = inbox.count(for: chatID)
+        GroupInfoLinkLabel(title: "Group Management", symbol: "gearshape", pendingCount: count)
     }
 }
 
-private struct GroupInfoSectionVisibility: ViewModifier {
-    let isSelected: Bool
+private struct GroupInfoLinkLabel: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    var value: String? = nil
+    var busy = false
+    var pendingCount = 0
 
-    func body(content: Content) -> some View {
-        content
-            .frame(height: isSelected ? nil : 0, alignment: .top)
-            .clipped()
-            .opacity(isSelected ? 1 : 0)
-            .allowsHitTesting(isSelected)
-            .accessibilityHidden(!isSelected)
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(.tint).frame(width: 22)
+            Text(title)
+            Spacer(minLength: 0)
+            if busy {
+                ProgressView().controlSize(.small)
+            } else if pendingCount > 0 {
+                ConversationListActivityBadge(isSingleCharacter: pendingCount < 10) {
+                    Text(pendingCount, format: .number)
+                }
+            } else if let value {
+                Text(value).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(
+                    .trailing)
+            }
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 

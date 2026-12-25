@@ -230,9 +230,7 @@ nonisolated struct OutgoingImageProcessor: Sendable {
             guard playable, duration.isFinite, duration > 0,
                 let track = try await asset.loadTracks(withMediaType: .video).first
             else { throw OutgoingImageError.invalidImage }
-            let size = try await track.load(.naturalSize)
-            let transform = try await track.load(.preferredTransform)
-            let bounds = CGRect(origin: .zero, size: size).applying(transform).standardized
+            let bounds = try await VideoDisplayGeometry.size(asset: asset, track: track)
             guard bounds.width.isFinite, bounds.height.isFinite,
                 bounds.width >= 1, bounds.height >= 1,
                 bounds.width < CGFloat(Int32.max), bounds.height < CGFloat(Int32.max)
@@ -281,16 +279,7 @@ nonisolated struct OutgoingImageProcessor: Sendable {
         case .image(let source):
             return try autoreleasepool { try thumbnail(source, maximum: maximum) }
         case .video(let asset):
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: maximum, height: maximum)
-            let image = try await withTaskCancellationHandler {
-                try await generator.image(at: .zero).image
-            } onCancel: {
-                generator.cancelAllCGImageGeneration()
-            }
-            try Task.checkCancellation()
-            return image
+            return try await VideoDisplayGeometry.poster(asset: asset, maximum: maximum)
         }
     }
 

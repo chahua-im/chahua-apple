@@ -532,6 +532,9 @@ extension ChahuaLocalStore {
             else { return false }
             body = body.redactedForDeletion()
         }
+        if let target = body.threadTargetPreview, try hasTombstone(db, key.chatID, target.id) {
+            body = body.updatingThreadTarget(target.redactedForDeletion())
+        }
         if let reply = body.replyToMessage, try hasTombstone(db, key.chatID, reply.id) {
             body = body.redactingReplyPreview(messageIDs: [reply.id])
         } else if body.replyToMessage?.systemKind?.isMembership == true,
@@ -547,7 +550,10 @@ extension ChahuaLocalStore {
                 """,
             arguments: [
                 key.chatID, id, try JSONEncoder().encode(body),
-                body.replyToMessage.map { cacheBlob($0.id) },
+                // Notices and quotes are mutually exclusive. Use the same
+                // indexed reference for off-window root changes and redaction.
+                (body.isThreadNotice ? body.systemLinks?.messageId : body.replyToMessage?.id).map(
+                    cacheBlob),
             ])
         if addMembership {
             try db.execute(
@@ -1121,11 +1127,37 @@ extension ChahuaLocalStore {
         }
     }
 
+    private static func updateDiscussionTargets(_ db: Database, root: MessageResponse) throws {
+        guard root.replyRootId == nil, root.messageType != .system else { return }
+        let rows = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT message_id, payload FROM cached_message WHERE chat_id = ? AND reply_to_id = ?
+                AND json_extract(CAST(payload AS TEXT), '$.systemKind') IN ('thread_started','thread_revived')
+                """, arguments: [root.chatId, cacheBlob(root.id)])
+        guard !rows.isEmpty else { return }
+        let preview = root.threadInfo == nil ? nil : root.replyPreview
+        let target =
+            try hasTombstone(db, root.chatId, root.id) ? preview?.redactedForDeletion() : preview
+        for row in rows {
+            let notice = try JSONDecoder().decode(MessageResponse.self, from: row["payload"])
+            guard notice.threadTargetPreview != target else { continue }
+            let bytes: Data = row["message_id"]
+            try db.execute(
+                sql: "UPDATE cached_message SET payload = ? WHERE chat_id = ? AND message_id = ?",
+                arguments: [
+                    try JSONEncoder().encode(notice.updatingThreadTarget(target)), root.chatId,
+                    bytes,
+                ])
+        }
+    }
+
     @discardableResult
     private static func applyChange(_ db: Database, _ change: CachedMessageChange) throws -> Bool {
         switch change {
         case .create(let message, let key, let adjoining):
             guard try cacheIsolatedMessage(db, message, in: key) else { return false }
+            if message.threadInfo != nil { try updateDiscussionTargets(db, root: message) }
             if let adjoining {
                 try mergeSegment(
                     db, key, Segment(min(adjoining, message.id), max(adjoining, message.id)))
@@ -1137,7 +1169,14 @@ extension ChahuaLocalStore {
                     sql: """
                         SELECT EXISTS(SELECT 1 FROM cached_message WHERE chat_id = ? AND message_id = ?)
                         """, arguments: [key.chatID, cacheBlob(message.id)]) == true
-            if existing { try cacheMessage(db, message, in: key, addMembership: false) }
+            if existing {
+                try cacheMessage(db, message, in: key, addMembership: false)
+            } else if message.isDeleted {
+                try redactCachedMessages(
+                    db, chatID: key.chatID, ids: [message.id],
+                    keepingMainShell: (message.threadInfo?.replyCount ?? 0) > 0)
+            }
+            try updateDiscussionTargets(db, root: message)
         case .delete(let chatID, let ids):
             try redactCachedMessages(db, chatID: chatID, ids: ids)
         case .reactions(let payload):
@@ -1174,7 +1213,14 @@ extension ChahuaLocalStore {
             for row in rows {
                 let bytes: Data = row["message_id"]
                 var message = try decoder.decode(MessageResponse.self, from: row["payload"])
-                if message.id == id { message = message.redactedForDeletion() }
+                if message.id == id {
+                    message = message.redactedForDeletion()
+                    if !keepingMainShell { message = message.replacingThreadReplyCount(0) }
+                }
+                if message.isThreadNotice, message.systemLinks?.messageId == id {
+                    message = message.updatingThreadTarget(
+                        keepingMainShell ? message.threadTargetPreview?.redactedForDeletion() : nil)
+                }
                 message = message.redactingReplyPreview(messageIDs: [id])
                 try db.execute(
                     sql:

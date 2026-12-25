@@ -430,15 +430,17 @@ private actor HeldPinAPI: ChahuaAPIClient {
     func createStickerPack(name: String, description: String?) async throws -> StickerPackSummary {
         throw APIError.unavailable
     }
-    func updateStickerPack(id: String, name: String?, description: String?) async throws
+    func updateStickerPack(
+        id: String, name: String?, description: String?, visibility: StickerPackVisibility?
+    ) async throws
         -> StickerPackSummary
     { throw APIError.unavailable }
     func deleteStickerPack(id: String) async throws { throw APIError.unavailable }
     func uploadStickerToPack(
-        id: String, upload: StickerUpload, emoji: String, name: String?, description: String?
+        id: String, upload: StickerUpload, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse { throw APIError.unavailable }
     func createStickerFromMessage(
-        packID: String, chatID: String, messageID: MessageID, emoji: String, name: String?
+        packID: String, chatID: String, messageID: MessageID, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse { throw APIError.unavailable }
     func removeStickerFromPack(id: String, stickerID: String) async throws {
         throw APIError.unavailable
@@ -519,7 +521,9 @@ private actor HeldPinAPI: ChahuaAPIClient {
     func updateGroupMemberRole(chatID: String, uid: Int32, role: GroupRole) async throws
         -> MemberResponse
     { throw APIError.unavailable }
-    func removeGroupMember(chatID: String, uid: Int32) async throws { throw APIError.unavailable }
+    func removeGroupMember(chatID: String, uid: Int32, deleteMessages: MemberMessageRecall?)
+        async throws
+    { throw APIError.unavailable }
     func friendRelationship(peerUID: Int32) async throws -> FriendRelationshipResponse {
         throw APIError.unavailable
     }

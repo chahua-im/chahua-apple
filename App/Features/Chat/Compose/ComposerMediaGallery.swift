@@ -106,6 +106,8 @@ struct ComposerMediaGallery: View {
     let onRetry: (String) -> Void
     let onReorder: ([String]) -> Void
     @StateObject private var drag = ComposerGalleryDragState()
+    @State private var copyFeedback: String?
+    @Environment(\.imageDetailPresenter) private var viewer
 
     private var attachmentIDs: [String] { attachments.map(\.id) }
 
@@ -178,10 +180,14 @@ struct ComposerMediaGallery: View {
         }
         .clipped()
         .onAppear { drag.update(ids: attachmentIDs, isEnabled: isEnabled) }
-        .onChange(of: attachmentIDs) { _, ids in drag.update(ids: ids, isEnabled: isEnabled) }
+        .onChange(of: attachmentIDs) { _, ids in
+            drag.update(ids: ids, isEnabled: isEnabled)
+            if viewer?.gallery != nil { viewer?.dismiss() }
+        }
         .onChange(of: isEnabled) { _, enabled in drag.update(ids: attachmentIDs, isEnabled: enabled)
         }
         .onDisappear { drag.update(ids: [], isEnabled: false) }
+        .modifier(MessageActionFeedbackPresentation(feedback: $copyFeedback))
     }
 
     private func tile(_ attachment: LocalOutgoingAttachment, index: Int, viewport: CGRect)
@@ -236,8 +242,15 @@ struct ComposerMediaGallery: View {
         Group {
             if attachment.isFile {
                 VStack(spacing: 10) {
-                    Image(systemName: "doc.fill").font(.largeTitle).foregroundStyle(.secondary)
-                    Text(attachment.fileName).font(.headline).lineLimit(3)
+                    let suffix = (attachment.fileName as NSString).pathExtension
+                    if suffix.isEmpty {
+                        Image(systemName: "doc.fill").font(.largeTitle).foregroundStyle(.secondary)
+                    } else {
+                        Text(verbatim: suffix.uppercased())
+                            .font(.title2.bold()).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Text(verbatim: attachment.fileName).font(.headline).lineLimit(2)
+                        .truncationMode(.middle)
                     Text(attachment.mimeType).font(.caption).foregroundStyle(.secondary)
                     Text(
                         ByteCountFormatter.string(
@@ -250,17 +263,34 @@ struct ComposerMediaGallery: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.quaternary)
             } else {
-                LocalOutgoingImagePreview(path: attachment.previewPath, contentMode: .fit)
-            }
-        }
-        .overlay {
-            if attachment.mimeType.hasPrefix("video/") {
-                Image(systemName: "play.fill")
-                    .font(.title2)
-                    .foregroundStyle(.white)
-                    .padding(14)
-                    .background(.black.opacity(0.35), in: Circle())
-                    .accessibilityHidden(true)
+                Button {
+                    guard
+                        let gallery = MessageImageGallery(
+                            attachments: attachments, selectedID: attachment.id)
+                    else { return }
+                    viewer?.present(gallery)
+                } label: {
+                    LocalOutgoingImagePreview(
+                        path: attachment.previewPath, contentMode: .fit,
+                        showsBlurredBackdrop: true
+                    )
+                    .overlay {
+                        if attachment.mimeType.lowercased().hasPrefix("video/") {
+                            Image(systemName: "play.fill")
+                                .font(.title2)
+                                .foregroundStyle(.white)
+                                .frame(width: 48, height: 48)
+                                .background(.black.opacity(0.35), in: Circle())
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!isEnabled)
+                .accessibilityLabel(
+                    attachment.mimeType.lowercased().hasPrefix("video/")
+                        ? Text("Play video") : Text("Open image"))
             }
         }
         .overlay(alignment: .bottomLeading) {
@@ -276,6 +306,7 @@ struct ComposerMediaGallery: View {
                 if let failure = attachment.failure {
                     Text(failure.displayDetail)
                     Button("Retry") { onRetry(attachment.id) }
+                    CopyFailureDiagnostics(feedback: $copyFeedback)
                 }
                 Button("Move earlier") { move(index, by: -1) }.disabled(index == 0)
                 Button("Move later") { move(index, by: 1) }.disabled(

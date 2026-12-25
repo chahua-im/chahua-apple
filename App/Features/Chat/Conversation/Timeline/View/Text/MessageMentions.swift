@@ -3,8 +3,22 @@ import ChahuaMarkdown
 import Foundation
 
 enum MessageMentions {
-    static let pattern = try! NSRegularExpression(pattern: #"@\[uid:(\d+)\]"#)
+    static func label(_ uid: Int32, name: String?) -> String {
+        if let name, !name.isEmpty { return name }
+        return AppLanguage.localized("User \(uid)")
+    }
     static var everyoneName: String { AppLanguage.localized("Everyone Mention") }
+
+    /// Older cached messages can carry recipient metadata for a literal in code.
+    static func notifies(_ uid: Int32, in message: MessageResponse) -> Bool {
+        guard message.forwardedFrom == nil else { return false }
+        let personal = message.mentions.contains { $0.uid == uid }
+        let everyone = message.sender.uid != uid && message.metadata?.mentionsEveryone == true
+        guard personal || everyone else { return false }
+        guard let text = message.message, text.contains("`") else { return true }
+        return (personal && PersonalMention.tokens(in: text).contains { $0.uid == uid })
+            || (everyone && !EveryoneMention.ranges(in: text).isEmpty)
+    }
 
     static func names(in mentions: [MentionInfo]) -> [Int32: String] {
         var names: [Int32: String] = [:]
@@ -19,16 +33,12 @@ enum MessageMentions {
     static func plainText(
         _ text: String, mentions: [MentionInfo], mentionsEveryone: Bool = false
     ) -> String {
-        let matches = pattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        let matches = PersonalMention.tokens(in: text)
         let everyone = mentionsEveryone ? EveryoneMention.ranges(in: text) : []
         guard !matches.isEmpty || !everyone.isEmpty else { return text }
         let names = names(in: mentions)
-        let source = text as NSString
         let result = NSMutableString(string: text)
-        let personal = matches.compactMap { match -> (NSRange, String)? in
-            guard let uid = Int32(source.substring(with: match.range(at: 1))) else { return nil }
-            return (match.range, "@\(names[uid] ?? "User \(uid)")")
-        }
+        let personal = matches.map { ($0.range, "@" + label($0.uid, name: names[$0.uid])) }
         let group = everyone.map { ($0, "@" + everyoneName) }
         for (range, label) in (personal + group).sorted(by: { $0.0.location > $1.0.location }) {
             result.replaceCharacters(in: range, with: label)

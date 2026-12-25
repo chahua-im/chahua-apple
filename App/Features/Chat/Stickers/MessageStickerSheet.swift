@@ -10,9 +10,7 @@ struct MessageStickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voicePlaybackHeaderRoute) private var voiceHeaderRoute
     @State private var packID = ""
-    @State private var emoji = ""
-    @State private var name = ""
-    @State private var newPackName = ""
+    @State private var caption = StickerCaption()
     @State private var showsCreatePack = false
     @State private var isBusy = false
     @State private var saveTask: Task<Void, Never>?
@@ -22,16 +20,9 @@ struct MessageStickerSheet: View {
         library.packs.filter { library.isOwnedPack($0.id) }
     }
 
-    private var normalizedEmoji: String {
-        StickerPreferences.normalizedEmojiSequences(
-            emoji, maximum: StickerPreferences.maximumStickerEmojiCount
-        ).joined()
-    }
-
     private var canAdd: Bool {
         !isBusy && !library.isLoading && ownedPacks.contains { $0.id == packID }
-            && !normalizedEmoji.isEmpty
-            && name.trimmingCharacters(in: .whitespacesAndNewlines).count <= 255
+            && caption.canCreate
             && !library.pendingMutationIDs.contains(packID)
             && !library.hasUncertainMessageStickerSave(message, packID: packID)
     }
@@ -39,6 +30,16 @@ struct MessageStickerSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let source = message.attachments.first, let url = URL(string: source.url) {
+                    Section("Preview") {
+                        RemoteImageView(
+                            url: url, contentMode: .fit,
+                            animates: RemoteImageFormat.isAnimated(contentType: source.kind)
+                        )
+                        .frame(maxWidth: .infinity, minHeight: 120, maxHeight: 180)
+                        .accessibilityLabel("Sticker preview")
+                    }
+                }
                 Section("Sticker Pack") {
                     if library.isLoading {
                         ProgressView("Loading sticker packs…")
@@ -53,7 +54,7 @@ struct MessageStickerSheet: View {
                         }
                     }
                     Button("Create Pack", systemImage: "plus") {
-                        newPackName = ""
+
                         showsCreatePack = true
                     }
                     .disabled(isBusy || library.isLoading)
@@ -61,14 +62,7 @@ struct MessageStickerSheet: View {
                         Button("Retry") { reload() }.disabled(isBusy)
                     }
                 }
-                Section("Sticker Details") {
-                    // Normalize only at submission, never rewrite active IME composition.
-                    TextField("Emoji", text: $emoji, prompt: Text("e.g. 😊"))
-                    TextField("Name (optional)", text: $name)
-                    Text("Choose one to four emoji. The name is optional.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .disabled(isBusy)
+                StickerCaptionFields(caption: $caption).disabled(isBusy)
                 if library.hasUncertainMessageStickerSave(message, packID: packID) {
                     Section {
                         Text(
@@ -92,6 +86,7 @@ struct MessageStickerSheet: View {
                 }
                 if isBusy { ProgressView("Adding sticker…") }
             }
+            .formStyle(.grouped)
             .navigationTitle("Add Sticker")
             .voicePlaybackHeader()
             #if os(iOS)
@@ -105,15 +100,11 @@ struct MessageStickerSheet: View {
                     Button("Add") { addSticker() }.disabled(!canAdd)
                 }
             }
-            .alert("Create Sticker Pack", isPresented: $showsCreatePack) {
-                TextField("Pack name", text: $newPackName)
-                Button("Cancel", role: .cancel) {}
-                Button("Create") { createPack() }
-                    .disabled(
-                        newPackName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || newPackName.trimmingCharacters(in: .whitespacesAndNewlines).count
-                                > 255
-                    )
+            .sheet(isPresented: $showsCreatePack) {
+                StickerDiscoveryCreateSheet(library: library) { pack in
+                    packID = pack.id
+                    showsCreatePack = false
+                }.voicePlaybackCover { showsCreatePack = false }
             }
         }
         .environment(
@@ -153,28 +144,6 @@ struct MessageStickerSheet: View {
         }
     }
 
-    private func createPack() {
-        guard !isBusy, sourceIsAvailable() else {
-            showUnavailableSource()
-            return
-        }
-        let packName = newPackName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !packName.isEmpty, packName.count <= 255 else { return }
-        isBusy = true
-        errorMessage = nil
-        saveTask = Task {
-            defer { isBusy = false }
-            guard let pack = await library.createPack(name: packName) else {
-                guard !Task.isCancelled else { return }
-                errorMessage = library.error
-                library.error = nil
-                return
-            }
-            guard !Task.isCancelled else { return }
-            packID = pack.id
-        }
-    }
-
     private func addSticker() {
         guard canAdd else { return }
         guard sourceIsAvailable() else {
@@ -182,8 +151,8 @@ struct MessageStickerSheet: View {
             return
         }
         let targetPackID = packID
-        let submittedEmoji = normalizedEmoji
-        let submittedName = name
+        let submittedEmoji = caption.trimmedEmoji
+        let submittedName = caption.submittedName
         isBusy = true
         errorMessage = nil
         saveTask = Task {

@@ -20,6 +20,7 @@ final class ComposerAttachmentState: ObservableObject {
     @Published var error: String?
     @Published private(set) var dropRequest: DropRequest?
     /// Installed by the mounted composer; invoked before changing draft ownership.
+    var settleInput: (() -> Void)?
     var prepareForEditing: (() async throws -> Void)?
     var cancelEditingWork: (() -> Void)?
 

@@ -26,7 +26,8 @@ struct GroupInvitesView: View {
     @State private var pageError: String?
     @State private var type = GroupInviteType.generic
     @State private var target: MemberSummary?
-    @State private var requiredGroup: SocialGroupSummary?
+    @State private var rules = GroupInviteRules()
+    @State private var medals: GroupInviteMedalCatalog?
     @State private var destination: ChatListItem?
     @State private var expires = false
     @State private var expiry: Date
@@ -70,7 +71,6 @@ struct GroupInvitesView: View {
                     Picker("Type", selection: $type) {
                         Text("Anyone with the link").tag(GroupInviteType.generic)
                         Text("Specific user").tag(GroupInviteType.targeted)
-                        Text("Members of another group").tag(GroupInviteType.membership)
                     }
                     if type == .targeted {
                         NavigationLink {
@@ -87,34 +87,23 @@ struct GroupInvitesView: View {
                             }
                         }
                     }
-                    if type == .membership {
-                        NavigationLink {
-                            GroupInviteGroupPicker(store: store, title: "Prerequisite Group") {
-                                guard authorized, !busy else { return }
-                                requiredGroup = $0
-                            }
-                            .voicePlaybackHeader()
-                        } label: {
-                            if let requiredGroup {
-                                Text(requiredGroup.name)
-                            } else {
-                                Text("Choose prerequisite group")
-                            }
-                        }
+                }
+                if type == .generic {
+                    Section {
+                        GroupInviteRulesEditor(
+                            store: store, chatID: chatID, rules: $rules, catalog: $medals)
                     }
+                }
+                Section {
                     Toggle("Set expiry", isOn: $expires)
                         .accessibilityIdentifier("group-invite-expiry")
                     if expires { DatePicker("Expires", selection: $expiry, in: Date()...) }
                     Button("Create invitation") {
                         operationTask = Task { await create() }
                     }
-                    .disabled(
-                        busy || (type == .targeted && target == nil)
-                            || (type == .membership && requiredGroup == nil)
-                            || (expires && expiry <= Date())
-                    )
+                    .disabled(!canCreate)
                     .accessibilityIdentifier("group-invite-create")
-                    if type != .generic {
+                    if type == .targeted || rules.directGroupID != nil {
                         Button("Create and send invitation") {
                             operationTask = Task { await prepareSend() }
                         }
@@ -142,15 +131,11 @@ struct GroupInvitesView: View {
                     if invites.isEmpty && !loading {
                         Text("No invitations").foregroundStyle(.secondary)
                     }
+                    let names = medals?.names ?? [:]
                     ForEach(invites) { invite in
                         VStack(alignment: .leading, spacing: 8) {
                             Text(invite.code).font(.headline).textSelection(.enabled)
-                            Text(invite.status + " · " + invite.inviteType.rawValue).font(
-                                .subheadline)
-                            if let target = invite.targetUid { Text("Recipient: \(target)") }
-                            if let required = invite.requiredChatId {
-                                Text("Required group: \(required)")
-                            }
+                            GroupInviteSummary(invite: invite, medalNames: names).font(.subheadline)
                             if let expiry = invite.expiresAt {
                                 Text("Expires \(expiry.formatted())")
                             }
@@ -159,9 +144,12 @@ struct GroupInvitesView: View {
                                 Button("Send card") {
                                     operationTask = Task { await prepareSend(invite) }
                                 }
-                                .disabled(invite.inviteType == .generic && destination == nil)
+                                .disabled(
+                                    invite.inviteType == .generic && invite.requiredChatId == nil
+                                        && destination == nil)
                                 Button("Revoke", role: .destructive) { revoking = invite }
                             }
+                            .buttonStyle(.borderless)
                             .disabled(busy || !invite.isActive)
                         }
                         .padding(.vertical, 6)
@@ -193,6 +181,12 @@ struct GroupInvitesView: View {
             }
         }
         .disabled(busy || loading || loadingMore || !isCurrentSession)
+        .task(id: needsMedalNames) {
+            guard needsMedalNames else { return }
+            if let catalog = try? await store.inviteMedals(chatID: chatID), authorized {
+                medals = GroupInviteMedalCatalog(catalog)
+            }
+        }
         .navigationTitle("Group Invitations")
         .formBackProtection(exitGuard, onBack: onBack)
         .onChange(of: isDirty, initial: true) { _, _ in refreshExitProtection() }
@@ -286,12 +280,15 @@ struct GroupInvitesView: View {
             && info?.myRole == .admin
     }
 
+    private var needsMedalNames: Bool {
+        authorized && medals == nil && invites.contains { $0.requirement?.includesMedals == true }
+    }
+
     private var isDirty: Bool {
-        type != .generic || target != nil || requiredGroup != nil || expires
+        type != .generic || target != nil || rules.isDirty || expires
     }
     private var canCreate: Bool {
-        !busy && (type != .targeted || target != nil)
-            && (type != .membership || requiredGroup != nil)
+        !busy && (type == .targeted ? target != nil : rules.isValid)
             && (!expires || expiry > Date())
     }
 
@@ -299,7 +296,9 @@ struct GroupInvitesView: View {
         .init(
             chatId: chatID, inviteType: type,
             targetUid: type == .targeted ? target?.uid : nil,
-            requiredChatId: type == .membership ? requiredGroup?.id : nil,
+            requirement: type == .generic ? rules.requirement : nil,
+            requiresApproval: type == .generic && rules.approval,
+            approvalQuestion: type == .generic ? rules.approvalQuestion : nil,
             expiresAt: expires ? expiry : nil)
     }
 
@@ -377,7 +376,7 @@ struct GroupInvitesView: View {
             if invite.isActive { invites.insert(invite, at: 0) }
             type = .generic
             target = nil
-            requiredGroup = nil
+            rules = GroupInviteRules()
             expires = false
             expiry = initialExpiry
             if let destination {
@@ -402,7 +401,7 @@ struct GroupInvitesView: View {
             if !Task.isCancelled { refreshExitProtection() }
         }
         do {
-            try await store.revokeGroupInvite(id: invite.id)
+            try await store.revokeGroupInvite(id: invite.id, chatID: chatID)
             guard authorized, !Task.isCancelled else { return }
             invites.removeAll { $0.id == invite.id }
             if failedSend?.invite.id == invite.id { failedSend = nil }
@@ -426,13 +425,14 @@ struct GroupInvitesView: View {
             case .targeted:
                 guard let uid = invite?.targetUid ?? target?.uid else { return }
                 resolved = try await store.groupInviteDestination(peerUID: uid)
-            case .membership:
-                guard let id = invite?.requiredChatId ?? requiredGroup?.id else { return }
-                resolved = try await store.groupInviteDestination(chatID: id)
-                guard resolved.kind == .group else { throw SpeakingWriteError.unavailable }
             case .generic:
-                guard let destination else { return }
-                resolved = try await store.groupInviteDestination(chatID: destination.id)
+                if let id = invite == nil ? rules.directGroupID : invite?.requiredChatId {
+                    resolved = try await store.groupInviteDestination(chatID: id)
+                    guard resolved.kind == .group else { throw SpeakingWriteError.unavailable }
+                } else {
+                    guard let destination else { return }
+                    resolved = try await store.groupInviteDestination(chatID: destination.id)
+                }
             }
             guard authorized, !Task.isCancelled else { return }
             sendConfirmation = .init(
@@ -494,8 +494,8 @@ struct GroupInvitesView: View {
 
     private func dispatch(_ attempt: GroupInviteSendAttempt) async {
         do {
-            if attempt.invite.inviteType == .membership {
-                guard attempt.invite.requiredChatId == attempt.destination.id,
+            if let required = attempt.invite.requiredChatId {
+                guard required == attempt.destination.id,
                     attempt.destination.kind == .group
                 else { throw SpeakingWriteError.unavailable }
             }
@@ -720,10 +720,11 @@ private struct GroupInviteUserPicker: View {
     }
 }
 
-private struct GroupInviteGroupPicker: View {
+struct GroupInviteGroupPicker: View {
     @ObservedObject var store: ChatStore
     let title: LocalizedStringKey
     var requiresContentWrite = false
+    var excluding: String?
     let onSelect: (SocialGroupSummary) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -765,7 +766,7 @@ private struct GroupInviteGroupPicker: View {
                     onSelect(group)
                     dismiss()
                 }
-                .disabled(groupChatWriteRestricted)
+                .disabled(groupChatWriteRestricted || group.id == excluding)
             }
             if cursor != nil {
                 Button("Load more") { Task { await load(more: true) } }.disabled(loading)

@@ -217,6 +217,49 @@ final class ShareExtensionModelTests: XCTestCase {
         XCTAssertEqual(try encoder.encode(retried.body), try encoder.encode(first.body))
     }
 
+    func testLongSharePromptsBeforeNetworkingAndPreservesOriginalWhitespace() async throws {
+        let text = "  # Title\n" + String(repeating: "é", count: 32769) + "\n"
+        let (model, api) = await loadShare(provider: NSItemProvider(object: text as NSString))
+        defer { model.cancel() }
+        model.selectDestination(try XCTUnwrap(model.destinations.first))
+        try await waitFor(model.$isCheckingPermission) { !$0 }
+        model.send()
+        let prompt = try XCTUnwrap(model.lengthPrompt)
+        XCTAssertTrue(prompt.oversized)
+        XCTAssertEqual(prompt.fileName, "Title.txt")
+        XCTAssertEqual(model.caption, text)
+        model.confirmLength(prompt, fileName: nil)
+        XCTAssertEqual(model.state, .ready)
+        model.caption = "replacement"
+        model.confirmLength(prompt, fileName: prompt.fileName)
+        XCTAssertEqual(model.state, .ready)
+        XCTAssertNil(model.lengthPrompt)
+        let sends = await api.sentMessageRequests
+        let uploads = await api.attachmentConfigRequests
+        XCTAssertTrue(sends.isEmpty)
+        XCTAssertEqual(uploads, 0)
+    }
+
+    func testShareRejectsMediaAndDocumentProvidersBeforeReadingEither() async throws {
+        let api = FakeChatAPI()
+        let item = NSExtensionItem()
+        item.attachments = [
+            NSItemProvider(item: NSData(), typeIdentifier: UTType.png.identifier),
+            NSItemProvider(item: NSData(), typeIdentifier: UTType.pdf.identifier),
+        ]
+        let model = ShareExtensionModel(
+            extensionItems: [item], makeSession: { ("isolated-session", api) })
+        defer { model.cancel() }
+        model.caption = "keep"
+        await model.load()
+        XCTAssertEqual(
+            model.payloadErrorMessage,
+            String(localized: "Files must be sent separately from photos and videos."))
+        XCTAssertEqual(model.caption, "keep")
+        XCTAssertTrue(model.media.isEmpty)
+        XCTAssertFalse(model.canSend)
+    }
+
     func testDestinationRetryAfterMediaFailureDoesNotRestartUploadPreparation() async throws {
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("share-retry-\(UUID().uuidString).png")

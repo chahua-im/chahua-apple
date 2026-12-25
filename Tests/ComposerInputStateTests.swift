@@ -238,6 +238,47 @@
             XCTAssertNil(harness.input.mentionQuery)
         }
 
+        func testMentionPickerFollowsPreeditWithoutPersistingOrAcceptingReturn() throws {
+            let harness = NativeComposerHarness(text: "@")
+            defer { harness.input.detach() }
+            let picker = ComposerMentionSuggestionsModel()
+            let member = try TimelineTestFixtures.message(
+                id: 1, senderID: 42, senderName: "Alice", at: 1)
+            harness.mark("al")
+            harness.input.settleNativeInput()
+            XCTAssertEqual(harness.persisted, "@")
+            XCTAssertEqual(harness.input.mentionQuery?.query, "al")
+            picker.update(harness.input.mentionQuery, search: nil, history: .init([member]))
+            XCTAssertFalse(picker.handle(.accept, input: harness.input))
+            XCTAssertTrue(harness.editor.hasMarkedText())
+            XCTAssertTrue(picker.select(.member(42), input: harness.input))
+            XCTAssertEqual(harness.persisted, "@[uid:42] ")
+            XCTAssertEqual(harness.input.editorText, "@Alice ")
+            XCTAssertEqual(harness.input.mentionNames, [42: "Alice"])
+            XCTAssertFalse(harness.input.isComposing)
+            XCTAssertNil(harness.input.mentionQuery)
+        }
+
+        func testIMEFinalCaretRefreshesMentionWithoutAnotherTextEdit() {
+            let harness = NativeComposerHarness(text: "@")
+            defer { harness.input.detach() }
+            harness.mark("zhong")
+            harness.input.settleNativeInput()
+            XCTAssertEqual(harness.input.mentionQuery?.query, "zhong")
+            harness.editor.setMarkedText(
+                "中", selectedRange: .init(location: 0, length: 1),
+                replacementRange: harness.editor.markedRange())
+            harness.input.nativeInputChanged()
+            harness.input.settleNativeInput()
+            XCTAssertEqual(harness.input.mentionQuery?.query, "中")
+            harness.editor.unmarkText()
+            harness.editor.setSelectedRange(.init(location: 2, length: 0))
+            harness.input.settleNativeInput()
+            XCTAssertEqual(harness.persisted, "@中")
+            XCTAssertEqual(harness.input.mentionQuery?.query, "中")
+            XCTAssertFalse(harness.input.isComposing)
+        }
+
         func testSelectedMentionKeepsUIDWithoutTokenizingEqualPlainName() throws {
             let harness = NativeComposerHarness(text: "@Ada @a")
             defer { harness.input.detach() }
@@ -318,6 +359,20 @@
             XCTAssertEqual(harness.input.mentionQuery, query)
         }
 
+        func testIdenticalDraftAndEditTokensUseOnlyTheirOwnNames() {
+            let wire = "@[uid:2]"
+            let harness = NativeComposerHarness(text: wire)
+            defer { harness.input.detach() }
+            harness.input.setMentionNames([2: "Draft"])
+            harness.input.receiveExternalText(wire, restoringNames: [2: "Edit"])
+            XCTAssertEqual(harness.editor.string, "@Edit")
+            harness.input.receiveExternalText(wire, restoringNames: [2: "Draft"])
+            XCTAssertEqual(harness.editor.string, "@Draft")
+            harness.input.receiveExternalText(wire, restoringNames: [:])
+            XCTAssertEqual(harness.editor.string, "@" + MessageMentions.label(2, name: nil))
+            XCTAssertEqual(harness.persisted, wire)
+        }
+
         func testRestoredMentionLabelsAndQueryRespectSelectionAndIdentity() {
             let harness = NativeComposerHarness(text: "@[uid:2] @[uid:9] @a")
             defer { harness.input.detach() }
@@ -335,7 +390,7 @@
             XCTAssertEqual(harness.input.mentionQuery?.query, "a")
             harness.mark("b")
             harness.input.settleNativeInput()
-            XCTAssertNil(harness.input.mentionQuery)
+            XCTAssertEqual(harness.input.mentionQuery?.query, "ab")
         }
     }
 
@@ -380,6 +435,7 @@
 
         var attributedText: NSAttributedString? { editor.attributedString() }
         var selection: NSRange? { editor.selectedRange() }
+        var markedRange: NSRange? { editor.hasMarkedText() ? editor.markedRange() : nil }
         var canHydrateMentionLabels: Bool { !editor.hasMarkedText() }
 
         func installMentionText(_ text: NSAttributedString) {

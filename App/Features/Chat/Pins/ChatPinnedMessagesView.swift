@@ -229,6 +229,7 @@ struct ChatPinnedMessagesSheet: View {
     @ObservedObject var controller: ChatPinController
     let canManage: () -> Bool
     let onSelect: (MessageResponse) -> Void
+    let onProfile: (Int32) -> Void
     var onOpenThread: ((MessageResponse) -> Void)?
     var showsVoiceHeader = false
     @Environment(\.dismiss) private var dismiss
@@ -256,26 +257,34 @@ struct ChatPinnedMessagesSheet: View {
                 }
                 ForEach(pins, id: \.id) { pin in
                     HStack(spacing: 12) {
+                        let sender = pin.message.sender
+                        let name = sender.name ?? AppLanguage.localized("User \(sender.uid)")
                         Button {
+                            onProfile(sender.uid)
                             dismiss()
-                            onSelect(pin.message)
                         } label: {
-                            HStack(spacing: 12) {
-                                AvatarView(
-                                    url: pin.message.sender.avatarUrl.flatMap(URL.init(string:)),
-                                    displayName: pin.message.sender.name
-                                        ?? "User \(pin.message.sender.uid)", diameter: 36)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(
-                                        pin.message.sender.name ?? "User \(pin.message.sender.uid)"
-                                    )
-                                    .font(.subheadline.weight(.semibold))
-                                    MessageSummaryText(
-                                        pin.message.replyPreview, color: .secondary, lineLimit: 2)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            AvatarView(
+                                url: sender.avatarUrl.flatMap(URL.init(string:)),
+                                displayName: name, diameter: 36)
+                        }
+                        .accessibilityLabel("View Profile")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button {
+                                onProfile(sender.uid)
+                                dismiss()
+                            } label: {
+                                Text(name).font(.subheadline.weight(.semibold))
                             }
-                            .contentShape(Rectangle())
+                            Button {
+                                dismiss()
+                                onSelect(pin.message)
+                            } label: {
+                                MessageSummaryText(
+                                    pin.message.replyPreview, color: .secondary, lineLimit: 2
+                                )
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
                         }
                         .buttonStyle(.plain)
                         if pin.message.threadInfo != nil, let onOpenThread {

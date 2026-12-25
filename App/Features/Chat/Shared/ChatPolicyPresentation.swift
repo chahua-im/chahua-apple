@@ -11,6 +11,15 @@ extension SpeakingMode {
         }
     }
 
+    nonisolated var groupRestrictionExplanation: String {
+        switch self {
+        case .unrestricted: AppLanguage.localized("Members can send messages and replies.")
+        case .threadsOnly: AppLanguage.localized("Members can only send messages in threads.")
+        case .repliesOnly: AppLanguage.localized("Members can only reply in existing threads.")
+        case .readOnly: AppLanguage.localized("Members cannot send or edit messages.")
+        }
+    }
+
     nonisolated var restrictionExplanation: String {
         switch self {
         case .unrestricted: AppLanguage.localized("You can send messages and replies.")

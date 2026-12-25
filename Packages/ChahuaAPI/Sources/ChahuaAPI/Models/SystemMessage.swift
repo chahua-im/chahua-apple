@@ -7,6 +7,8 @@ public enum SystemMessageKind: String, Codable, Hashable, Sendable {
     case messageUnpinned = "message_unpinned"
     case threadMessagePinned = "thread_message_pinned"
     case threadMessageUnpinned = "thread_message_unpinned"
+    case threadStarted = "thread_started"
+    case threadRevived = "thread_revived"
     case friendRequestAccepted = "friend_request_accepted"
     case unknown
 
@@ -21,9 +23,11 @@ public enum SystemMessageKind: String, Codable, Hashable, Sendable {
 public struct SystemMessageLinks: Codable, Hashable, Sendable {
     public let messageId: MessageID?
     public let uid: Int32?
+    public let threadIntervalDays: Int64?
 
-    public init(messageId: MessageID? = nil, uid: Int32? = nil) {
+    public init(messageId: MessageID? = nil, uid: Int32? = nil, threadIntervalDays: Int64? = nil) {
         self.messageId = messageId
         self.uid = uid
+        self.threadIntervalDays = threadIntervalDays
     }
 }

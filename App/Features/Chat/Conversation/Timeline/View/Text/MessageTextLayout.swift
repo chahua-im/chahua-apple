@@ -10,6 +10,19 @@ import SwiftUI
 struct MessageCodeGeometry: Equatable {
     let characterIndex: Int
     let frame: CGRect
+    let fullHeight: CGFloat
+    let wraps: Bool
+}
+
+struct MessageTextFold: Equatable {
+    let expanded: Bool
+    let frame: CGRect
+    let visibleLength: Int?
+
+    var label: String {
+        expanded ? AppLanguage.localized("Show less") : AppLanguage.localized("Show more")
+    }
+    var symbol: String { expanded ? "chevron.up" : "chevron.down" }
 }
 
 struct MessageTextGeometry: Equatable {
@@ -21,6 +34,7 @@ struct MessageTextGeometry: Equatable {
     let metadataFrame: CGRect
     let metadataIsInline: Bool
     let codeBlocks: [MessageCodeGeometry]
+    let fold: MessageTextFold?
 }
 
 /// The engine measures row geometry; selectable native text views install that geometry
@@ -36,7 +50,8 @@ final class MessageTextLayout {
     private var cachedIdealWidth: CGFloat?
     private var codeAttachments:
         [(range: NSRange, attachment: MessageCodeAttachment, inset: CGFloat)] = []
-    private var fittedCodeWidth: CGFloat?
+    private var expanded: Bool?
+    private var unwrappedCodeBlocks: Set<Int> = []
 
     init(
         attributedText: NSAttributedString = NSAttributedString(string: ""),
@@ -58,7 +73,6 @@ final class MessageTextLayout {
             storage.setAttributedString(attributedText)
             layoutManager.resetSpoilerParticles()
             codeAttachments.removeAll(keepingCapacity: true)
-            fittedCodeWidth = nil
             storage.enumerateAttribute(
                 .bubbleCodeBlock, in: NSRange(location: 0, length: storage.length)
             ) { value, range, _ in
@@ -89,7 +103,21 @@ final class MessageTextLayout {
     @discardableResult
     func install(geometry: MessageTextGeometry) -> Bool {
         let changed = assignedGeometry != geometry
-        fitCodeBlocks(width: geometry.containerWidth)
+        if changed || cachedGeometry?.containerWidth != geometry.containerWidth {
+            for (block, attachment) in installedBlocks(geometry) {
+                let fitted = attachment.fit(
+                    width: block.frame.width, wraps: block.wraps,
+                    measuredHeight: block.fullHeight)
+                // A clipped attachment must not extend the native selection
+                // rectangle through the fold button or beyond the row.
+                if fitted || attachment.bounds.size != block.frame.size {
+                    attachment.bounds.size = block.frame.size
+                    layoutManager.invalidateLayout(
+                        forCharacterRange: NSRange(location: block.characterIndex, length: 1),
+                        actualCharacterRange: nil)
+                }
+            }
+        }
         let containerSize = CGSize(width: geometry.containerWidth, height: .greatestFiniteMagnitude)
         if textContainer.size != containerSize {
             textContainer.size = containerSize
@@ -186,7 +214,7 @@ final class MessageTextLayout {
             } else {
                 previousHiddenIDs = nil
                 if let code = attributes[.bubbleCodeBlock] as? MessageCodeAttachment {
-                    result += code.code
+                    result += code.accessibilityCode
                 } else {
                     result += text.substring(with: range)
                 }
@@ -195,18 +223,37 @@ final class MessageTextLayout {
         return result
     }
 
+    func configureDisplay(expanded: Bool?, unwrappedCodeBlocks: Set<Int>) {
+        guard self.expanded != expanded || self.unwrappedCodeBlocks != unwrappedCodeBlocks else {
+            return
+        }
+        self.expanded = expanded
+        self.unwrappedCodeBlocks = unwrappedCodeBlocks
+        cachedGeometry = nil
+        cachedIdealSize = nil
+        cachedIdealWidth = nil
+    }
+
     private func fitCodeBlocks(width: CGFloat) {
-        guard fittedCodeWidth != width else { return }
-        fittedCodeWidth = width
         for (range, attachment, inset) in codeAttachments {
-            guard attachment.fit(width: width - inset) else { continue }
+            guard
+                attachment.fit(
+                    width: width - inset,
+                    wraps: !unwrappedCodeBlocks.contains(range.location))
+            else { continue }
             layoutManager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
         }
     }
 
     var codeBlocks: [(MessageCodeGeometry, MessageCodeAttachment)] {
         guard let geometry = assignedGeometry else { return [] }
-        return geometry.codeBlocks.compactMap { block in
+        return installedBlocks(geometry)
+    }
+
+    private func installedBlocks(_ geometry: MessageTextGeometry)
+        -> [(MessageCodeGeometry, MessageCodeAttachment)]
+    {
+        geometry.codeBlocks.compactMap { block in
             guard block.characterIndex < storage.length,
                 let attachment = storage.attribute(
                     .bubbleCodeBlock, at: block.characterIndex, effectiveRange: nil)
@@ -232,8 +279,21 @@ final class MessageTextLayout {
         // Native text views may extend used line fragments to the container edge
         // for selection. Those rectangles are not the intrinsic glyph width.
         let text = storage.string as NSString
+        let font =
+            expanded != nil && storage.length > 0
+            ? storage.attribute(.bubbleBodyFont, at: 0, effectiveRange: nil) as? BubbleNativeFont
+            : nil
+        let lineHeight = ceil((font?.pointSize ?? 0) * 1.4)
+        let limit = lineHeight * 30
+        var visibleLength = storage.length
+        var visibleHeight = limit
         var maximumGlyphX: CGFloat = 0
         layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, range, _ in
+            if self.expanded == false, used.maxY > limit + 0.5, visibleLength == self.storage.length
+            {
+                visibleLength = self.layoutManager.characterIndexForGlyph(at: range.location)
+                visibleHeight = used.minY
+            }
             var inkRange = range
             while inkRange.length > 0 {
                 let character = text.character(
@@ -260,6 +320,49 @@ final class MessageTextLayout {
                 bodyBounds.size.height = max(bodyBounds.maxY, extra.maxY) - bodyBounds.minY
             }
         }
+        var codeBlocks: [MessageCodeGeometry] = []
+        let foldable = lineHeight > 0 && bodyBounds.maxY > limit + 0.5
+        let collapsed = foldable && expanded == false
+        for (range, attachment, _) in codeAttachments {
+            if collapsed && range.location > visibleLength { break }
+            let glyph = layoutManager.glyphRange(
+                forCharacterRange: range, actualCharacterRange: nil)
+            let rect = layoutManager.boundingRect(forGlyphRange: glyph, in: textContainer)
+            var frame = CGRect(origin: rect.origin, size: attachment.bounds.size)
+            if collapsed && frame.maxY > limit {
+                // An attachment can span the cutoff. Keep its header and whole
+                // visible code lines, not a blank gap or a second vertical scroller.
+                let fixed = attachment.headerHeight + 2 * MessageCodeAttachment.verticalPadding
+                let lines = floor((limit - frame.minY - fixed) / attachment.lineHeight)
+                guard lines >= 1 else { break }
+                frame.size.height = fixed + lines * attachment.lineHeight
+                visibleLength = NSMaxRange(range)
+                visibleHeight = frame.maxY
+            }
+            codeBlocks.append(
+                MessageCodeGeometry(
+                    characterIndex: range.location, frame: frame,
+                    fullHeight: attachment.bounds.height, wraps: attachment.wraps))
+        }
+        var fold: MessageTextFold?
+        if foldable, let expanded, let font {
+            let bottom = expanded ? bodyBounds.maxY : visibleHeight
+            #if os(iOS)
+                let buttonHeight = max(44, lineHeight + 8)
+            #else
+                let buttonHeight = lineHeight + 8
+            #endif
+            let buttonWidth = ceil(font.pointSize * 7)
+            let frame = CGRect(
+                x: 0, y: ceil(bottom), width: min(buttonWidth, containerWidth), height: buttonHeight
+            )
+            fold = MessageTextFold(
+                expanded: expanded, frame: frame,
+                visibleLength: expanded ? nil : visibleLength)
+            bodyBounds.size.width = max(bodyBounds.width, frame.width)
+            bodyBounds.size.height = frame.maxY - bodyBounds.minY
+            lastLine = frame
+        }
         let naturalMetadata = metadata?.size ?? .zero
         let scale = naturalMetadata.width > 0 ? min(1, width / naturalMetadata.width) : 1
         let metadataSize = CGSize(
@@ -283,23 +386,12 @@ final class MessageTextLayout {
             glyphs.length > 0 && bodyBounds.height <= lastLine.height + 0.5
             ? layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer) : bodyBounds
         let visibleBounds = metadata == nil ? glyphBounds : glyphBounds.union(metadataFrame)
-        var codeBlocks: [MessageCodeGeometry] = []
-        for (range, attachment, _) in codeAttachments {
-            let glyph = layoutManager.glyphRange(
-                forCharacterRange: range, actualCharacterRange: nil)
-            let rect = layoutManager.boundingRect(forGlyphRange: glyph, in: textContainer)
-            codeBlocks.append(
-                MessageCodeGeometry(
-                    characterIndex: range.location,
-                    frame: CGRect(
-                        x: rect.minX, y: rect.minY, width: attachment.bounds.width,
-                        height: attachment.bounds.height)))
-        }
         let result = MessageTextGeometry(
             size: CGSize(width: width, height: ceil(max(bodyBounds.maxY, metadataFrame.maxY))),
             containerWidth: containerWidth,
             bodyBounds: bodyBounds, lastLineBounds: lastLine, visibleBounds: visibleBounds,
-            metadataFrame: metadataFrame, metadataIsInline: inline, codeBlocks: codeBlocks
+            metadataFrame: metadataFrame, metadataIsInline: inline, codeBlocks: codeBlocks,
+            fold: fold
         )
         cachedGeometry = result
         return result

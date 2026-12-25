@@ -1184,7 +1184,9 @@ final class ChatStoreTests: XCTestCase {
     }
 
     func testInvitationCardRetryReusesCreatedInviteAndIdempotencyKey() async throws {
-        for type in [GroupInviteType.generic, .targeted, .membership] {
+        for (type, membership) in [
+            (GroupInviteType.generic, false), (.targeted, false), (.generic, true),
+        ] {
             let api = FakeChatAPI()
             let store = try inviteStore(api, uid: 2)
             defer { store.reset() }
@@ -1195,14 +1197,14 @@ final class ChatStoreTests: XCTestCase {
                     body: .init(
                         chatId: "group", inviteType: type,
                         targetUid: type == .targeted ? 1 : nil,
-                        requiredChatId: type == .membership ? "prerequisite" : nil))
+                        requirement: membership ? .chatMembership(chatId: "prerequisite") : nil))
             }
             await api.waitForInviteCreateRequests(1)
             await api.finishInviteCreate(
-                0, with: .success(try invitePreview(type: type).invite))
+                0, with: .success(try invitePreview(type: type, membership: membership).invite))
             let invite = try await creation.value
             let destination: ChatListItem
-            if type == .membership {
+            if membership {
                 await api.setConversationPageMetadata(
                     group: .init(
                         id: "prerequisite", myRole: .member, kind: .group,
@@ -1303,7 +1305,7 @@ final class ChatStoreTests: XCTestCase {
             [view] + view.subviews.flatMap { formControls(in: $0) }
         }
 
-        private func pressInvitationControl(_ identifier: String, in root: NSView) throws {
+        private func pressInvitationControl(_ identifier: String, in root: NSView) async throws {
             let identifierSelector = NSSelectorFromString("accessibilityIdentifier")
             let childrenSelector = NSSelectorFromString("accessibilityChildren")
             func find(_ value: Any) -> NSObject? {
@@ -1322,7 +1324,16 @@ final class ChatStoreTests: XCTestCase {
                 }
                 return nil
             }
-            let element = try XCTUnwrap(find(root))
+            // The form publishes its accessibility rows after the admin lookup.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            var control = find(root)
+            while control == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+                root.layoutSubtreeIfNeeded()
+                control = find(root)
+            }
+            let element = try XCTUnwrap(
+                control, "Missing invitation control: \(identifier), form bounds: \(root.bounds)")
             let press = NSSelectorFromString("accessibilityPerformPress")
             XCTAssertTrue(element.responds(to: press))
             _ = element.perform(press)
@@ -1375,7 +1386,7 @@ final class ChatStoreTests: XCTestCase {
                         if showsEditor {
                             GroupEditingView(
                                 store: store, exitGuard: exitGuard, exitOwner: owner, info: info,
-                                onUpdated: { _ in }, onBack: {})
+                                onBack: {})
                         } else {
                             GroupInfoView(
                                 chat: .init(
@@ -1452,7 +1463,7 @@ final class ChatStoreTests: XCTestCase {
             let root = NavigationStack {
                 GroupEditingView(
                     store: store, exitGuard: exitGuard, exitOwner: owner, info: initial,
-                    onUpdated: { _ in }, onBack: { exits += 1 })
+                    onBack: { exits += 1 })
             }
             .formDiscardConfirmation(exitGuard)
             let host = NSHostingController(rootView: root.frame(width: 700, height: 1000))
@@ -1550,12 +1561,11 @@ final class ChatStoreTests: XCTestCase {
                 window.contentViewController = nil
                 window.close()
             }
-            try await Task.sleep(for: .milliseconds(250))
-            try pressInvitationControl("group-invite-expiry", in: host.view)
+            try await pressInvitationControl("group-invite-expiry", in: host.view)
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertTrue(exitGuard.isProtected)
             try captureForm(host.view, name: "Invitation draft with expiry")
-            try pressInvitationControl("group-invite-create", in: host.view)
+            try await pressInvitationControl("group-invite-create", in: host.view)
             await api.waitForInviteCreateRequests(1)
             exitGuard.requestExit {}
             XCTAssertFalse(exitGuard.showsDiscardConfirmation)
@@ -1563,7 +1573,7 @@ final class ChatStoreTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertTrue(exitGuard.isProtected)
             try captureForm(host.view, name: "Invitation failure retains draft")
-            try pressInvitationControl("group-invite-create", in: host.view)
+            try await pressInvitationControl("group-invite-create", in: host.view)
             await api.waitForInviteCreateRequests(2)
             await api.finishInviteCreate(1, with: .success(try invitePreview().invite))
             try await Task.sleep(for: .milliseconds(100))
@@ -1634,8 +1644,8 @@ final class ChatStoreTests: XCTestCase {
             model.start()
             defer { model.stop() }
             model.search(query)
-            await api.waitForInvitePreviewRequests(1)
-            await api.finishInvitePreview(
+            await api.waitForInviteCardRequests(1)
+            await api.finishInviteCard(
                 0, with: .failure(APIError.invalidResponse(statusCode: status)))
             try await settleDirectory(model)
             XCTAssertEqual(model.inviteIssue, issue)
@@ -1658,10 +1668,13 @@ final class ChatStoreTests: XCTestCase {
         model.start()
         defer { model.stop() }
         model.search("https://chahua.app/chats/join/abcdefgh")
-        await api.waitForInvitePreviewRequests(1)
-        await api.finishInvitePreview(0, with: .success(try invitePreview(code: "abcdefgh")))
+        await api.waitForInviteCardRequests(1)
+        await api.finishInviteCard(0, with: .success(try invitePreview(code: "abcdefgh").chat))
         try await settleDirectory(model)
-        let code = try XCTUnwrap(model.invite?.invite.code)
+        let code = try XCTUnwrap(model.inviteCode)
+        XCTAssertEqual(model.invite?.name, "Preview")
+        let eligibilityReads = await api.recordedInvitePreviewCodes()
+        XCTAssertTrue(eligibilityReads.isEmpty)
         XCTAssertTrue(model.canOpenInvite(code))
         let join = JoinGroupModel(store: store, initialCode: code)
         XCTAssertEqual(join.parsedCode, "abcdefgh")
@@ -1678,24 +1691,25 @@ final class ChatStoreTests: XCTestCase {
         model.start()
         defer { model.stop() }
         model.search("abcdefgh")
-        await api.waitForInvitePreviewRequests(1)
+        await api.waitForInviteCardRequests(1)
         model.search("ijklmnop")
-        await api.waitForInvitePreviewRequests(2)
-        await api.finishInvitePreview(1, with: .failure(APIError.unavailable))
+        await api.waitForInviteCardRequests(2)
+        await api.finishInviteCard(1, with: .failure(APIError.unavailable))
         try await settleDirectory(model)
         XCTAssertEqual(model.invitePhase, .failed)
         model.retryInvite()
-        await api.waitForInvitePreviewRequests(3)
-        await api.finishInvitePreview(2, with: .success(try invitePreview(code: "ijklmnop")))
+        await api.waitForInviteCardRequests(3)
+        await api.finishInviteCard(2, with: .success(try invitePreview(code: "ijklmnop").chat))
         try await settleDirectory(model)
-        await api.finishInvitePreview(0, with: .success(try invitePreview(code: "abcdefgh")))
+        await api.finishInviteCard(
+            0, with: .success(.init(id: "old", name: "Old group", kind: .group)))
         try await Task.sleep(for: .milliseconds(20))
-        XCTAssertEqual(model.invite?.invite.code, "ijklmnop")
+        XCTAssertEqual(model.invite?.name, "Preview")
         XCTAssertTrue(model.canOpenInvite("ijklmnop"))
         model.search("qrstuvwx")
-        await api.waitForInvitePreviewRequests(4)
+        await api.waitForInviteCardRequests(4)
         store.currentUserProfile = nil
-        await api.finishInvitePreview(3, with: .success(try invitePreview(code: "qrstuvwx")))
+        await api.finishInviteCard(3, with: .success(try invitePreview(code: "qrstuvwx").chat))
         try await Task.sleep(for: .milliseconds(20))
         XCTAssertFalse(model.isAvailable)
         XCTAssertNil(model.invite)
@@ -1716,6 +1730,8 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(model.people.map(\.uid), [42])
         XCTAssertTrue(model.groups.isEmpty)
         XCTAssertNil(model.inviteCode)
+        let cards = await api.recordedInviteCardCodes()
+        XCTAssertTrue(cards.isEmpty)
         let reads = await api.recordedInvitePreviewCodes()
         XCTAssertTrue(reads.isEmpty)
     }
@@ -1736,19 +1752,26 @@ final class ChatStoreTests: XCTestCase {
     private func invitePreview(
         code: String = "code", canJoin: Bool = true, member: Bool = false,
         used: Bool = false, expired: Bool = false, revoked: Bool = false,
-        type: GroupInviteType = .targeted
+        type: GroupInviteType = .targeted, membership: Bool = false,
+        canApply: Bool = false, question: String? = nil, status: InviteJoinRequestStatus? = nil
     ) throws -> GroupInvitePreview {
         var invite: [String: Any] = [
             "id": "invite-\(code)", "chatId": "group", "code": code,
             "createdAt": "2026-01-01T00:00:00Z", "inviteType": type.rawValue,
         ]
         if type == .targeted { invite["targetUid"] = 1 }
-        if type == .membership { invite["requiredChatId"] = "prerequisite" }
+        invite["requiresApproval"] = canApply || status != nil
+        invite["approvalQuestion"] = question
+        if membership {
+            invite["requiredChatId"] = "prerequisite"
+            invite["requirement"] = ["type": "chatMembership", "chatId": "prerequisite"]
+        }
         if used { invite["usedAt"] = "2026-01-02T00:00:00Z" }
         if expired { invite["expiresAt"] = "2000-01-01T00:00:00Z" }
         if revoked { invite["revokedAt"] = "2026-01-02T00:00:00Z" }
         let data = try JSONSerialization.data(withJSONObject: [
-            "alreadyMember": member, "canJoin": canJoin,
+            "alreadyMember": member, "canJoin": canJoin, "canApply": canApply,
+            "requestStatus": status?.rawValue as Any,
             "chat": [
                 "id": "group", "name": "Preview", "kind": "group",
                 "createdAt": "2025-03-04T00:00:00Z", "speakingMode": "repliesOnly",
@@ -1790,7 +1813,8 @@ final class ChatStoreTests: XCTestCase {
                     onOpenChat: { _ in navigated = true })
             }
             #if os(macOS)
-                let host = NSHostingController(rootView: root)
+                let host = NSHostingController(rootView: root.frame(width: 560, height: 700))
+                host.view.frame = CGRect(x: 0, y: 0, width: 560, height: 700)
                 let window = NSWindow(
                     contentRect: CGRect(x: 0, y: 0, width: 560, height: 700),
                     styleMask: [.titled], backing: .buffered, defer: false)
@@ -1864,6 +1888,155 @@ final class ChatStoreTests: XCTestCase {
             XCTAssertEqual(reads, ["code"])
             model.cancel()
         }
+    }
+
+    func testInviteApprovalAnswerUsesServerScalarLimitAndNeverRedeems() async throws {
+        let api = FakeChatAPI()
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        let model = JoinGroupModel(store: store, initialCode: "code")
+        let lookup = Task { await model.loadPreview() }
+        await api.waitForInvitePreviewRequests(1)
+        await api.finishInvitePreview(
+            0,
+            with: .success(
+                try invitePreview(
+                    canJoin: false, type: .generic, canApply: true, question: "Why?",
+                    status: .rejected)))
+        await lookup.value
+        model.verificationMessage = "  \n "
+        XCTAssertFalse(model.canSubmit)
+        let answer = String(repeating: "e\u{301}", count: 100)
+        model.verificationMessage = answer + "x"
+        XCTAssertFalse(model.canSubmit)
+        model.verificationMessage = " \(answer)\n"
+        XCTAssertTrue(model.canSubmit)
+        XCTAssertTrue(model.isDirty)
+        let result = await model.submit()
+        XCTAssertNil(result)
+        XCTAssertEqual(model.preview?.requestStatus, .pending)
+        XCTAssertFalse(model.canSubmit)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertTrue(model.verificationMessage.isEmpty)
+        let applications = await api.inviteApplications
+        XCTAssertEqual(applications, [answer])
+        let writes = await api.recordedInviteRedeemCodes()
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testInviteReviewRefreshCannotResurrectDecisionsOrRevokedRows() async throws {
+        let api = FakeChatAPI()
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        let model = GroupInviteReviewModel(store: store, chatID: "group")
+        let request =
+            #"{"id":"1","inviteId":"invite-code","chatId":"group","applicantUid":2,"status":"pending","createdAt":0}"#
+        let page = try JSONDecoder().decode(
+            InviteJoinRequestsPage.self,
+            from: Data(
+                #"{"requests":[\#(request),\#(request)],"nextCursor":"page2"}"#.utf8))
+        let initial = Task { await model.load() }
+        await api.waitForJoinRequestPage()
+        await api.finishJoinRequestPage(page)
+        await initial.value
+        XCTAssertEqual(model.rows.map(\.id), ["1"])
+        let refresh = Task { await model.load() }
+        await api.waitForJoinRequestPage()
+        await model.decide("1", .approve)
+        await api.finishJoinRequestPage(page)
+        await refresh.value
+        XCTAssertTrue(model.rows.isEmpty)
+        let next = Task { await model.load(more: true) }
+        await api.waitForJoinRequestPage()
+        model.invalidate()
+        await api.finishJoinRequestPage(page)
+        await next.value
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertNil(model.cursor)
+    }
+
+    func testInviteInboxDoesNotRestoreRemovedGroupsFromPendingSnapshot() async throws {
+        let response = try JSONDecoder().decode(
+            [PendingInviteChat].self,
+            from: Data(
+                #"[{"chatId":"42","chatName":"Lost","count":3},{"chatId":"43","chatName":"Kept","count":1}]"#
+                    .utf8))
+        var resume: CheckedContinuation<[PendingInviteChat], Never>?
+        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        let inbox = JoinRequestInbox {
+            await withCheckedContinuation {
+                resume = $0
+                signal.yield(())
+            }
+        }
+        inbox.setAccount(1)
+        inbox.acceptRole(.admin, chatID: "42")
+        inbox.acceptRole(.admin, chatID: "43")
+        inbox.setConnected(true)
+        var iterator = started.makeAsyncIterator()
+        _ = await iterator.next()
+        inbox.remove("42")
+        let (updates, received) = AsyncStream.makeStream(of: [String].self)
+        let observation = inbox.$chats.dropFirst().sink { chats in received.yield(chats.map(\.id)) }
+        defer { observation.cancel() }
+        resume?.resume(returning: response)
+        var values = updates.makeAsyncIterator()
+        let ids = await values.next()
+        XCTAssertEqual(ids, ["43"])
+        XCTAssertEqual(inbox.count(for: "42"), 0)
+        inbox.setAccount(2)
+        XCTAssertTrue(inbox.chats.isEmpty)
+        XCTAssertFalse(inbox.mayManage("43"))
+    }
+
+    func testManagedGroupHintsAreScopedToAccountAndServer() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let inbox = JoinRequestInbox(defaults: defaults, namespace: "server") { [] }
+        inbox.setAccount(1)
+        inbox.acceptRole(.admin, chatID: "42")
+        inbox.setAccount(2)
+        XCTAssertFalse(inbox.mayManage("42"))
+        inbox.setAccount(1)
+        XCTAssertTrue(inbox.mayManage("42"))
+        let other = JoinRequestInbox(defaults: defaults, namespace: "other") { [] }
+        other.setAccount(1)
+        XCTAssertFalse(other.mayManage("42"))
+        inbox.acceptRole(.member, chatID: "42")
+        inbox.setAccount(nil)
+        inbox.setAccount(1)
+        XCTAssertFalse(inbox.mayManage("42"))
+    }
+
+    func testInviteDraftDoesNotRouteAnyOfToAnOptionalGroup() throws {
+        var rules = GroupInviteRules()
+        rules.membership = true
+        rules.group = try JSONDecoder().decode(
+            SocialGroupSummary.self, from: Data(#"{"id":"42","name":"Other"}"#.utf8))
+        rules.matchAny = true
+        XCTAssertEqual(rules.requirement, .chatMembership(chatId: "42"))
+        XCTAssertEqual(rules.directGroupID, "42")
+        rules.readAccess = true
+        rules.medals = true
+        XCTAssertFalse(rules.isValid)
+        rules.medalIDs = [8, 3]
+        let conditions: [InviteRequirement] = [
+            .chatMembership(chatId: "42"), .minimumReadAccess(minimum: 0),
+            .medals(medalIds: [3, 8]),
+        ]
+        XCTAssertTrue(rules.isValid)
+        XCTAssertEqual(rules.requirement, .anyOf(rules: conditions))
+        XCTAssertNil(rules.directGroupID)
+        rules.matchAny = false
+        XCTAssertEqual(rules.requirement, .allOf(rules: conditions))
+        XCTAssertEqual(rules.directGroupID, "42")
+        rules.approval = true
+        rules.asksQuestion = true
+        rules.question = " \n "
+        XCTAssertFalse(rules.isValid)
+        rules.question = String(repeating: "e\u{301}", count: 50) + "x"
+        XCTAssertFalse(rules.isValid)
     }
 
     func testJoinPreviewDenialsNeverRedeemAndUsedMembersOpenWithoutWrite() async throws {
@@ -2169,6 +2342,118 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.currentUserProfile?.groupChatWriteRestricted, true)
         await store.refreshGroupChatWriteRestriction()
         XCTAssertEqual(store.currentUserProfile?.groupChatWriteRestricted, false)
+    }
+
+    func testMemberDirectoryReflectsRoleAndRemovalWithoutLosingItsCursor() async throws {
+        let api = FakeChatAPI(removeMemberResults: [.success(())])
+        await api.setConversationPageMetadata(
+            group: .init(
+                id: "group", myRole: .admin, kind: .group, speakingMode: .unrestricted,
+                mySpeakingMode: .unrestricted, effectiveSpeakingMode: .unrestricted))
+        await api.setMemberPage(
+            .init(
+                members: [
+                    .init(uid: 2, username: "Peer", role: .member, speakingMode: .readOnly),
+                    .init(uid: 3, role: .member, speakingMode: .unrestricted),
+                ], nextCursor: 3, canManageMembers: true))
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        _ = try await store.groupInfo(chatID: "group")
+        let directory = GroupMembersModel(chatID: "group", currentUserID: 1, store: store)
+        await directory.loadIfNeeded()
+        await store.applyRealtimeEvent(
+            .memberSpeakingModeChanged(
+                .init(
+                    chatId: "group", uid: 2, role: .admin, speakingMode: .unrestricted,
+                    groupSpeakingMode: .unrestricted, effectiveSpeakingMode: .unrestricted)),
+            currentUserID: 1)
+        XCTAssertEqual(
+            directory.members.first,
+            .init(
+                uid: 2, username: "Peer", role: .admin, speakingMode: .unrestricted))
+        try await store.removeGroupMember(chatID: "group", uid: 2, deleteMessages: nil)
+        XCTAssertEqual(directory.members.map(\.uid), [3])
+        XCTAssertEqual(directory.nextCursor, 3)
+    }
+
+    func testProfileMemberRequiresExactUIDAndRejectsLostAuthority() async throws {
+        let api = FakeChatAPI()
+        await api.setConversationPageMetadata(
+            group: .init(
+                id: "source", myRole: .admin, kind: .group, speakingMode: .repliesOnly,
+                mySpeakingMode: .unrestricted, effectiveSpeakingMode: .unrestricted))
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        _ = try await store.groupInfo(chatID: "source")
+        let next = MemberResponse(uid: 7, role: .member, speakingMode: .threadsOnly)
+        await api.setMemberPage(.init(members: [next], nextCursor: nil, canManageMembers: true))
+        let left = try await store.profileMember(chatID: "source", uid: 6)
+        XCTAssertNil(left, "A later UID is not the target member")
+        let current = try await store.profileMember(chatID: "source", uid: 7)
+        XCTAssertEqual(current, next)
+        let query = await api.lastMemberQuery
+        XCTAssertEqual(query, ListMembersQuery(limit: 1, after: 6))
+        XCTAssertEqual(
+            store.memberSpeakingModesByChatID["source"]?[7]?.effectiveSpeakingMode, .repliesOnly)
+        await api.setMemberPage(.init(members: [next], nextCursor: nil, canManageMembers: false))
+        let denied = try await store.profileMember(chatID: "source", uid: 7)
+        XCTAssertNil(denied)
+        XCTAssertEqual(store.groupInfoByChatID["source"]?.myRole, .member)
+        XCTAssertEqual(store.groupInfoByChatID["source"]?.effectiveSpeakingMode, .repliesOnly)
+    }
+
+    func testMemberRemovalDenialRevokesAdminAndFencesAnOlderGroupRead() async throws {
+        let api = FakeChatAPI(removeMemberResults: [
+            .failure(APIError.http(status: 403, body: Data()))
+        ])
+        let admin = GroupInfoResponse(
+            id: "group", myRole: .admin, kind: .group,
+            speakingMode: .readOnly, mySpeakingMode: .unrestricted,
+            effectiveSpeakingMode: .unrestricted,
+            membershipMessagePolicy: .init(visibility: .admins, canView: true))
+        await api.setConversationPageMetadata(group: admin)
+        let store = try inviteStore(api)
+        defer { store.reset() }
+        _ = try await store.groupInfo(chatID: "group")
+        await api.suspendNextPolicyGroupInfo()
+        let earlier = Task { try await store.groupInfo(chatID: "group") }
+        await api.waitForPolicyGroupInfo()
+        do {
+            try await store.removeGroupMember(chatID: "group", uid: 2, deleteMessages: .last24Hours)
+            XCTFail("The removal should be denied")
+        } catch APIError.http(status: 403, body: _) {}
+        await api.resumePolicyGroupInfo(with: admin)
+        let result = try await earlier.value
+        XCTAssertNil(result.myRole)
+        XCTAssertNil(result.effectiveSpeakingMode)
+        XCTAssertEqual(result.membershipMessagePolicy?.canView, false)
+        do {
+            try await store.removeGroupMember(chatID: "group", uid: 2, deleteMessages: .all)
+            XCTFail("Management must stay unavailable until authority is confirmed")
+        } catch GroupMembersActionError.notAuthorized {}
+    }
+
+    func testNotificationMenuRespectsPermanentMuteAndRestoresExplicitNotify() {
+        let now = Date(timeIntervalSince1970: 100)
+        let defaults = NotificationSettingsResponse(
+            muteGroupChatsByDefault: false, muteDirectChatsByDefault: false)
+        func chat(_ override: Bool?) -> ChatListItem {
+            .init(
+                id: "group", unreadCount: 0, mutedUntil: now.addingTimeInterval(30),
+                muteOverride: override, archived: false, kind: .group)
+        }
+        XCTAssertEqual(
+            ChatNotificationState(chat: chat(true), defaults: defaults, now: now), .muted)
+        XCTAssertEqual(
+            ChatNotificationState(chat: chat(nil), defaults: defaults, now: now), .temporary)
+        XCTAssertEqual(
+            ChatNotificationState(
+                chat: chat(nil), defaults: defaults, now: now.addingTimeInterval(30)), .on)
+        XCTAssertEqual(
+            ChatNotificationState.unmute(chat(false), defaults: defaults, now: now).mode,
+            .alwaysUnmuted)
+        XCTAssertEqual(
+            ChatNotificationState.unmute(chat(nil), defaults: defaults, now: now).mode, .inherit)
     }
 
     func testSpeakingEventsAndMutationsFenceLateGroupInfoResponses() async throws {
@@ -4631,6 +4916,37 @@ final class ChatStoreTests: XCTestCase {
         await queue.deactivate()
     }
 
+    func testOversizedTextRetainsDraftUntilOneThreadFileIsQueuedWithTheReply() async throws {
+        let h = try await openDraftHarness()
+        let reply = try TimelineTestFixtures.message(id: 12, at: 0).replyPreview
+        let body = String(repeating: "茶", count: 21846)
+        let wire = "  **Title**\n@[uid:123]\n" + body + "\n"
+        let visible = "  **Title**\n@Ada\n" + body + "\n"
+        h.store.drafts.setDraftText("other draft", chatID: "chat")
+        h.store.drafts.setDraftText(wire, chatID: "chat", threadID: "12")
+        h.store.drafts.setDraftReply(reply, chatID: "chat", threadID: "12")
+        let rejected = await h.store.drafts.submitDraft(chatID: "chat", threadID: "12")
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(h.store.drafts.draftText(chatID: "chat", threadID: "12"), wire)
+        XCTAssertFalse(h.store.drafts.draftSaveFailed)
+        let sent = await h.store.drafts.submitDraft(
+            chatID: "chat", threadID: "12", text: wire, textFile: (visible, "Title.txt"))
+        XCTAssertTrue(sent)
+        let items = h.queue.pendingMessages(chatID: "chat", threadID: "12")
+        XCTAssertEqual(items.map(\.messageType), [.file])
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.replyToMessage?.id, reply.id)
+        XCTAssertEqual(item.text, "")
+        let file = try XCTUnwrap(item.attachments.first)
+        XCTAssertEqual(file.fileName, "Title.txt")
+        XCTAssertEqual(file.mimeType, "text/plain")
+        XCTAssertEqual(
+            try Data(contentsOf: URL(fileURLWithPath: file.sourcePath)), Data(visible.utf8))
+        XCTAssertNil(h.store.drafts.draftReply(chatID: "chat", threadID: "12"))
+        XCTAssertEqual(h.store.drafts.draftText(chatID: "chat", threadID: "12"), "")
+        XCTAssertEqual(h.store.drafts.draftText(chatID: "chat"), "other draft")
+    }
+
     func testTypingBeforeStorageRestorationIsNotOverwritten() async throws {
         let api = FakeChatAPI()
         let queue = testOutgoingQueue(apiClient: api)
@@ -4827,6 +5143,41 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(canceled.first?.draft.text, "keep text")
     }
 
+    func testReplyRefreshUsesLiveEditsAndOnlyRedactsCoveredGaps() async throws {
+        let h = try await openDraftHarness()
+        let key = ConversationKey(chatID: "chat")
+        let target = try TimelineTestFixtures.message(id: 5, at: 1, text: "original")
+        let edited = target.replacingMessageText("updated")
+        h.store.drafts.setDraftText("keep", chatID: "chat")
+        h.store.drafts.setDraftReply(target.replyPreview, chatID: "chat")
+        await h.store.applyRealtimeEvent(.messageUpdated(edited), currentUserID: 1)
+        XCTAssertEqual(h.store.drafts.draftReply(chatID: "chat"), edited.replyPreview)
+        let first = try TimelineTestFixtures.message(id: 4, at: 0)
+        let last = try TimelineTestFixtures.message(id: 6, at: 2)
+        var window = TimelineWindow()
+        let page = ListMessagesResponse(messages: [last], olderCursor: last.id)
+        window.replace(with: page)
+        h.store.drafts.reconcileReply(.recovered(page, query: .init(), window: window), key: key)
+        XCTAssertEqual(h.store.drafts.draftReply(chatID: "chat"), edited.replyPreview)
+        let gap = ListMessagesResponse(
+            messages: [first, last], olderCursor: first.id, newerCursor: last.id)
+        window.replace(with: gap)
+        let change = TimelineTargetChange.recovered(gap, query: .init(), window: window)
+        h.store.drafts.reconcileReply(change, key: key)
+        await h.store.applyRealtimeEvent(.messageUpdated(target), currentUserID: 1)
+        XCTAssertEqual(
+            h.store.drafts.draftReply(chatID: "chat"), edited.replyPreview.redactedForDeletion())
+        XCTAssertEqual(h.store.drafts.draftText(chatID: "chat"), "keep")
+        if case .unchanged = change.resolve(MessageID(7)) {
+        } else {
+            XCTFail("Newer selection must survive")
+        }
+        if case .unchanged = change.resolve(MessageID(3)) {
+        } else {
+            XCTFail("Older selection must survive")
+        }
+    }
+
     func testDeletedReplyTargetsStayRedactedAfterOutboxRefresh() async throws {
         let h = try await openDraftHarness()
         let target = try TimelineTestFixtures.message(id: 1, at: 0, text: "private content")
@@ -4926,6 +5277,15 @@ final class ChatStoreTests: XCTestCase {
         defer { model.stop() }
         try await chooseForwardDestination(.conversation(destination), in: model)
         XCTAssertTrue(h.queue.pendingMessages(chatID: "chat").isEmpty)
+
+        model.comment = String(repeating: "é", count: 32769)
+        model.send { XCTFail("An oversized comment cannot begin forwarding") }
+        XCTAssertEqual(model.lengthPrompt?.oversized, true)
+        XCTAssertNil(model.lengthPrompt?.fileName)
+        XCTAssertFalse(model.isSubmitting)
+        XCTAssertFalse(model.commentBlocked)
+        model.comment = ""
+        XCTAssertNil(model.lengthPrompt)
 
         let completed = expectation(description: "Explicit forward is server-confirmed")
         var completionCount = 0
@@ -7217,6 +7577,78 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     }
     private var bulkDeleteResults: [Result<BulkDeletedPayload, Error>] = []
     private var bulkDeleteIDs: [[MessageID]] = []
+    private var pendingJoinRequestPage: CheckedContinuation<InviteJoinRequestsPage, Never>?
+    private var pageRequested: CheckedContinuation<Void, Never>?
+
+    func listInviteJoinRequests(chatID: String, after: String?) async throws
+        -> InviteJoinRequestsPage
+    {
+        await withCheckedContinuation {
+            pendingJoinRequestPage = $0
+            pageRequested?.resume()
+            pageRequested = nil
+        }
+    }
+
+    func waitForJoinRequestPage() async {
+        if pendingJoinRequestPage != nil { return }
+        await withCheckedContinuation { pageRequested = $0 }
+    }
+
+    func finishJoinRequestPage(_ page: InviteJoinRequestsPage) {
+        pendingJoinRequestPage?.resume(returning: page)
+        pendingJoinRequestPage = nil
+    }
+
+    func decideInviteJoinRequest(id: String, decision: InviteJoinRequestDecision) async throws
+        -> InviteJoinRequest
+    {
+        try JSONDecoder().decode(
+            InviteJoinRequest.self,
+            from: Data(
+                #"{"id":"\#(id)","inviteId":"invite-code","chatId":"group","applicantUid":2,"status":"approved","createdAt":0}"#
+                    .utf8))
+    }
+
+    private var inviteCardCodes: [String] = []
+    private var pendingInviteCards: [Int: CheckedContinuation<GroupInfoResponse, Error>] = [:]
+    private var inviteCardObservers: [Int: CheckedContinuation<Void, Never>] = [:]
+    private(set) var inviteApplications: [String?] = []
+
+    func groupInviteCard(code: String) async throws -> GroupInviteCard {
+        let index = inviteCardCodes.count
+        inviteCardCodes.append(code)
+        let chat: GroupInfoResponse = try await withCheckedThrowingContinuation {
+            pendingInviteCards[index] = $0
+            for count in inviteCardObservers.keys.filter({ $0 <= inviteCardCodes.count }) {
+                inviteCardObservers.removeValue(forKey: count)?.resume()
+            }
+        }
+        return try JSONDecoder().decode(GroupInviteCard.self, from: JSONEncoder().encode(chat))
+    }
+
+    func waitForInviteCardRequests(_ count: Int) async {
+        if inviteCardCodes.count >= count { return }
+        await withCheckedContinuation { inviteCardObservers[count] = $0 }
+    }
+
+    func finishInviteCard(_ index: Int, with result: Result<GroupInfoResponse, Error>) {
+        pendingInviteCards.removeValue(forKey: index)?.resume(with: result)
+    }
+
+    func recordedInviteCardCodes() -> [String] { inviteCardCodes }
+
+    func applyForGroupInvite(code: String, verificationMessage: String?) async throws
+        -> InviteJoinRequest
+    {
+        inviteApplications.append(verificationMessage)
+        return try JSONDecoder().decode(
+            InviteJoinRequest.self,
+            from: Data(
+                #"{"id":"1","inviteId":"invite-code","chatId":"group","applicantUid":1,"status":"pending","createdAt":0}"#
+                    .utf8))
+    }
+
     private var invitePreviewCodes: [String] = []
     private var inviteRedeemCodes: [String] = []
     private var pendingInvitePreviews: [Int: CheckedContinuation<GroupInvitePreview, Error>] = [:]
@@ -7809,13 +8241,20 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
         }
         return group
     }
+    private var memberPage: ListMembersResponse?
+    private(set) var lastMemberQuery: ListMembersQuery?
+    func setMemberPage(_ page: ListMembersResponse) { memberPage = page }
     func listMembers(chatID: String, query: ListMembersQuery) async throws -> ListMembersResponse {
-        throw APIError.unavailable
+        lastMemberQuery = query
+        guard let memberPage else { throw APIError.unavailable }
+        return memberPage
     }
     func updateGroupMemberRole(chatID: String, uid: Int32, role: GroupRole) async throws
         -> MemberResponse
     { throw APIError.unavailable }
-    func removeGroupMember(chatID: String, uid: Int32) async throws {
+    func removeGroupMember(chatID: String, uid: Int32, deleteMessages: MemberMessageRecall?)
+        async throws
+    {
         guard !removeMemberResults.isEmpty else { throw APIError.unavailable }
         try removeMemberResults.removeFirst().get()
     }
@@ -7927,7 +8366,7 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     private var favoriteStickerContinuations: [Int: CheckedContinuation<Void, Error>] = [:]
     private var favoriteStickerObservers: [Int: CheckedContinuation<Void, Never>] = [:]
     private var messageStickerRequests:
-        [(packID: String, chatID: String, messageID: MessageID, emoji: String, name: String?)] = []
+        [(packID: String, chatID: String, messageID: MessageID, emoji: String?, name: String?)] = []
     private var messageStickerContinuations:
         [Int: CheckedContinuation<MessageStickerResponse, Error>] = [:]
     private var messageStickerObservers: [Int: CheckedContinuation<Void, Never>] = [:]
@@ -7936,7 +8375,7 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     private var stickerUploadObserver: CheckedContinuation<Void, Never>?
 
     func uploadStickerToPack(
-        id: String, upload: StickerUpload, emoji: String, name: String?, description: String?
+        id: String, upload: StickerUpload, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse {
         stickerUploadRequests.append(id)
         return try await withCheckedThrowingContinuation {
@@ -8015,7 +8454,7 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     }
 
     func createStickerFromMessage(
-        packID: String, chatID: String, messageID: MessageID, emoji: String, name: String?
+        packID: String, chatID: String, messageID: MessageID, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse {
         let index = messageStickerRequests.count
         messageStickerRequests.append((packID, chatID, messageID, emoji, name))
@@ -8044,7 +8483,7 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     }
 
     func recordedMessageStickerRequests()
-        -> [(packID: String, chatID: String, messageID: MessageID, emoji: String, name: String?)]
+        -> [(packID: String, chatID: String, messageID: MessageID, emoji: String?, name: String?)]
     {
         messageStickerRequests
     }
@@ -8062,7 +8501,9 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
         stickerPackSnapshots[pack.id] = StickerPackDetailResponse(pack: pack, stickers: [])
         return pack
     }
-    func updateStickerPack(id: String, name: String?, description: String?) async throws
+    func updateStickerPack(
+        id: String, name: String?, description: String?, visibility: StickerPackVisibility?
+    ) async throws
         -> StickerPackSummary
     { throw APIError.unavailable }
     func deleteStickerPack(id: String) async throws { throw APIError.unavailable }

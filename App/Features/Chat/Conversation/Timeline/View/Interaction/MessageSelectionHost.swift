@@ -33,6 +33,18 @@ struct MessageSelectionHost<Content: View>: View {
 
     var body: some View {
         content(routedActions)
+            .onReceive(model.targetChanges) { change in
+                guard !selected.isEmpty else { return }
+                for id in selected.keys {
+                    switch change.resolve(id) {
+                    case .unchanged: continue
+                    case .deleted: selected.removeValue(forKey: id)
+                    case .updated(let message):
+                        selected[id] = model.canSelectMessage(message) ? message : nil
+                    }
+                }
+                synchronizeRange()
+            }
             .onChange(of: model.rows) { _, _ in reconcile() }
             .onChange(of: model.knownDeletedMessageIDs) { _, _ in reconcile() }
             .onChange(of: actions.isSelectionBusy) { _, _ in synchronizeRange() }
@@ -75,7 +87,10 @@ struct MessageSelectionHost<Content: View>: View {
     }
 
     private func reconcile() {
-        selected = selected.filter { !model.knownDeletedMessageIDs.contains($0.key) }
+        guard !selected.isEmpty else { return }
+        for (id, message) in selected where !model.canSelectMessage(message) {
+            selected.removeValue(forKey: id)
+        }
         for case .message(let row) in model.rows {
             guard let message = row.entry.remoteMessage, selected[message.id] != nil else {
                 continue

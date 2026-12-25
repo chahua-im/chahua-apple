@@ -118,27 +118,25 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
     }
 
     public func createStickerFromMessage(
-        packID: String, chatID: String, messageID: MessageID, emoji: String, name: String?
+        packID: String, chatID: String, messageID: MessageID, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse {
-        let generation = sessionGeneration
-        guard sessionAuthorized else { throw CancellationError() }
-        if let refreshTask { _ = try await refreshTask.value }
-        try checkSession(generation)
-        guard let token, !token.isEmpty else { throw APIError.invalidToken }
-        let socket = session.webSocketTask(with: try webSocketRequest())
-        do {
-            let sticker: MessageStickerResponse = try await SessionRPC.call(
-                socket: socket, token: token, appVersion: configuration.appVersion,
-                method: "stickers.createFromMessage",
-                params: CreateMessageStickerParams(
-                    packId: packID, chatId: chatID, messageId: messageID, emoji: emoji, name: name),
-                timeout: configuration.requestTimeout)
-            try checkSession(generation)
-            return sticker
-        } catch {
-            try checkSession(generation)
-            throw error
-        }
+        try await sessionRPC(
+            "stickers.createFromMessage",
+            params: CreateMessageStickerParams(
+                packId: packID, chatId: chatID, messageId: messageID, emoji: emoji, name: name))
+    }
+
+    public func searchStickers(query: String, emojis: [String], limit: Int, offset: Int)
+        async throws -> StickerSearchResponse
+    {
+        try await sessionRPC(
+            "stickers.search",
+            params: StickerSearchParams(
+                q: query, emojis: emojis, limit: limit, offset: offset))
+    }
+
+    public func stickerSearchShortcuts() async throws -> StickerSearchShortcutsResponse {
+        try await sessionRPC("stickers.searchShortcuts", params: [String: String]())
     }
 
     public func sendForward(_ params: SendForwardParams) async throws -> SendForwardResponse {
@@ -185,6 +183,12 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         }
     }
 
+    private struct InviteCardParams: Encodable, Sendable { let inviteCode: String }
+
+    public func groupInviteCard(code: String) async throws -> GroupInviteCard {
+        try await sessionRPC("invites.getCard", params: InviteCardParams(inviteCode: code))
+    }
+
     private struct UserProfileParams: Encodable, Sendable { let uid: Int32 }
     private struct PrivacyKindParams: Encodable, Sendable { let kind: PrivacyExceptionKind }
     private struct PrivacyEmptyParams: Encodable, Sendable {}
@@ -208,8 +212,15 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         let packId: String
         let chatId: String
         let messageId: MessageID
-        let emoji: String
+        let emoji: String?
         let name: String?
+    }
+
+    private struct StickerSearchParams: Encodable, Sendable {
+        let q: String
+        let emojis: [String]
+        let limit: Int
+        let offset: Int
     }
 
     private func webSocketRequest() throws -> URLRequest {

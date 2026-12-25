@@ -70,6 +70,28 @@ nonisolated final class AppDiagnostics: Sendable {
         }
     }
 
+    func jsonReport(version: String, build: String, platform: String, at date: Date = .now) throws
+        -> Data
+    {
+        struct Report: Encodable {
+            let generatedAt: String
+            let version: String
+            let build: String
+            let platform: String
+            let events: [String]
+        }
+        let events = buffer.withLock { buffer in
+            buffer.trim(before: .now - maxAge, to: maxBytes)
+            return buffer.entries.map { String($0.line.dropLast()) }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(
+            Report(
+                generatedAt: date.formatted(Self.timestampStyle),
+                version: version, build: build, platform: platform, events: events))
+    }
+
     static func failure(_ error: Error) -> String {
         switch error {
         case is CancellationError: "cancelled"

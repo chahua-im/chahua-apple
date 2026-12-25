@@ -1,6 +1,33 @@
 import ChahuaAPI
 import Foundation
 
+/// Direct browser routes use decimal IDs, unlike compact message permalinks.
+struct ChatPermalink: Equatable {
+    let chatID: String
+    let threadID: MessageID?
+
+    init?(url: URL) {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count == 3 || parts.count == 5, parts[0] == "chats", parts[1] == "chat",
+            let chat = Self.id(parts[2])
+        else { return nil }
+        chatID = String(chat)
+        if parts.count == 5 {
+            guard parts[3] == "thread", let root = Self.id(parts[4]) else { return nil }
+            threadID = MessageID(root)
+        } else {
+            threadID = nil
+        }
+    }
+
+    private static func id(_ value: String) -> UInt64? {
+        guard value.utf8.allSatisfy({ (48...57).contains($0) }),
+            let number = Int64(value), number > 0
+        else { return nil }
+        return UInt64(number)
+    }
+}
+
 /// The PWA `/m/:encoded` wire format: two unsigned 64-bit IDs in network byte order.
 /// A reply's thread is resolved from its authoritative message, never encoded separately.
 struct MessagePermalink: Hashable, Sendable {

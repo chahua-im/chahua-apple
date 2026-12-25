@@ -27,6 +27,13 @@ struct MessageImageItem: Identifiable, Hashable {
         }
     }
 
+    init(_ attachment: LocalOutgoingAttachment) {
+        self.init(
+            id: attachment.id, url: URL(fileURLWithPath: attachment.uploadPath),
+            contentType: attachment.mimeType, fileName: attachment.fileName,
+            width: attachment.width, height: attachment.height)
+    }
+
     var isVideo: Bool { contentType.lowercased().hasPrefix("video/") }
     var isImage: Bool { contentType.lowercased().hasPrefix("image/") }
 }
@@ -76,6 +83,13 @@ struct MessageImageGallery: Identifiable {
         }
     }
 
+    init?(attachments: [LocalOutgoingAttachment], selectedID: String) {
+        let items = attachments.compactMap { attachment in
+            attachment.isFile ? nil : MessageImageItem(attachment)
+        }
+        self.init(messageID: selectedID, items: items, selectedID: selectedID)
+    }
+
     init?(entry: ConversationTimelineEntry, attachmentIndex: Int) {
         let items: [MessageImageItem]
         let messageID: String
@@ -95,10 +109,7 @@ struct MessageImageGallery: Identifiable {
         items = entry.mediaAttachments.map {
             switch $0 {
             case .local(let attachment):
-                MessageImageItem(
-                    id: attachment.id, url: URL(fileURLWithPath: attachment.uploadPath),
-                    contentType: attachment.mimeType, fileName: attachment.fileName,
-                    width: attachment.width, height: attachment.height)
+                MessageImageItem(attachment)
             case .server(let attachment):
                 MessageImageItem(
                     id: attachment.id, url: URL(string: attachment.url),

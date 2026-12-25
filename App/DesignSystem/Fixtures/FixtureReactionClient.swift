@@ -9,7 +9,7 @@
         var failNextMutation = false
 
         func createStickerFromMessage(
-            packID: String, chatID: String, messageID: MessageID, emoji: String, name: String?
+            packID: String, chatID: String, messageID: MessageID, emoji: String?, name: String?
         ) async throws -> MessageStickerResponse { throw Failure.unexpectedOperation }
 
         func unreadMentions(chatID: String, threadID: MessageID?) async throws
@@ -176,12 +176,14 @@
         {
             throw Failure.unexpectedOperation
         }
-        func updateStickerPack(id: String, name: String?, description: String?) async throws
+        func updateStickerPack(
+            id: String, name: String?, description: String?, visibility: StickerPackVisibility?
+        ) async throws
             -> StickerPackSummary
         { throw Failure.unexpectedOperation }
         func deleteStickerPack(id: String) async throws { throw Failure.unexpectedOperation }
         func uploadStickerToPack(
-            id: String, upload: StickerUpload, emoji: String, name: String?, description: String?
+            id: String, upload: StickerUpload, emoji: String?, name: String?
         ) async throws -> MessageStickerResponse { throw Failure.unexpectedOperation }
         func removeStickerFromPack(id: String, stickerID: String) async throws {
             throw Failure.unexpectedOperation
@@ -244,7 +246,9 @@
         func updateGroupMemberRole(chatID: String, uid: Int32, role: GroupRole) async throws
             -> MemberResponse
         { throw Failure.unexpectedOperation }
-        func removeGroupMember(chatID: String, uid: Int32) async throws {
+        func removeGroupMember(chatID: String, uid: Int32, deleteMessages: MemberMessageRecall?)
+            async throws
+        {
             throw Failure.unexpectedOperation
         }
         func friendRelationship(peerUID: Int32) async throws -> FriendRelationshipResponse {

@@ -976,8 +976,19 @@ final class ConversationTimelineModelTests: XCTestCase {
         XCTAssertEqual(remoteMessages(model).map(\.message), ["root", "other sender"])
         XCTAssertEqual(source.store.pending(chatID: "chat", threadID: "1"), [pending])
 
+        model.toggleDisplayOption(for: delivered.timelineStableKey, .text)
+        model.toggleDisplayOption(for: delivered.timelineStableKey, .codeWrapping(0))
+        model.toggleDisplayOption(for: delivered.timelineStableKey, .files)
+        XCTAssertFalse(model.state.live.followsLatest)
         source.store.replacePending(
             chatID: "chat", threadID: "1", with: [], acknowledging: delivered)
+        XCTAssertEqual(
+            model.rows.last?.displayOptions,
+            TimelineMessageDisplayOptions(
+                textExpanded: true, filesExpanded: true, unwrappedCodeBlocks: [0]))
+        XCTAssertEqual(
+            model.rows.first(where: { $0.messageID == otherSender.id })?.displayOptions,
+            TimelineMessageDisplayOptions())
         XCTAssertEqual(model.rows.compactMap(\.stableMessageKey), keys)
         XCTAssertEqual(
             remoteMessages(model).map(\.message), ["root", "other sender", "server copy"])
@@ -1174,6 +1185,8 @@ final class ConversationTimelineModelTests: XCTestCase {
         await model.jumpToMessage(MessageID(11))
         XCTAssertEqual(source.queries.count, 1)
         XCTAssertFalse(model.state.live.followsLatest)
+        XCTAssertEqual(
+            model.rows.first { $0.messageID == MessageID(11) }?.displayOptions?.textExpanded, true)
         XCTAssertEqual(
             model.updates.value.pendingScroll?.intent,
             .reveal(
@@ -1569,6 +1582,24 @@ final class ConversationTimelineModelTests: XCTestCase {
         XCTAssertEqual(updates.value.last?.pendingScroll?.intent, .bottom(animated: false))
     }
 
+    func testResumeSkipsRecalledAnchorWithoutHighlightingOrShowingMissingLinkError() async throws {
+        let first = try TimelineTestFixtures.message(id: 1, at: 1)
+        let removed = try TimelineTestFixtures.message(id: 2, at: 2).redactedForDeletion()
+        let next = try TimelineTestFixtures.message(id: 3, at: 3)
+        for (page, expected) in [([first, removed, next], next), ([first, removed], first)] {
+            let (model, source, _) = try makeModel(pages: [
+                .success(try TimelineTestFixtures.page(page))
+            ])
+            await model.open(position: .resume(removed.id))
+            XCTAssertEqual(source.queries.map(\.around), [removed.id])
+            XCTAssertNil(model.state.repositionFailure)
+            XCTAssertEqual(
+                model.updates.value.pendingScroll?.intent,
+                .reveal(.message(expected.timelineStableKey), animated: false, highlight: false))
+            model.close()
+        }
+    }
+
     func testInitialMissingOrRecalledTargetFallsBackToLatestMessages() async throws {
         let recalled = try TimelineTestFixtures.message(id: 404, at: 4).redactedForDeletion()
         let missingPages: [Result<ListMessagesResponse, Error>] = [
@@ -1911,6 +1942,46 @@ final class ConversationTimelineModelTests: XCTestCase {
         await recovering.value
         XCTAssertEqual(source.queries.count, 1)
         XCTAssertEqual(remoteMessages(model).map(\.id), [MessageID(1)])
+    }
+
+    func testThreadNoticesFoldUpdateAndLoseNavigationWhenLastReplyDisappears() async throws {
+        let root = try TimelineTestFixtures.message(id: 1, at: 1).replacingThreadReplyCount(2)
+        let notices = try (2...4).map { index in
+            try TimelineTestFixtures.message(
+                id: UInt64(index), at: index, type: .system,
+                fields: [
+                    "systemKind": "thread_revived",
+                    "systemLinks": ["messageId": "1", "threadIntervalDays": 8],
+                ]
+            )
+            .updatingThreadTarget(root.replyPreview)
+        }
+        let (model, source, _) = try makeModel(pages: [
+            .success(try TimelineTestFixtures.page(notices))
+        ])
+        await model.open()
+        func card() throws -> ThreadNoticeRun {
+            try XCTUnwrap(
+                model.rows.compactMap { row -> ThreadNoticeRun? in
+                    guard case .message(let message) = row else { return nil }
+                    return message.discussions
+                }.first)
+        }
+        let folded = try card()
+        XCTAssertEqual(folded.ids, notices.map(\.id))
+        XCTAssertEqual(folded.visible.map(\.days), [8, 8])
+        model.toggleDisplayOption(for: folded.key, .discussions)
+        source.store.apply(.messageUpdated(root.replacingMessageText("edited")))
+        XCTAssertEqual(
+            try card().visible.map { $0.preview?.message }, ["edited", "edited", "edited"])
+        source.store.apply(.messageDeleted(root.redactedForDeletion()))
+        XCTAssertEqual(try card().visible.first?.rootID, root.id)
+        XCTAssertEqual(try card().visible.first?.preview?.isDeleted, true)
+        source.store.apply(.messagesBulkDeleted(.init(chatId: "chat", messageIds: [root.id])))
+        let gone = try card()
+        XCTAssertEqual(gone.ids, folded.ids)
+        XCTAssertTrue(gone.visible.allSatisfy { $0.rootID == nil })
+        XCTAssertFalse(TimelineSystemMessageContent(discussions: gone).text.contains("edited"))
     }
 
     func testThreadScopeFiltersHTTPAndLiveRepliesWithoutLosingRootMetadata() async throws {
@@ -2684,6 +2755,22 @@ final class ConversationTimelineModelTests: XCTestCase {
         model.close()
     }
 
+    func testArrivalsFollowInVisibleUnfocusedWindowOnlyWhenAllowed() async throws {
+        for (visible, pause, expected) in [
+            (true, false, true), (true, true, false), (false, false, false),
+        ] {
+            let (model, source, _) = try makeModel(pages: [.success(try livePage(ids: 1...2))])
+            model.updateDisplay(.init(pauseFollowingOnBlur: pause))
+            await model.open()
+            reportVisible([MessageID(2)], to: model, distanceToBottom: 0)
+            model.updateWindowVisibility(visible: visible, focused: false)
+            source.store.apply(.message(try TimelineTestFixtures.message(id: 3, at: 3)))
+            await source.drain()
+            XCTAssertEqual(model.state.live.followsLatest, expected)
+            model.close()
+        }
+    }
+
     func testReadFailureRetriesOnLeaveWithoutLooping() async throws {
         var marked: [MessageID] = []
         let (model, source, _) = try makeModel(
@@ -2894,6 +2981,23 @@ final class ConversationTimelineModelTests: XCTestCase {
         chat.close()
         await source.drain()
         XCTAssertEqual(marked, [MessageID(1), MessageID(3), MessageID(4)])
+    }
+
+    func testRecallFallsBackOnlyToAnObservedEndWhenLeaving() async throws {
+        var marked = [MessageID]()
+        let (model, source, _) = try makeModel(
+            pages: [.success(try livePage(ids: 1...6))], markRead: { marked.append($0) })
+        model.updateReadState(unreadCount: 5, lastReadMessageID: MessageID(1))
+        model.setReadTrackingActive(true)
+        await model.open()
+        reportVisible([MessageID(2), MessageID(3), MessageID(4)], to: model)
+        reportVisible([MessageID(2)], to: model)
+        source.store.apply(
+            .messageDeleted(try TimelineTestFixtures.message(id: 4, at: 4).redactedForDeletion()))
+        XCTAssertEqual(model.jumpUnreadCount, 2)
+        model.close()
+        await source.drain()
+        XCTAssertEqual(marked, [MessageID(3)])
     }
 
     func testDeletedPendingTargetIsNotFlushedOnLeave() async throws {
@@ -3545,6 +3649,26 @@ final class ConversationTimelineModelTests: XCTestCase {
         model.close()
     }
 
+    func testReconnectReplacesStaleMentionAndReactionSnapshots() async throws {
+        var ids = [MessageID(1), MessageID(2)]
+        let (model, source, _) = try makeModel(
+            pages: [.success(try livePage(ids: 1...3))],
+            fetchUnreadMentions: { _ in .init(messageIds: ids) },
+            fetchUnreadReactions: { _, _ in .init(messageIds: ids, readThrough: "snapshot") })
+        await model.open()
+        model.setReadTrackingActive(true)
+        await source.drain()
+        XCTAssertEqual(model.unreadMentionJumpCount, 2)
+        XCTAssertEqual(model.unreadReactionJumpCount, 2)
+        ids = [MessageID(3)]
+        model.setRealtimeStatus(.reconnecting)
+        model.setRealtimeStatus(.connected)
+        await source.drain()
+        XCTAssertEqual(model.unreadMentionJumpCount, 1)
+        XCTAssertEqual(model.unreadReactionJumpCount, 1)
+        model.close()
+    }
+
     func testReconnectDiscardsInFlightDeltaAndRearmsPreviouslyViewedMessage() async throws {
         let held = expectation(description: "Delta held")
         let refreshed = expectation(description: "Full reconnect snapshot accepted")
@@ -3584,6 +3708,78 @@ final class ConversationTimelineModelTests: XCTestCase {
         await source.drain()
         XCTAssertEqual(afters.last!, "accepted", "An obsolete delta never advances the boundary.")
         model.close()
+    }
+
+    func testBlockedGroupActivityKeepsMixedReactionsAndSkipsKnownBlockedSenders() async throws {
+        let page = try TimelineTestFixtures.page([
+            TimelineTestFixtures.message(
+                id: 1, senderID: 2, at: 1,
+                fields: ["reactions": [["emoji": "like", "count": 1, "reactors": [["uid": 2]]]]]),
+            TimelineTestFixtures.message(
+                id: 2, senderID: 3, at: 2,
+                fields: ["reactions": [["emoji": "like", "count": 3, "reactors": [["uid": 2]]]]]),
+        ])
+        let ids = [MessageID(1), MessageID(2)]
+        let (model, source, _) = try makeModel(
+            pages: [.success(page)],
+            fetchUnreadMentions: { _ in .init(messageIds: ids) },
+            fetchUnreadReactions: { _, _ in .init(messageIds: ids, readThrough: "a") })
+        model.updateDisplay(.init(hideBlockedGroupMessages: true, blockedGroupUsers: [2]))
+        await model.open()
+        model.setReadTrackingActive(true)
+        await source.drain()
+        XCTAssertEqual(model.unreadReactionJumpCount, 1)
+        XCTAssertEqual(model.unreadMentionJumpCount, 1)
+        XCTAssertEqual(remoteMessages(model).last?.reactions.first?.count, 2)
+        await model.jumpToNextReaction()
+        XCTAssertEqual(
+            model.updates.value.pendingScroll?.intent,
+            .reaction(.message(page.messages[1].timelineStableKey), animated: true, highlight: true)
+        )
+        model.updateDisplay(.init())
+        XCTAssertEqual(model.unreadReactionJumpCount, 2)
+        XCTAssertEqual(remoteMessages(model).last?.reactions.first?.count, 3)
+        model.close()
+    }
+
+    func testLocalBadgeAdvancesOnlyForVisibleEndsBeforeReadSubmission() async throws {
+        let (model, _, _) = try makeModel(
+            pages: [.success(try livePage(ids: 1...6))],
+            markRead: { _ in XCTFail("Historical ends must wait for a pause") })
+        model.updateReadState(unreadCount: 5, lastReadMessageID: MessageID(1))
+        await model.open()
+        model.setReadTrackingActive(true)
+        reportVisible(
+            [MessageID(2), MessageID(3), MessageID(4)], to: model,
+            visibleEnds: [MessageID(2), MessageID(3)])
+        XCTAssertEqual(model.jumpUnreadCount, 3)
+        reportVisible([MessageID(2)], to: model)
+        XCTAssertEqual(model.jumpUnreadCount, 3)
+        model.resetReadWatermark(to: MessageID(1))
+        XCTAssertEqual(model.jumpUnreadCount, 5)
+        model.close()
+    }
+
+    func testUnreadCoverageDoesNotSubtractFromCappedPartialHistory() throws {
+        var window = TimelineWindow()
+        window.replace(with: try historyPage(ids: 1...110, newerCursor: MessageID(110)))
+        var progress = TimelineUnreadProgress()
+        progress.observe(MessageID(100))
+        progress.update(window, revision: 1, root: nil, deleted: [])
+        XCTAssertEqual(progress.remaining(1000, after: nil), 1000)
+        XCTAssertTrue(progress.needsFlush(after: nil))
+        progress.submitted(MessageID(100))
+        XCTAssertFalse(progress.needsFlush(after: nil))
+        window.replace(with: try livePage(ids: 95...110))
+        progress.update(window, revision: 2, root: nil, deleted: [])
+        XCTAssertEqual(progress.remaining(1000, after: MessageID(1)), 10)
+        progress.includeArrival(MessageID(111))
+        progress.includeArrival(MessageID(111))
+        XCTAssertEqual(progress.remaining(1000, after: MessageID(1)), 11)
+        progress.observe(MessageID(104))
+        progress.recall([MessageID(104)])
+        XCTAssertEqual(progress.through, MessageID(100))
+        XCTAssertEqual(progress.remaining(1000, after: MessageID(1)), 10)
     }
 
     func testReactionJumpRetainsTargetUntilRegionDwellAndSkipsMissingReactionRegion() async throws {

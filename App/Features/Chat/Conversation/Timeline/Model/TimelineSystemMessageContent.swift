@@ -11,6 +11,10 @@ import SwiftUI
 struct TimelineSystemMessageContent: Hashable {
     enum Target: Hashable {
         case profile(Int32)
+        case blocked(BlockedMessageRun)
+        case blockedThread(MessageID)
+        case discussion(MessageID)
+        case toggleDiscussions(ConversationMessageStableKey)
         case message(MessageID)
     }
 
@@ -138,6 +142,10 @@ extension TimelineBubbleActions {
     func openSystemTarget(_ target: TimelineSystemMessageContent.Target) {
         switch target {
         case .profile(let uid): openMention?(uid)
+        case .blocked(let run): toggleBlockedGroup?(run)
+        case .blockedThread(let id): openThread?(id)
+        case .discussion(let id): openThread?(id)
+        case .toggleDiscussions(let key): toggleDisplayOption?(key, .discussions)
         case .message(let id): openSystemMessage?(id)
         }
     }

@@ -16,6 +16,7 @@ struct UserProfileView: View {
     // Modal owners clear their own selection; NavigationStack's dismiss can target a push instead.
     var onClose: (() -> Void)? = nil
     var requestContext: FriendRequestProfileContext? = nil
+    let sourceGroupID: String?
     let onOpenChat: (ChatListItem) -> Void
 
     @State private var user: MemberSummary?
@@ -37,6 +38,7 @@ struct UserProfileView: View {
         uid: Int32, currentUserID: Int32, store: ChatStore,
         onClose: (() -> Void)? = nil,
         requestContext: FriendRequestProfileContext? = nil,
+        sourceGroupID: String? = nil,
         onOpenChat: @escaping (ChatListItem) -> Void
     ) {
         self.uid = uid
@@ -44,6 +46,7 @@ struct UserProfileView: View {
         self.store = store
         self.onClose = onClose
         self.requestContext = requestContext
+        self.sourceGroupID = sourceGroupID
         self.onOpenChat = onOpenChat
         _presentationSessionRevision = State(initialValue: store.sessionRevision)
     }
@@ -149,6 +152,12 @@ struct UserProfileView: View {
         if user != nil {
             actionCards
             if uid != currentUserID {
+                if let sourceGroupID, store.sessionRevision == presentationSessionRevision {
+                    ProfileMemberManagementLink(
+                        store: store, chatID: sourceGroupID, uid: uid, account: currentUserID
+                    )
+                    .id(sourceGroupID)
+                }
                 if hasRelationshipStatus {
                     relationshipStatus
                 }
@@ -575,8 +584,9 @@ struct UserProfileView: View {
             guard relation.isFriend == false, relation.hasPendingOutgoingRequest == false,
                 relation.blocking == false, relation.blockedBy == false
             else {
-                notice =
+                notice = AppLanguage.localized(
                     "A request is already pending or this relationship cannot accept a new request."
+                )
                 return
             }
             self.policy = policy
@@ -601,8 +611,9 @@ struct UserProfileView: View {
                 current.blocking == false, current.blockedBy == false
             else {
                 self.policy = nil
-                notice =
+                notice = AppLanguage.localized(
                     "A request is already pending or this relationship cannot accept a new request."
+                )
                 return
             }
             _ = try await store.createFriendRequest(

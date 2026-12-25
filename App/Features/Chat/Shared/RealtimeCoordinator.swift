@@ -259,7 +259,8 @@ final class RealtimeCoordinator: ObservableObject {
                     }
                     switch event {
                     case .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
-                        .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed:
+                        .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed,
+                        .threadDiscoverySnapshot:
                         try await store.applyMessageSync(event, currentUserID: uid)
                     case .pong:
                         awaitingPong = false

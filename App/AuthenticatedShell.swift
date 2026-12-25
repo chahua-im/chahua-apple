@@ -45,10 +45,11 @@ struct AuthenticatedShell: View {
     @State private var forwardThreadAction: ForwardThreadAction?
     @State private var threadInfoAction: ThreadInfoAction?
     @State private var feature: FeatureDestination?
-    @State private var profilePath: [Int32] = []
-    @State private var nestedProfileUID: Int32?
-    @State private var inspectorProfileUID: Int32?
+    @State private var profilePath: [UserProfileRoute] = []
+    @State private var nestedProfile: UserProfileRoute?
+    @State private var inspectorProfile: UserProfileRoute?
     @State private var navigationError: String?
+    @State private var failedLink: FailedChatLink?
     @StateObject private var listPresentation = ConversationListPresentation()
     @State private var navigationActions = ShellNavigationActions()
     @StateObject private var featureExitGuard = FormExitGuard()
@@ -65,7 +66,7 @@ struct AuthenticatedShell: View {
     private enum FeatureDestination: Hashable, Identifiable {
         case createGroup
         case joinGroup(String)
-        case profile(Int32)
+        case profile(UserProfileRoute)
         case requestProfile(FriendRequestProfileContext)
         var id: Self { self }
 
@@ -174,8 +175,9 @@ struct AuthenticatedShell: View {
         let id = UUID()
         let chat: ChatListItem
         let rootID: String
-        let title: String
+        var title: String
         var initialMessageID: MessageID?
+        var preview: MessagePreview?
         /// Timeline navigation already has the authoritative root; reuse its author in the header.
         var root: MessageResponse?
         var key: ConversationKey { .init(chatID: chat.id, threadID: rootID) }
@@ -209,7 +211,7 @@ struct AuthenticatedShell: View {
     @State private var threadSubscription: ThreadSubscriptionModel?
 
     private var isShellVoiceCovered: Bool {
-        showsSettings || feature != nil || inspectorProfileUID != nil
+        showsSettings || feature != nil || inspectorProfile != nil
     }
 
     private var voiceHeaderRoute: VoicePlaybackHeaderRoute {
@@ -261,7 +263,7 @@ struct AuthenticatedShell: View {
                                 }
                                 .onChange(of: selectedConversationID) { _, _ in
                                     showsInspector = false
-                                    inspectorProfileUID = nil
+                                    inspectorProfile = nil
                                 }
                             } else {
                                 listNavigation(includesDetail: true)
@@ -285,23 +287,25 @@ struct AuthenticatedShell: View {
         .environment(\.openUserProfile, navigationActions.openProfile)
         .environment(\.openGroupInvite, navigationActions.openInvite)
         .environment(\.messageEditExitCoordinator, messageEditExitCoordinator)
+        .environment(\.openDiscussion, openDiscussion)
+        .onReceive(chatStore.conversationMessages.changes, perform: updateOpenedThread)
         .sheet(
             item: $feature,
             onDismiss: {
                 if feature == nil {
                     featureExitGuard.invalidate()
                     profilePath.removeAll()
-                    nestedProfileUID = nil
+                    nestedProfile = nil
                 }
             }
         ) { destination in
             NavigationStack(path: $profilePath) {
                 featureDestination(destination)
                     .voicePlaybackHeader()
-                    .navigationDestination(for: Int32.self) { uid in
+                    .navigationDestination(for: UserProfileRoute.self) { route in
                         UserProfileView(
-                            uid: uid, currentUserID: me.uid, store: chatStore,
-                            onOpenChat: openChat
+                            uid: route.uid, currentUserID: me.uid, store: chatStore,
+                            sourceGroupID: route.groupID, onOpenChat: openChat
                         )
                         .voicePlaybackHeader()
                     }
@@ -315,7 +319,7 @@ struct AuthenticatedShell: View {
             }
             .modifier(
                 UserProfilePresentation(
-                    uid: $nestedProfileUID, currentUserID: me.uid, store: chatStore,
+                    route: $nestedProfile, currentUserID: me.uid, store: chatStore,
                     onOpenChat: openChat)
             )
             .environment(\.openUserProfile, navigationActions.openProfile)
@@ -358,6 +362,27 @@ struct AuthenticatedShell: View {
                 }
             }
         #endif
+        #if os(macOS)
+            .navigationTitle(Text(verbatim: windowTitle))
+        #endif
+        .sheet(item: $failedLink) { failure in
+            VStack(spacing: 16) {
+                if failure.canRetry {
+                    ChahuaRecoverableErrorView(
+                        title: "Unable to open",
+                        message: "Check your connection and try again.", retryTitle: "Retry"
+                    ) {
+                        failedLink = nil
+                        pendingURL.wrappedValue = failure.url
+                    }
+                } else {
+                    ChahuaEmptyStateView(
+                        title: "Unable to open",
+                        message: "This conversation is no longer available.", systemImage: "lock")
+                }
+                Button("Close", role: .cancel) { failedLink = nil }
+            }.padding().frame(minWidth: 280, minHeight: 240)
+        }
         .task(id: pendingURL.wrappedValue) {
             guard let url = pendingURL.wrappedValue else { return }
             requestIncomingURL(url)
@@ -396,14 +421,15 @@ struct AuthenticatedShell: View {
         .task(id: messageNavigation?.requestID) { await resolveNotification() }
         .onChange(of: me.uid) { _, _ in
             invalidateFormGuards()
+            failedLink = nil
             performSelectConversation(nil)
             declinedNotificationIDs.removeAll()
             showsSettings = false
             listPath.removeAll()
             feature = nil
             profilePath.removeAll()
-            nestedProfileUID = nil
-            inspectorProfileUID = nil
+            nestedProfile = nil
+            inspectorProfile = nil
             listPresentation.reset()
             VoicePlaybackSession.shared.stop()
             VoicePlaybackController.stopAll()
@@ -518,10 +544,10 @@ struct AuthenticatedShell: View {
         #if os(macOS)
             .onExitCommand { setInspectorPresented(false) }
         #endif
-        .environment(\.openUserProfile, { inspectorProfileUID = $0 })
+        .environment(\.openUserProfile, { inspectorProfile = $0 })
         .modifier(
             UserProfilePresentation(
-                uid: $inspectorProfileUID, currentUserID: me.uid, store: chatStore,
+                route: $inspectorProfile, currentUserID: me.uid, store: chatStore,
                 onOpenChat: { chat in
                     openChat(chat)
                 }))
@@ -648,7 +674,7 @@ struct AuthenticatedShell: View {
                     ChatFloatingHeader(
                         title: thread == nil
                             ? selectedTitle
-                            : openedThread?.title ?? AppLanguage.localized("Thread"),
+                            : openedThread.map(threadTitle) ?? AppLanguage.localized("Thread"),
                         subtitle: thread == nil
                             ? ChatPresenceDisplay.subtitle(for: selectedInfoChat, in: presence)
                             : nil,
@@ -744,7 +770,7 @@ struct AuthenticatedShell: View {
                                     ChatPresenceContent(presence: chatStore.presence) { presence in
                                         ChatFloatingHeader(
                                             title: openedThread?.key == key
-                                                ? openedThread?.title
+                                                ? openedThread.map(threadTitle)
                                                     ?? AppLanguage.localized("Thread")
                                                 : selectedTitle,
                                             subtitle: key.threadID == nil
@@ -986,7 +1012,7 @@ struct AuthenticatedShell: View {
             ) {
                 let (root, chat) = try await chatStore.resolveMessageLink(
                     chatID: chatID, messageID: rootID)
-                guard !root.isDeleted, root.replyRootId == nil else {
+                guard !root.isDeleted || root.threadInfo != nil, root.replyRootId == nil else {
                     throw APIError.unexpectedResponse
                 }
                 return {
@@ -1009,7 +1035,7 @@ struct AuthenticatedShell: View {
             }
         case .person(let uid):
             closeSidebarSearch()
-            openProfile(uid)
+            openProfile(.init(uid: uid))
         case .createGroup:
             setFeature(.createGroup, isCurrent: isCurrent, onPresent: closeSidebarSearch)
         case .joinGroup:
@@ -1187,7 +1213,7 @@ struct AuthenticatedShell: View {
         if let thread = openedThread, thread.key == key {
             ChatDetailPresentation(
                 chat: thread.chat, currentUserID: me.uid, store: chatStore,
-                navigationTitle: thread.title, threadID: thread.rootID,
+                navigationTitle: threadTitle(thread), threadID: thread.rootID,
                 initialPosition: thread.initialMessageID.map(TimelineInitialPosition.message)
                     ?? .liveEdge
             )
@@ -1196,8 +1222,47 @@ struct AuthenticatedShell: View {
     }
 
     private func openThread(_ message: MessageResponse, in chat: ChatListItem) {
-        guard !isSigningOut, !message.isDeleted, message.chatId == chat.id else { return }
+        guard !isSigningOut, !message.isDeleted || message.threadInfo != nil,
+            message.chatId == chat.id
+        else { return }
         pushThread(threadNavigation(for: message, in: currentChatForRouting(chat)))
+    }
+
+    private func openDiscussion(_ chat: ChatListItem, _ id: MessageID, _ preview: MessagePreview?) {
+        guard !isSigningOut else { return }
+        pushThread(
+            ThreadNavigation(
+                chat: currentChatForRouting(chat), rootID: id.description,
+                title: preview.map(messagePreview) ?? AppLanguage.localized("Thread"),
+                preview: preview))
+    }
+
+    private func updateOpenedThread(_ change: ConversationChange) {
+        guard var thread = openedThread, let id = MessageID(thread.rootID) else { return }
+        switch change {
+        case .realtime(let event):
+            guard event.conversationChatID == thread.chat.id else { return }
+            switch event {
+            case .message(let root), .messageUpdated(let root), .messageDeleted(let root):
+                guard root.id == id, root.replyRootId == nil else { return }
+                thread.root =
+                    chatStore.conversationMessages.deletedMessageIDs(chatID: thread.chat.id)
+                        .contains(id)
+                    ? root.redactedForDeletion() : root
+                thread.preview = thread.root?.replyPreview
+            case .messagesBulkDeleted(let payload) where payload.messageIds.contains(id):
+                thread.root = thread.root?.redactedForDeletion()
+                thread.preview = (thread.preview ?? thread.root?.replyPreview)?
+                    .redactedForDeletion()
+            default: return
+            }
+        case .syncHistoryInvalidated(let chatID, _) where chatID == thread.chat.id:
+            thread.root = nil
+            thread.preview = nil
+        default: return
+        }
+        thread.title = thread.preview.map(messagePreview) ?? AppLanguage.localized("Thread")
+        openedThread = thread
     }
 
     private func threadNavigation(for root: MessageResponse, in chat: ChatListItem)
@@ -1326,7 +1391,7 @@ struct AuthenticatedShell: View {
                 removeGroupDestinations()
             }
             profilePath.removeAll()
-            nestedProfileUID = nil
+            nestedProfile = nil
             onPresent?()
             feature = destination
         }
@@ -1397,8 +1462,7 @@ struct AuthenticatedShell: View {
                 guard let defaults = chatStore.state.notificationDefaults else {
                     throw APIError.unavailable
                 }
-                resolved = .init(
-                    mode: defaults.mutedByDefault(kind: chat.kind) ? .alwaysUnmuted : .inherit)
+                resolved = ChatNotificationState.unmute(chat, defaults: defaults)
             }
             guard !isSigningOut, chatStore.currentUserProfile?.uid == me.uid else { return }
             try await chatStore.setNotificationSetting(chatID: chat.id, request: resolved)
@@ -1599,10 +1663,10 @@ struct AuthenticatedShell: View {
             JoinGroupView(
                 store: chatStore, exitGuard: featureExitGuard, initialCode: code,
                 onOpenChat: completeGroupForm)
-        case .profile(let uid):
+        case .profile(let route):
             UserProfileView(
-                uid: uid, currentUserID: me.uid, store: chatStore,
-                onClose: { setFeature(nil) }, onOpenChat: openChat)
+                uid: route.uid, currentUserID: me.uid, store: chatStore,
+                onClose: { setFeature(nil) }, sourceGroupID: route.groupID, onOpenChat: openChat)
         case .requestProfile(let context):
             UserProfileView(
                 uid: context.peerUID, currentUserID: me.uid, store: chatStore,
@@ -1618,23 +1682,17 @@ struct AuthenticatedShell: View {
         }
     }
 
-    private func openProfile(_ uid: Int32) {
-        if UserProfilePresentation.usesModal {
-            if feature == nil {
-                feature = .profile(uid)
-            } else if feature != .profile(uid) {
-                nestedProfileUID = uid
-            }
-            return
-        }
-        if feature == .profile(uid) {
+    private func openProfile(_ route: UserProfileRoute) {
+        if feature == nil {
+            feature = .profile(route)
+        } else if UserProfilePresentation.usesModal {
+            if feature != .profile(route) { nestedProfile = route }
+        } else if feature == .profile(route) {
             profilePath.removeAll()
-        } else if let index = profilePath.firstIndex(of: uid) {
-            profilePath = Array(profilePath.prefix(through: index))
-        } else if feature == nil {
-            feature = .profile(uid)
+        } else if let index = profilePath.firstIndex(of: route) {
+            profilePath.removeSubrange(profilePath.index(after: index)...)
         } else {
-            profilePath.append(uid)
+            profilePath.append(route)
         }
     }
 
@@ -1648,8 +1706,8 @@ struct AuthenticatedShell: View {
         chatStore.retainChatForNavigation(chat)
         feature = nil
         profilePath.removeAll()
-        nestedProfileUID = nil
-        inspectorProfileUID = nil
+        nestedProfile = nil
+        inspectorProfile = nil
         showsSettings = false
         let conversation = ConversationKey(chatID: chat.id, threadID: nil)
         if selectedConversationID == conversation {
@@ -1682,7 +1740,15 @@ struct AuthenticatedShell: View {
         }
     }
 
+    private struct FailedChatLink: Identifiable {
+        let url: URL
+        let canRetry: Bool
+        var id: URL { url }
+    }
+
     private func requestIncomingURL(_ url: URL) {
+        failedLink = nil
+        let revision = chatStore.sessionRevision
         requestNavigation(
             isCurrent: { pendingURL.wrappedValue == url },
             onCancel: {
@@ -1693,8 +1759,11 @@ struct AuthenticatedShell: View {
                 showsInspector = false
                 removeGroupDestinations()
                 Task {
+                    guard chatStore.sessionRevision == revision else { return }
                     await openIncomingURL(url)
-                    if pendingURL.wrappedValue == url { pendingURL.wrappedValue = nil }
+                    if pendingURL.wrappedValue == url, chatStore.sessionRevision == revision {
+                        pendingURL.wrappedValue = nil
+                    }
                 }
             }
         )
@@ -1707,27 +1776,53 @@ struct AuthenticatedShell: View {
             navigationError = AppLanguage.localized("This link belongs to a different server.")
             return
         }
-        if let link = MessagePermalink(url: url) {
-            do {
+        let isCurrent = {
+            pendingURL.wrappedValue == url && chatStore.sessionRevision == revision
+                && chatStore.currentUserProfile?.uid == me.uid && !isSigningOut && !Task.isCancelled
+        }
+        do {
+            if let link = MessagePermalink(url: url) {
                 let (message, chat) = try await chatStore.resolveMessageLink(
                     chatID: link.chatID, messageID: link.messageID)
-                try Task.checkCancellation()
-                guard pendingURL.wrappedValue == url, chatStore.sessionRevision == revision else {
+                guard isCurrent() else { return }
+                guard !message.isDeleted else {
+                    failedLink = .init(url: url, canRetry: false)
                     return
                 }
-                feature = nil
+                performOpenChat(chat)
                 performOpenMessageTarget(message, in: chat)
-            } catch is CancellationError {
-            } catch {
-                navigationError = AppLanguage.localized(
-                    "This message is unavailable or you do not have access.")
+            } else if let link = ChatPermalink(url: url) {
+                if let rootID = link.threadID {
+                    let (root, chat) = try await chatStore.resolveMessageLink(
+                        chatID: link.chatID, messageID: rootID)
+                    guard isCurrent() else { return }
+                    guard !root.isDeleted, root.replyRootId == nil else {
+                        failedLink = .init(url: url, canRetry: false)
+                        return
+                    }
+                    performOpenChat(chat)
+                    performPushThread(threadNavigation(for: root, in: chat))
+                } else {
+                    let chat = try await chatStore.socialChat(id: link.chatID)
+                    guard isCurrent() else { return }
+                    performOpenChat(chat)
+                }
+            } else if url.path.hasPrefix("/chats/join/"),
+                let code = GroupInviteLink.code(from: url.absoluteString)
+            {
+                feature = .joinGroup(code)
+            } else {
+                navigationError = AppLanguage.localized("This link is not supported.")
             }
-        } else if url.path.hasPrefix("/chats/join/"),
-            let code = GroupInviteLink.code(from: url.absoluteString)
-        {
-            feature = .joinGroup(code)
-        } else {
-            navigationError = AppLanguage.localized("This link is not supported.")
+        } catch is CancellationError {
+        } catch {
+            guard isCurrent() else { return }
+            switch error {
+            case APIError.http(403, _), APIError.http(404, _):
+                failedLink = .init(url: url, canRetry: false)
+            default:
+                failedLink = .init(url: url, canRetry: true)
+            }
         }
     }
 
@@ -1749,8 +1844,8 @@ struct AuthenticatedShell: View {
                 {
                     onAccepted()
                     showsSettings = false
-                    nestedProfileUID = nil
-                    inspectorProfileUID = nil
+                    nestedProfile = nil
+                    inspectorProfile = nil
                     closeSidebarSearch()
                     if isBrowsingFriendRequests { listPath.removeAll() }
                     performOpenMessageTarget(message, in: chat)
@@ -1790,7 +1885,45 @@ struct AuthenticatedShell: View {
         #endif
     }
 
+    #if os(macOS)
+        private var windowTitle: String {
+            let app =
+                Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                ?? "Chahua"
+            guard displayValues.showChatWindowTitle, !isSigningOut else { return app }
+            let name = searchableChat?.chatDisplayName ?? openedThread?.chat.chatDisplayName
+            guard let name, !name.isEmpty else { return app }
+            let prefix = headerThreadKey == nil ? "" : AppLanguage.localized("Thread") + " · "
+            return prefix + name + " · " + app
+        }
+    #endif
+
+    private func threadTitle(_ thread: ThreadNavigation) -> String {
+        if thread.chat.kind == .group, displayValues.hideBlockedGroupMessages {
+            let hidden: Bool
+            if let root = thread.root {
+                hidden = displayValues.hidesGroupMessage(root)
+            } else if let preview = thread.preview {
+                hidden = displayValues.hidesGroupPreview(preview)
+            } else {
+                let matches: (ThreadListItem) -> Bool = { $0.conversationKey == thread.key }
+                let listed =
+                    chatStore.state.threads.first(where: matches)
+                    ?? chatStore.state.archivedThreads.first(where: matches)
+                hidden =
+                    listed.map { displayValues.hidesGroupPreview($0.threadRootMessage) } ?? true
+            }
+            if hidden { return AppLanguage.localized("[Blocked message]") }
+        }
+        return thread.title
+    }
+
     private var selectedTitle: String {
+        if case .thread(let thread) = selectedConversation, thread.chatKind == .group,
+            displayValues.hidesGroupPreview(thread.threadRootMessage)
+        {
+            return AppLanguage.localized("[Blocked message]")
+        }
         if let navigation = messageNavigation {
             if navigation.conversation.threadID != nil {
                 return selectedConversation?.title ?? AppLanguage.localized("Thread")

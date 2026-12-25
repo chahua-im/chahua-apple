@@ -1,3 +1,4 @@
+import ChahuaMarkdown
 import Foundation
 
 /// Full message record returned by chat message endpoints.
@@ -29,6 +30,7 @@ public struct MessageResponse: Codable, Hashable, Sendable {
     public private(set) var replyToMessage: MessagePreview?
     public private(set) var sticker: MessageStickerResponse?
     public private(set) var threadInfo: ThreadInfo?
+    public private(set) var threadTargetPreview: MessagePreview?
     /// Display-only reply count captured from the forwarded source.
     public private(set) var forwardedThreadReplyCount: Int64?
     public private(set) var forwardedFrom: ForwardedFromInfo?
@@ -48,7 +50,7 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         forwardedPreview: ForwardedMessagesPreviewResponse? = nil,
         systemKind: SystemMessageKind? = nil, systemLinks: SystemMessageLinks? = nil,
         metadata: MessageMetadataResponse? = nil, audioPending: Bool? = nil,
-        forwardedThreadReplyCount: Int64? = nil
+        forwardedThreadReplyCount: Int64? = nil, threadTargetPreview: MessagePreview? = nil
     ) {
         self.id = id
         self.chatId = chatId
@@ -69,6 +71,7 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         self.replyToMessage = replyToMessage
         self.sticker = sticker
         self.threadInfo = threadInfo
+        self.threadTargetPreview = threadTargetPreview
         self.forwardedThreadReplyCount = forwardedThreadReplyCount
         self.forwardedFrom = forwardedFrom
         self.forwardedBundleId = forwardedBundleId
@@ -98,6 +101,8 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         replyToMessage = try container.decodeIfPresent(MessagePreview.self, forKey: .replyToMessage)
         sticker = try container.decodeIfPresent(MessageStickerResponse.self, forKey: .sticker)
         threadInfo = try container.decodeIfPresent(ThreadInfo.self, forKey: .threadInfo)
+        threadTargetPreview = try container.decodeIfPresent(
+            MessagePreview.self, forKey: .threadTargetPreview)
         forwardedThreadReplyCount = try container.decodeIfPresent(
             Int64.self, forKey: .forwardedThreadReplyCount)
         forwardedFrom = try container.decodeIfPresent(
@@ -110,17 +115,27 @@ public struct MessageResponse: Codable, Hashable, Sendable {
     }
 
     public var replyPreview: MessagePreview {
+        preview(includingFileName: messageType == .file && attachments.count == 1)
+    }
+
+    /// Bundle summaries and quotes within a bundle only capture attachment kinds.
+    public var compactForwardPreview: MessagePreview {
+        preview(includingFileName: false)
+    }
+
+    private func preview(includingFileName: Bool) -> MessagePreview {
         MessagePreview(
             id: id, clientGeneratedId: clientGeneratedId, createdAt: createdAt,
             sender: sender, messageType: messageType,
             attachments: isDeleted
                 ? []
                 : attachments.map {
-                    MessagePreviewAttachment(kind: $0.kind)
+                    MessagePreviewAttachment(
+                        kind: $0.kind, fileName: includingFileName ? $0.fileName : nil)
                 },
             mentions: isDeleted ? [] : mentions, isDeleted: isDeleted,
             message: isDeleted ? nil : message,
-            sticker: isDeleted ? nil : sticker.map { MessagePreviewSticker(emoji: $0.emoji) },
+            sticker: isDeleted ? nil : sticker?.preview,
             forwardedFromName: isDeleted ? nil : forwardedFrom?.sender.name,
             systemKind: isDeleted ? nil : systemKind,
             systemLinks: isDeleted ? nil : systemLinks,
@@ -146,7 +161,21 @@ public struct MessageResponse: Codable, Hashable, Sendable {
 
     public func replacingThreadReplyCount(_ count: Int64) -> Self {
         var copy = self
-        copy.threadInfo = ThreadInfo(replyCount: count)
+        copy.threadInfo =
+            count > 0
+            ? ThreadInfo(
+                replyCount: count, activity: threadInfo?.activity, lastReply: threadInfo?.lastReply)
+            : nil
+        return copy
+    }
+
+    public var isThreadNotice: Bool {
+        messageType == .system && (systemKind == .threadStarted || systemKind == .threadRevived)
+    }
+
+    public func updatingThreadTarget(_ preview: MessagePreview?) -> Self {
+        var copy = self
+        copy.threadTargetPreview = preview
         return copy
     }
 
@@ -165,6 +194,8 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         copy.forwardedBundleId = nil
         copy.forwardedPreview = nil
         copy.forwardedThreadReplyCount = nil
+        copy.replyToMessage = nil
+        copy.threadTargetPreview = nil
         copy.systemKind = nil
         copy.systemLinks = nil
         return copy
@@ -180,6 +211,9 @@ public struct MessageResponse: Codable, Hashable, Sendable {
     }
 
     public func redactingReplyPreview(messageIDs: Set<MessageID>) -> Self {
+        if let target = threadTargetPreview, !target.isDeleted, messageIDs.contains(target.id) {
+            return updatingThreadTarget(target.redactedForDeletion())
+        }
         guard let preview = replyToMessage, messageIDs.contains(preview.id) else { return self }
         var copy = self
         copy.replyToMessage = preview.redactedForDeletion()
@@ -198,6 +232,10 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         }
         var copy = self
         copy.message = text
+        if !mentions.isEmpty {
+            let targets = Set(PersonalMention.tokens(in: text).map(\.uid))
+            copy.mentions.removeAll { !targets.contains($0.uid) }
+        }
         // Until the server publishes replacement metadata, old URLs must not keep their cards.
         copy.metadata = mentionsEveryone ? MessageMetadataResponse(mentionsEveryone: true) : nil
         copy.isEdited = true
@@ -298,17 +336,33 @@ public struct MessagePreview: Codable, Hashable, Sendable {
 
 public struct MessagePreviewAttachment: Codable, Hashable, Sendable {
     public let kind: String
+    public let fileName: String?
 
-    public init(kind: String) {
+    public init(kind: String, fileName: String? = nil) {
         self.kind = kind
+        self.fileName = fileName
     }
 }
 
 public struct MessagePreviewSticker: Codable, Hashable, Sendable {
     public let emoji: String
+    public let name: String?
 
-    public init(emoji: String) {
+    public init(emoji: String, name: String? = nil) {
         self.emoji = emoji
+        self.name = name
+    }
+
+    public var caption: String {
+        let emoji = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if emoji.isEmpty { return name }
+        return name.isEmpty ? emoji : "\(emoji) \(name)"
+    }
+
+    public func summary(label: String) -> String {
+        let caption = caption
+        return caption.isEmpty ? label : "\(label) \(caption)"
     }
 }
 
@@ -365,11 +419,11 @@ public struct MessageStickerResponse: Codable, Hashable, Sendable {
     public private(set) var isFavorited: Bool?
     public let media: MessageStickerMediaResponse
     public let name: String?
-    public let description: String?
+    public var preview: MessagePreviewSticker { .init(emoji: emoji, name: name) }
 
     public init(
         id: String, emoji: String, createdAt: Date, isFavorited: Bool?,
-        media: MessageStickerMediaResponse, name: String? = nil, description: String? = nil
+        media: MessageStickerMediaResponse, name: String? = nil
     ) {
         self.id = id
         self.emoji = emoji
@@ -377,7 +431,6 @@ public struct MessageStickerResponse: Codable, Hashable, Sendable {
         self.isFavorited = isFavorited
         self.media = media
         self.name = name
-        self.description = description
     }
 
     fileprivate func normalizedForRealtime() -> Self {
@@ -413,6 +466,17 @@ public struct ReactionSummary: Codable, Hashable, Sendable {
     public let count: Int64
     public private(set) var reactedByMe: Bool?
     public let reactors: [ReactionReactor]?
+
+    /// The server samples reactors. Subtract known matches only, not the unsampled remainder.
+    public func excludingReactors(_ hidden: Set<Int32>) -> Self? {
+        guard let reactors, reactors.contains(where: { hidden.contains($0.uid) }) else {
+            return self
+        }
+        let visible = reactors.filter { !hidden.contains($0.uid) }
+        let remaining = count - Int64(reactors.count - visible.count)
+        guard remaining > 0 else { return nil }
+        return Self(emoji: emoji, count: remaining, reactedByMe: reactedByMe, reactors: visible)
+    }
 
     public func normalizedForRealtime(currentUserID: Int32) -> Self {
         var copy = self
@@ -451,6 +515,16 @@ public struct ReactionDetailGroup: Codable, Hashable, Sendable {
 
 public struct ThreadInfo: Codable, Hashable, Sendable {
     public let replyCount: Int64
+    public let activity: ThreadActivity?
+    public let lastReply: MessagePreview?
+
+    public init(
+        replyCount: Int64, activity: ThreadActivity? = nil, lastReply: MessagePreview? = nil
+    ) {
+        self.replyCount = replyCount
+        self.activity = activity
+        self.lastReply = lastReply
+    }
 }
 
 /// One message page returned by `GET /chats/{chatID}/messages`.

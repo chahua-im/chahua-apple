@@ -28,6 +28,10 @@ struct ComposerAttachmentDialog: View {
     nonisolated var onSearchMembers: ComposerMemberSearch? = nil
     var canMentionEveryone = false
     var everyoneName: String? = nil
+    var mentionNames: Binding<[Int32: String]> = .constant([:])
+    var mentionTimeline: ConversationTimelineModel?
+    var mentionRevision = 0
+    var replySenderID: Int32?
     var isEditing = false
     var allowsCaption = true
     var allowsPhotos = true
@@ -39,6 +43,12 @@ struct ComposerAttachmentDialog: View {
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var input = ComposerInputState()
+    private var captionDraft: Binding<String> {
+        input.committedDraft($text) { [text = $text, mentionNames] value, names in
+            mentionNames.wrappedValue = names
+            text.wrappedValue = value
+        }
+    }
     @FocusState private var isCaptionFocused: Bool
     #if os(macOS)
         @FocusState private var isHeaderFocused: Bool
@@ -47,6 +57,7 @@ struct ComposerAttachmentDialog: View {
     @State private var isCancelling = false
     @State private var cancellationError: String?
     @State private var sendFailed = false
+    @State private var lengthPrompt: MessageTextPolicy.Prompt?
     @State private var isMediaDropTargeted = false
     #if os(iOS)
         @State private var keyboardOverlap: CGFloat = 0
@@ -120,8 +131,9 @@ struct ComposerAttachmentDialog: View {
                 }
                 if allowsCaption {
                     ComposerMentionSuggestions(
-                        input: input, wireText: text, isEnabled: canEditCaption,
-                        canMentionEveryone: canMentionEveryone,
+                        input: input, isEnabled: canEditCaption,
+                        canMentionEveryone: canMentionEveryone, timeline: mentionTimeline,
+                        revision: mentionRevision, replySenderID: replySenderID,
                         search: onSearchMembers
                     )
                     if let linkPreviews {
@@ -168,9 +180,15 @@ struct ComposerAttachmentDialog: View {
                     .allowsHitTesting(false)
             }
         }
+        .modifier(ImageDetailPresentation())
         .presentationDetents([.large])
         .presentationCornerRadius(28)
         .interactiveDismissDisabled()
+        .messageLengthConfirmation($lengthPrompt, editing: isEditing) { prompt, _ in
+            guard canSubmit, !input.isComposing, text == prompt.wireText else { return }
+            submitCommittedCaption()
+        }
+        .onChange(of: attachments.map(\.id)) { _, _ in lengthPrompt = nil }
         .alert(
             "Couldn’t discard attachments",
             isPresented: Binding(
@@ -183,9 +201,11 @@ struct ComposerAttachmentDialog: View {
             Text("Your caption and attachments are still here. \(cancellationError ?? "")")
         }
         .onAppear {
+            input.setMentionNames(mentionNames.wrappedValue)
             input.receiveExternalText(text, everyoneName: everyoneName)
         }
         .onChange(of: text) { _, value in
+            if lengthPrompt?.wireText != value { lengthPrompt = nil }
             input.receiveExternalText(value, everyoneName: everyoneName)
         }
         .onChange(of: everyoneName) { _, name in input.receiveExternalText(text, everyoneName: name)
@@ -278,7 +298,7 @@ struct ComposerAttachmentDialog: View {
     private var captionEditor: some View {
         #if os(macOS)
             ComposerTextInput(
-                input: input, draft: $text, isEnabled: canEditCaption,
+                input: input, draft: captionDraft, isEnabled: canEditCaption,
                 onCompositionChanged: onCompositionChanged, onSubmit: keyboardSubmit,
                 onPasteMedia: canInteract ? { _ = importDrop($0) } : nil
             )
@@ -314,7 +334,7 @@ struct ComposerAttachmentDialog: View {
                 .onKeyPress(.escape) { mentionKey(.dismiss) }
                 .background(
                     ComposerInputBridge(
-                        input: input, draft: $text, isFocused: isCaptionFocused,
+                        input: input, draft: captionDraft, isFocused: isCaptionFocused,
                         isEnabled: canEditCaption,
                         onCompositionChanged: onCompositionChanged, onSubmit: keyboardSubmit,
                         onPasteImages: canInteract ? { _ = importDrop($0) } : nil
@@ -413,6 +433,15 @@ struct ComposerAttachmentDialog: View {
 
     private func sendCommittedCaption() {
         _ = input.onMentionKey?(.dismiss)
+        guard lengthPrompt == nil else { return }
+        if let prompt = MessageTextPolicy.Prompt(text: text) {
+            lengthPrompt = prompt
+            return
+        }
+        submitCommittedCaption()
+    }
+
+    private func submitCommittedCaption() {
         isSubmitting = true
         sendFailed = false
         Task {

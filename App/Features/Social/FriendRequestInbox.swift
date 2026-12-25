@@ -139,9 +139,7 @@ final class FriendRequestInbox: ObservableObject {
                 guard accountGeneration == generation else { return }
                 guard readRevision == revision else { continue }
                 requests = response.requests.filter { request in
-                    request.status == .pending
-                        && (request.direction.map { $0 == .incoming }
-                            ?? (request.to.uid == accountUID))
+                    request.status == .pending && request.isIncoming(for: accountUID)
                 }
                 hasLoaded = true
                 error = actionError

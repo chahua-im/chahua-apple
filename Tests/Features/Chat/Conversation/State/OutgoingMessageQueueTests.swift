@@ -326,7 +326,7 @@ final class OutgoingMessageQueueTests: XCTestCase {
             media: MessageStickerMediaResponse(
                 id: "media", url: "https://example.test/sticker.webp",
                 contentType: "image/webp", size: 123, width: 200, height: 150),
-            name: "Wave", description: "A wave")
+            name: "Wave")
         let reply = try TimelineTestFixtures.message(id: 100, at: 1).replyPreview
         try await h.queue.saveDraft(
             chatID: "chat", threadID: "thread", text: "unfinished",
@@ -403,7 +403,7 @@ final class OutgoingMessageQueueTests: XCTestCase {
             media: MessageStickerMediaResponse(
                 id: "media", url: "https://example.test/sticker.webp",
                 contentType: "image/webp", size: 123, width: 200, height: 150),
-            name: nil, description: nil)
+            name: nil)
         let reply = try TimelineTestFixtures.message(id: 100, at: 1).replyPreview
         drafts.setDraftText("keep typing", chatID: "chat", threadID: "thread")
         drafts.setDraftReply(reply, chatID: "chat", threadID: "thread")
@@ -483,6 +483,42 @@ final class OutgoingMessageQueueTests: XCTestCase {
         let store = try await h.openStore(uid: 1)
         let restored = try await store.restore()
         XCTAssertTrue(restored.flatMap(\.outgoing).isEmpty)
+    }
+
+    func testDraftMentionNamesSurviveRestartWithoutRetargetingOrSavingCode() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let h = try await openHarness(root: root, foreground: false)
+        let drafts = ChatDraftStore(outgoingQueue: h.queue)
+        let observation = h.queue.events.sink { event in
+            if case .snapshot(let snapshot) = event { drafts.install(snapshot) }
+        }
+        let text = "@[uid:2] @[uid:3] `@[uid:2]`\n```\n@[uid:4]\n```"
+        drafts.setDraftText(text, chatID: "chat", threadID: "one", mentionNames: [2: "First"])
+        await drafts.flushAll()
+        drafts.setDraftText(
+            text, chatID: "chat", threadID: "one",
+            mentionNames: [2: "同名", 3: "同名", 4: "Code", 5: "Unused"])
+        await drafts.flushAll()
+        observation.cancel()
+        drafts.reset()
+        await h.close()
+
+        let reopened = try await openHarness(root: root, foreground: false)
+        let restored = ChatDraftStore(outgoingQueue: reopened.queue)
+        for snapshot in reopened.queue.snapshots.values { restored.install(snapshot) }
+        let names = restored.draftMentionNames(chatID: "chat", threadID: "one")
+        XCTAssertEqual(names, [2: "同名", 3: "同名"])
+        XCTAssertTrue(restored.draftMentionNames(chatID: "chat").isEmpty)
+        let editor = ComposerMentionText.expand(text, names: names, everyoneName: nil)
+        XCTAssertEqual(editor.string, "@同名 @同名 `@[uid:2]`\n```\n@[uid:4]\n```")
+        XCTAssertEqual(ComposerMentionText.wireText(editor), text)
+        let sent = await restored.submitDraft(chatID: "chat", threadID: "one")
+        XCTAssertTrue(sent)
+        XCTAssertEqual(
+            reopened.queue.pendingMessages(chatID: "chat", threadID: "one").first?.text, text)
+        XCTAssertTrue(restored.draftMentionNames(chatID: "chat", threadID: "one").isEmpty)
+        await reopened.close()
     }
 
     func testDraftCompositionSubmissionAndRestartAreThreadScoped() async throws {
@@ -1409,6 +1445,37 @@ final class OutgoingMessageQueueTests: XCTestCase {
         await h.close()
         let reopened = try await openHarness(root: h.root, foreground: false)
         XCTAssertEqual(reopened.queue.pendingMessages(chatID: "chat").first?.metadata, metadata)
+    }
+
+    func testFilePickerPurposeBlocksMediaMixingAndOversizedEditsPreserveTheLease() async throws {
+        let h = try await openHarness(foreground: false)
+        let image = h.root.appendingPathComponent("photo.png")
+        try makeMediaPNG(red: 255, green: 0, blue: 0).write(to: image)
+        try await h.queue.importFiles(urls: [image], chatID: "chat")
+        do {
+            try await h.queue.importImages(urls: [image], chatID: "chat")
+            XCTFail("A photo picked as a file must keep its original purpose")
+        } catch MessageCompositionError.mixedAttachments {}
+        XCTAssertEqual(h.queue.draftAttachments(chatID: "chat").map(\.isFile), [true])
+        try await h.queue.discardDraftAttachments(chatID: "chat")
+        try await h.queue.importImages(urls: [image], chatID: "chat")
+        try await h.queue.enqueueText(chatID: "chat", text: "caption", clearedDraftRevision: 1)
+        let item = try XCTUnwrap(h.queue.pendingMessages(chatID: "chat").first)
+        let session = try h.queue.beginPendingEdit(pendingProjection(item))
+        do {
+            try await h.queue.importEditAttachments(urls: [image], session: session, asFiles: true)
+            XCTFail("A queued media edit cannot append a file")
+        } catch MessageCompositionError.mixedAttachments {}
+        do {
+            try await h.queue.submitPendingEdit(
+                session, text: String(repeating: "é", count: 32769), metadata: nil)
+            XCTFail("Oversized edit should remain in the editor")
+        } catch MessageCompositionError.messageTooLarge {}
+        XCTAssertTrue(session.isValid)
+        XCTAssertEqual(session.attachments, item.attachments)
+        XCTAssertEqual(h.queue.pendingMessages(chatID: "chat").first?.text, "caption")
+        XCTAssertEqual(h.queue.storageState, .ready)
+        h.queue.endPendingEdit(session)
     }
 
     func testEditorMediaLimitAndUnchangedWhitespaceRejectWithoutLosingSession() async throws {
@@ -2345,15 +2412,17 @@ private actor HeldQueueAPI: ChahuaAPIClient {
     func createStickerPack(name: String, description: String?) async throws -> StickerPackSummary {
         throw APIError.unavailable
     }
-    func updateStickerPack(id: String, name: String?, description: String?) async throws
+    func updateStickerPack(
+        id: String, name: String?, description: String?, visibility: StickerPackVisibility?
+    ) async throws
         -> StickerPackSummary
     { throw APIError.unavailable }
     func deleteStickerPack(id: String) async throws { throw APIError.unavailable }
     func uploadStickerToPack(
-        id: String, upload: StickerUpload, emoji: String, name: String?, description: String?
+        id: String, upload: StickerUpload, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse { throw APIError.unavailable }
     func createStickerFromMessage(
-        packID: String, chatID: String, messageID: MessageID, emoji: String, name: String?
+        packID: String, chatID: String, messageID: MessageID, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse { throw APIError.unavailable }
     func removeStickerFromPack(id: String, stickerID: String) async throws {
         throw APIError.unavailable
@@ -2401,7 +2470,9 @@ private actor HeldQueueAPI: ChahuaAPIClient {
     func updateGroupMemberRole(chatID: String, uid: Int32, role: GroupRole) async throws
         -> MemberResponse
     { throw APIError.unavailable }
-    func removeGroupMember(chatID: String, uid: Int32) async throws { throw APIError.unavailable }
+    func removeGroupMember(chatID: String, uid: Int32, deleteMessages: MemberMessageRecall?)
+        async throws
+    { throw APIError.unavailable }
     func friendRelationship(peerUID: Int32) async throws -> FriendRelationshipResponse {
         throw APIError.unavailable
     }

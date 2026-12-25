@@ -5,7 +5,9 @@ import SwiftUI
 struct StickerDiscoveryView: View {
     @ObservedObject var library: StickerLibrary
     var onClose: (() -> Void)?
+    var onSend: ((MessageStickerResponse) async -> Bool)?
     @State private var query = ""
+    @State private var lastRequest: Request?
     @State private var sort = StickerPackSort.trending
     @State private var showsCreatePack = false
     @State private var createdPackID: String?
@@ -15,13 +17,16 @@ struct StickerDiscoveryView: View {
 
     private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var request: Request {
-        Request(query: query, sort: sort, accountID: library.accountID)
+        Request(
+            query: query, sort: sort, accountID: library.accountID,
+            reconnect: library.reconnectRevision)
     }
 
     private struct Request: Hashable {
         let query: String
         let sort: StickerPackSort
         let accountID: Int32?
+        let reconnect: Int
     }
 
     var body: some View {
@@ -39,7 +44,8 @@ struct StickerDiscoveryView: View {
                         if let selectedPackID {
                             StickerShopPackDetailView(
                                 library: library, packID: selectedPackID,
-                                discoveryItem: discoveryItem(selectedPackID), isWide: true
+                                discoveryItem: discoveryItem(selectedPackID), isWide: true,
+                                onSend: onSend
                             )
                             .id(selectedPackID)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -70,11 +76,16 @@ struct StickerDiscoveryView: View {
         .voicePlaybackCovered(showsCreatePack)
         .background(StickerShopStyle.canvas)
         .onChange(of: query) { _, value in
-            if value.count > 255 { query = String(value.prefix(255)) }
+            if value.unicodeScalars.count > 255 {
+                query = StickerSearchTerms.limited(value, limitEmoji: false)
+            }
         }
         .task(id: request) {
+            let active = request
+            guard active != lastRequest || !library.hasLoadedDiscovery else { return }
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             await library.discover(query: query, sort: sort)
+            if !Task.isCancelled { lastRequest = active }
         }
         .onChange(of: request) { _, _ in library.cancelDiscovery() }
         .onDisappear { library.cancelDiscovery() }
@@ -112,7 +123,8 @@ struct StickerDiscoveryView: View {
         }
         .navigationDestination(item: $openedPackID) { packID in
             StickerShopPackDetailView(
-                library: library, packID: packID, discoveryItem: discoveryItem(packID))
+                library: library, packID: packID, discoveryItem: discoveryItem(packID),
+                onSend: onSend)
         }
     }
 
@@ -194,8 +206,10 @@ struct StickerDiscoveryView: View {
                         .tag(StickerPackSort.trending)
                     Label("Most subscribed", systemImage: "person.2")
                         .tag(StickerPackSort.subscribers)
+                    Label("Latest", systemImage: "clock").tag(StickerPackSort.latest)
                 }
                 .pickerStyle(.segmented)
+                .minimumScaleFactor(0.75)
                 .labelsHidden()
                 .frame(minHeight: isWide ? 32 : 36)
                 .accessibilityIdentifier("sticker-shop.sort")
@@ -322,7 +336,7 @@ struct StickerDiscoveryView: View {
     }
 
     private func packCard(_ item: StickerPackDiscoveryItem, rank: Int) -> some View {
-        let featured = rank == 1 && sort == .trending
+        let featured = rank == 1 && library.displayedDiscoverySort == .trending
         return Button {
             openedPackID = item.id
         } label: {
@@ -354,7 +368,7 @@ struct StickerDiscoveryView: View {
                                 .frame(maxWidth: .infinity)
                         }
                     } else {
-                        ForEach(item.previewStickers.prefix(featured ? 4 : 5)) { preview in
+                        ForEach(item.previewStickers.prefix(4)) { preview in
                             StickerShopStickerSlot(
                                 media: preview.media, emoji: preview.emoji, insetsArtwork: false)
                         }
@@ -397,12 +411,16 @@ struct StickerDiscoveryView: View {
 
     private func subscriberLabel(_ item: StickerPackDiscoveryItem) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: sort == .trending ? "chart.line.uptrend.xyaxis" : "person.2")
-            if sort == .trending {
+            if library.displayedDiscoverySort == .latest {
+                Image(systemName: "clock")
+                Text(item.pack.createdAt, format: .relative(presentation: .numeric))
+            } else if library.displayedDiscoverySort == .trending {
+                Image(systemName: "chart.line.uptrend.xyaxis")
                 Text(
                     "\(item.recentSubscriberCount) added in \(library.discoveryRecentWindowDays) days"
                 )
             } else {
+                Image(systemName: "person.2")
                 Text("\(item.subscriberCount) subscribers")
             }
         }
@@ -446,7 +464,7 @@ struct StickerDiscoveryView: View {
     }
 }
 
-private struct StickerDiscoveryCreateSheet: View {
+struct StickerDiscoveryCreateSheet: View {
     @ObservedObject var library: StickerLibrary
     let onCreated: (StickerPackSummary) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -479,7 +497,10 @@ private struct StickerDiscoveryCreateSheet: View {
                         }
                     }
                     .disabled(
-                        isCreating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        isCreating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || name.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars
+                                .count > 255
+                    )
                 }
             }
         }

@@ -13,6 +13,79 @@ final class TimelineRowsBuilderTests: XCTestCase {
         return calendar
     }
 
+    func testBlockedRunsKeepTheUnreadBoundaryAndNewArrivalsCollapsed() throws {
+        var builder = builder()
+        builder.display.hideBlockedGroupMessages = true
+        builder.display.blockedGroupUsers = [2, 3]
+        let entries = try [
+            TimelineTestFixtures.message(id: 1, senderID: 2, at: 1),
+            TimelineTestFixtures.message(id: 2, senderID: 3, at: 2),
+            TimelineTestFixtures.message(id: 3, senderID: 3, at: 3),
+            TimelineTestFixtures.message(id: 4, senderID: 2, at: 4),
+            TimelineTestFixtures.message(id: 5, senderID: 1, at: 5),
+        ]
+        let rows = builder.build(entries, unreadBeforeMessageID: MessageID(3))
+        let hidden = builder.projectingBlockedGroups(rows, expanded: [], threadID: nil)
+        XCTAssertEqual(hidden.compactMap(\.messageID), [MessageID(2), MessageID(4), MessageID(5)])
+        let prompts = hidden.compactMap(messageRow).compactMap(\.blockedGroup)
+        XCTAssertEqual(
+            prompts.map(\.ids), [[MessageID(1), MessageID(2)], [MessageID(3), MessageID(4)]])
+        let expanded = builder.projectingBlockedGroups(
+            rows, expanded: [MessageID(1), MessageID(2), MessageID(3)], threadID: nil)
+        XCTAssertEqual(Set(expanded.map(\.id)).count, expanded.count)
+        XCTAssertEqual(
+            expanded.compactMap(messageRow).compactMap(\.blockedGroup).last?.ids, [MessageID(4)])
+        XCTAssertEqual(expanded.compactMap(\.messageID), entries.map(\.id))
+    }
+
+    func testDiscussionCardsSplitAtDateAndUnreadBoundariesAndMaskBlockedRoots() throws {
+        var builder = builder()
+        builder.display.hideBlockedGroupMessages = true
+        let root = try TimelineTestFixtures.message(id: 1, senderID: 3, at: 0, text: "secret")
+        let notices = try (2...5).map { index in
+            try TimelineTestFixtures.message(
+                id: UInt64(index), at: index, dayOffset: index == 5 ? 2 : 1,
+                type: .system,
+                fields: ["systemKind": "thread_started", "systemLinks": ["messageId": "1"]]
+            )
+            .updatingThreadTarget(root.replyPreview)
+        }
+        let cards = builder.build(notices, unreadBeforeMessageID: MessageID(4))
+            .compactMap(messageRow).compactMap(\.discussions)
+        XCTAssertEqual(
+            cards.map(\.ids), [[MessageID(2), MessageID(3)], [MessageID(4)], [MessageID(5)]])
+        XCTAssertEqual(cards.first?.visible.first?.days, 1)
+        XCTAssertNil(cards.first?.visible.first?.preview)
+        XCTAssertEqual(cards.first?.visible.first?.rootID, root.id)
+        XCTAssertFalse(
+            TimelineSystemMessageContent(discussions: try XCTUnwrap(cards.first)).text.contains(
+                "secret"))
+    }
+
+    func testDiscussionRoundAppendsNewRootsAndAvoidsRepeatingTheHottestRoot() {
+        var round = DiscussionRound()
+        let a = MessageID(1)
+        let b = MessageID(2)
+        let c = MessageID(3)
+        round.reconcile([a, b])
+        round.advance(1)
+        round.reconcile([c, b, a])
+        XCTAssertEqual(round.current, b)
+        round.advance(1)
+        XCTAssertEqual(round.current, c)
+        round.advance(1)
+        XCTAssertEqual(round.current, b)
+        round.reconcile([a, c])
+        XCTAssertEqual(round.current, a)
+        let start = Date(timeIntervalSince1970: 100)
+        let activity = ThreadActivity(
+            lastReplyAt: start, activeUntil: start.addingTimeInterval(60),
+            warmUntil: start.addingTimeInterval(45), hotUntil: start.addingTimeInterval(10))
+        XCTAssertEqual(activity.heat(at: start), .hot)
+        XCTAssertEqual(activity.heat(at: start.addingTimeInterval(10)), .warm)
+        XCTAssertEqual(activity.heat(at: start.addingTimeInterval(45)), .normal)
+    }
+
     func testBuildInsertsDateSeparatorsAtDayBoundaries() throws {
         let rows = builder().build([
             try TimelineTestFixtures.message(id: 1, at: 0),
@@ -76,6 +149,31 @@ final class TimelineRowsBuilderTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testQuoteOnThreadRootUsesParentWhileReplyUsesCurrentTimeline() throws {
+        var parent: [MessageID] = []
+        var local: [MessageID] = []
+        let environment = TimelineLayoutEnvironment.current(
+            timelineWidth: 390, bodySize: 17, showsMessageDetails: true)
+        let messages = try [
+            TimelineTestFixtures.message(id: 10, at: 1),
+            TimelineTestFixtures.message(id: 11, at: 2, fields: ["replyRootId": "10"]),
+        ]
+        for row in builder().build(messages) where row.messageID != nil {
+            let presentation = TimelineRowPresentation.make(
+                row: row, currentUserID: 1,
+                isThreadTimeline: true, environment: environment)
+            var actions = TimelineBubbleActions()
+            actions.openReply = { local.append($0) }
+            actions.openSystemMessage = { parent.append($0) }
+            let binding = TimelineRowBinding(
+                presentation: presentation, layout: .empty,
+                context: .init(isThreadTimeline: true), actions: actions, mediaContext: nil)
+            binding.openQuote(row.messageID == MessageID(10) ? MessageID(3) : MessageID(10))
+        }
+        XCTAssertEqual(parent, [MessageID(3)])
+        XCTAssertEqual(local, [MessageID(10)])
     }
 
     func testSystemMessageBreaksGrouping() throws {

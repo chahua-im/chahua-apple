@@ -1143,15 +1143,17 @@
                 controller.scrollViewDidScroll(collection)
                 controller.scrollViewDidEndDragging(collection, willDecelerate: false)
             }
-            let reaction = try region(4)
             let usableHeight: CGFloat = 400 - controller.headerInset - controller.composerInset
-            XCTAssertGreaterThan(try frame(4).height, usableHeight * 2)
+            let foldedHeight = try frame(4).height
             await model.jumpToMessage(messages[4].id)
             try await Task.sleep(for: .milliseconds(400))
+            let reaction = try region(4)
+            XCTAssertGreaterThan(try frame(4).height, foldedHeight)
+            XCTAssertGreaterThan(try frame(4).height, usableHeight * 2)
             XCTAssertEqual(
-                try frame(4).midY,
-                collection.contentOffset.y + controller.headerInset + usableHeight / 2, accuracy: 1,
-                "Ordinary message reveals retain row centering, even for tall messages.")
+                try frame(4).minY,
+                collection.contentOffset.y + controller.headerInset, accuracy: 1,
+                "An explicit jump opens the long message at its beginning.")
             show(top: try frame(4).midY)
             model.setReadTrackingActive(true)
             try await Task.sleep(for: .milliseconds(650))
@@ -1219,6 +1221,10 @@
             controller.didMove(toParent: parent)
             setCategory(.accessibilityExtraLarge, on: controller, parent: parent)
             await model.loadInitial()
+            // The folded height is intentionally constant once a row exceeds 30 lines.
+            for message in messages {
+                model.toggleDisplayOption(for: message.timelineStableKey, .text)
+            }
             try await Task.sleep(for: .milliseconds(200))
 
             let collection = try XCTUnwrap(
@@ -1365,6 +1371,7 @@
                 previousWindow?.makeKey()
             }
             await model.loadInitial()
+            model.toggleDisplayOption(for: message.timelineStableKey, .text)
             try await Task.sleep(for: .milliseconds(200))
             window.layoutIfNeeded()
             let collection = try XCTUnwrap(

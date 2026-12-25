@@ -302,6 +302,39 @@ final class RealtimeConnectionTests: XCTestCase {
         await server.stop()
     }
 
+    func testStickerSearchIncludesEmojiTermsAndAcceptsFavoritesWithoutAPack() async throws {
+        let server = try await RealtimeLoopbackServer.start()
+        do {
+            let client = ChahuaClient(
+                configuration: .init(baseURL: await server.baseURL), token: "installed")
+            await server.setPreviewReply(#""result":{"emojis":["🍵"],"maxAgeSeconds":120}"#)
+            let shortcuts = try await client.stickerSearchShortcuts()
+            XCTAssertEqual(shortcuts.maxAgeSeconds, 120)
+            await server.setPreviewReply(
+                #""result":{"stickers":[{"id":"9007199254740993","packId":null,"name":"Tea","emoji":"","createdAt":"2026-09-01T01:02:03Z","isFavorited":true,"media":{"id":"media","url":"https://cdn.example/sticker.webp","contentType":"image/webp","size":5}}],"hasMore":false}"#
+            )
+            let response = try await client.searchStickers(
+                query: "tea", emojis: shortcuts.emojis, limit: 40, offset: 0)
+            let favorite = try XCTUnwrap(response.stickers.first)
+            XCTAssertEqual(favorite.id, "9007199254740993")
+            XCTAssertNil(favorite.packId)
+            XCTAssertEqual(favorite.sticker.preview.caption, "Tea")
+            let frames = try await server.rpcFrames.map {
+                try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any])
+            }
+            let search = try XCTUnwrap(
+                frames.first { $0["method"] as? String == "stickers.search" })
+            let params = try XCTUnwrap(search["params"] as? [String: Any])
+            XCTAssertEqual(params["q"] as? String, "tea")
+            XCTAssertEqual(params["emojis"] as? [String], ["🍵"])
+            XCTAssertEqual(params["limit"] as? Int, 40)
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+    }
+
     func testMessageStickerConversionUsesAuthenticatedRPCWithExactSourceIDs() async throws {
         let server = try await RealtimeLoopbackServer.start()
         await server.setPreviewReply(
@@ -612,6 +645,9 @@ final class RealtimeConnectionTests: XCTestCase {
                 ),
                 .string(#"{"type":"messageSyncResumed","payload":{}}"#),
                 .string(
+                    #"{"type":"threadDiscoverySnapshot","payload":{"chatId":"42","requestId":4294967296,"at":"c","serverNow":"2026-09-01T00:00:00Z","items":[{"threadRootId":"9007199254740993","rootPreview":null,"replyCount":3,"activity":{"lastReplyAt":"2026-09-01T00:00:00Z","activeUntil":"2026-09-01T00:05:00Z"}}]}}"#
+                ),
+                .string(
                     #"{"type":"messageSyncBatch","payload":{"chatId":"42","from":"c","changes":[]}}"#
                 ),
             ])
@@ -621,10 +657,12 @@ final class RealtimeConnectionTests: XCTestCase {
             let requestID: UInt64 = 4_294_967_296
             try await connection.sendMessageSyncResume(
                 chats: [.init(chatID: "42", cursor: "a"), .init(chatID: "43")], last: true,
-                priorityChatID: "42")
+                priorityChatID: "42", threadDiscoveryChatID: "42")
             try await connection.sendMessageSyncPage(
                 requestID: requestID, chatID: "42",
                 query: .init(around: MessageID(9_007_199_254_740_993), max: 50, threadID: "44"))
+            try await connection.sendThreadDiscoverySnapshot(
+                requestID: requestID, chatID: "42", stop: false)
             try await connection.sendPing(state: .active)
             guard case .pong = try await connection.receive(),
                 case .messageSyncHello(1) = try await connection.receive(),
@@ -634,8 +672,13 @@ final class RealtimeConnectionTests: XCTestCase {
                     try await connection.receive(),
                 case .messageSyncRevoked(chatID: "43") = try await connection.receive(),
                 case .messageSyncPageResult(let page) = try await connection.receive(),
-                case .messageSyncResumed = try await connection.receive()
+                case .messageSyncResumed = try await connection.receive(),
+                case .threadDiscoverySnapshot(let snapshot) = try await connection.receive()
             else { throw APIError.unexpectedResponse }
+            XCTAssertEqual(snapshot.items.first?.id, MessageID(9_007_199_254_740_993))
+            XCTAssertEqual(
+                snapshot.items.first?.activity.activeUntil.timeIntervalSince(snapshot.serverNow),
+                300)
             XCTAssertEqual(batch.from, "a")
             XCTAssertEqual(batch.to, "b")
             XCTAssertEqual(batch.changes.count, 3)
@@ -651,8 +694,15 @@ final class RealtimeConnectionTests: XCTestCase {
             let wire = try await server.syncFrames.map {
                 try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any])
             }
-            XCTAssertEqual(wire.count, 2)
-            XCTAssertEqual(Set(wire[0].keys), ["type", "chats", "last", "priorityChatId"])
+            XCTAssertEqual(wire.count, 3)
+            XCTAssertEqual(
+                Set(wire[0].keys),
+                ["type", "chats", "last", "priorityChatId", "threadDiscoveryChatId"])
+            XCTAssertEqual(wire[0]["threadDiscoveryChatId"] as? String, "42")
+            XCTAssertEqual(wire[2]["type"] as? String, "threadDiscoverySnapshot")
+            XCTAssertEqual(wire[2]["requestId"] as? UInt64, requestID)
+            XCTAssertEqual(wire[2]["chatId"] as? String, "42")
+            XCTAssertEqual(wire[2]["stop"] as? Bool, false)
             XCTAssertEqual(wire[0]["type"] as? String, "messageSyncResume")
             XCTAssertEqual(
                 wire[0]["chats"] as? [[String: String]],
@@ -967,6 +1017,8 @@ private actor RealtimeLoopbackServer {
                             || frame.method == "users.get"
                             || frame.method == "messages.sendForward"
                             || frame.method == "stickers.createFromMessage"
+                            || frame.method == "stickers.search"
+                            || frame.method == "stickers.searchShortcuts"
                             || frame.method == "privacy.listExceptions"
                             || frame.method == "privacy.clearExceptions"
                             || frame.method == "friends.list",
@@ -994,7 +1046,9 @@ private actor RealtimeLoopbackServer {
                     let (opcode, data) = try await wire.readFrame()
                     if opcode == 8 { break }
                     let frame = try JSONDecoder().decode(ClientFrame.self, from: data)
-                    if frame.type == "messageSyncResume" || frame.type == "messageSyncPage" {
+                    if ["messageSyncResume", "messageSyncPage", "threadDiscoverySnapshot"].contains(
+                        frame.type)
+                    {
                         guard opcode == 1 else { throw APIError.unexpectedResponse }
                         syncFrames.append(data)
                         continue

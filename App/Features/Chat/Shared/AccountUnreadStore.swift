@@ -610,9 +610,11 @@ final class AccountUnreadStore {
     }
 
     func message(
-        _ message: MessageResponse, appeared: Bool, replay: Bool, memberVisible: Bool, uid: Int32
+        _ message: MessageResponse, appeared: Bool, replay: Bool, memberVisible: Bool, uid: Int32,
+        suppressAttention: Bool = false
     ) {
-        guard mode == .active, !revoked.contains(message.chatId), message.audioPending != true
+        guard mode == .active, !revoked.contains(message.chatId), message.audioPending != true,
+            !message.isThreadNotice
         else { return }
         let key = ConversationRef(
             chatId: message.chatId, threadId: message.replyRootId.flatMap(MessageID.init))
@@ -640,8 +642,7 @@ final class AccountUnreadStore {
         guard Self.after(message.id, state.lastReadMessageId) else { return }
         if !appeared {
             if message.isEdited
-                && (state.hasUnreadMention || message.mentions.contains { $0.uid == uid }
-                    || message.metadata?.mentionsEveryone == true)
+                && (state.hasUnreadMention || MessageMentions.notifies(uid, in: message))
             {
                 invalidate(key)
             }
@@ -656,10 +657,9 @@ final class AccountUnreadStore {
         var arrival = journal.arrivals[message.id] ?? .init()
         arrival.published = true
         arrival.eligible = countable
-        if message.sender.uid != uid && isGroup(key) {
+        if !suppressAttention && message.sender.uid != uid && isGroup(key) {
             arrival.attention =
-                arrival.attention || message.mentions.contains { $0.uid == uid }
-                || message.metadata?.mentionsEveryone == true
+                arrival.attention || MessageMentions.notifies(uid, in: message)
         }
         // A positive absolute count can already include a delayed publication.
         // Increment only when every existing unread item was counted by us.

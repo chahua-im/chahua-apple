@@ -85,6 +85,8 @@ struct ChatInspectorLayout<Detail: View, Inspector: View>: View {
             )
         ) {
             inspector()
+                // Present above this sheet, not behind it on the conversation window.
+                .modifier(ImageDetailPresentation())
                 .environment(\.isVoicePlaybackHeaderCovered, false)
                 .environment(\.chatInfoIsModal, true)
                 .modifier(ChatInfoModalSizing())

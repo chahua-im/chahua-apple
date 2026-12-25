@@ -22,6 +22,7 @@
 		C0F4000130460000003200C0 /* ShareExtension/ShareExtensionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F4000230460000003200C0 /* ShareExtension/ShareExtensionModel.swift */; };
 		C0F4000330460000003200C0 /* Shared/SharedSessionCredentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F4000430460000003200C0 /* Shared/SharedSessionCredentials.swift */; };
 		C0F4000530460000003200C0 /* Shared/StillImagePreparation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F4000630460000003200C0 /* Shared/StillImagePreparation.swift */; };
+		C0F4000830460000003200C0 /* Shared/VideoDisplayGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F4000930460000003200C0 /* Shared/VideoDisplayGeometry.swift */; };
 		C0F4000730460000003200C0 /* libwebp in Frameworks */ = {isa = PBXBuildFile; productRef = C0F1000330460000003200C0 /* libwebp */; };
 /* End PBXBuildFile section */
 
@@ -75,6 +76,7 @@
 		C0F4000230460000003200C0 /* ShareExtension/ShareExtensionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtension/ShareExtensionModel.swift; sourceTree = SOURCE_ROOT; };
 		C0F4000430460000003200C0 /* Shared/SharedSessionCredentials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SharedSessionCredentials.swift; sourceTree = SOURCE_ROOT; };
 		C0F4000630460000003200C0 /* Shared/StillImagePreparation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/StillImagePreparation.swift; sourceTree = SOURCE_ROOT; };
+		C0F4000930460000003200C0 /* Shared/VideoDisplayGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/VideoDisplayGeometry.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -142,6 +144,7 @@
 				C0F4000230460000003200C0 /* ShareExtension/ShareExtensionModel.swift */,
 				C0F4000430460000003200C0 /* Shared/SharedSessionCredentials.swift */,
 				C0F4000630460000003200C0 /* Shared/StillImagePreparation.swift */,
+				C0F4000930460000003200C0 /* Shared/VideoDisplayGeometry.swift */,
 			);
 			name = "Extension Test Sources";
 			sourceTree = "<group>";
@@ -379,6 +382,7 @@
 				C0F4000130460000003200C0 /* ShareExtension/ShareExtensionModel.swift in Sources */,
 				C0F4000330460000003200C0 /* Shared/SharedSessionCredentials.swift in Sources */,
 				C0F4000530460000003200C0 /* Shared/StillImagePreparation.swift in Sources */,
+				C0F4000830460000003200C0 /* Shared/VideoDisplayGeometry.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

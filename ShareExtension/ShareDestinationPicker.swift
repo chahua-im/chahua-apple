@@ -30,6 +30,9 @@ struct ShareExtensionRootView: View {
                 .padding(.bottom, 12)
             }
         }
+        .messageLengthConfirmation($model.lengthPrompt) { prompt, fileName in
+            model.confirmLength(prompt, fileName: fileName)
+        }
         .task {
             guard model.state == .preparing else { return }
             await model.load()

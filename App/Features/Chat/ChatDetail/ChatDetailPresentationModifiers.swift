@@ -12,7 +12,7 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
     let canManagePins: () -> Bool
     @Binding var showsThreadInfo: Bool
     @Binding var infoMessageTarget: MessageResponse?
-    @Binding var infoProfileUID: Int32?
+    @Binding var infoProfile: UserProfileRoute?
     @Binding var infoChatTarget: ChatListItem?
     @Binding var presentedFile: AttachmentResponse?
 
@@ -48,10 +48,10 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
                         }
                         .modifier(
                             UserProfilePresentation(
-                                uid: $infoProfileUID, currentUserID: model.currentUserID,
+                                route: $infoProfile, currentUserID: model.currentUserID,
                                 store: store,
                                 onOpenChat: { chat in
-                                    infoProfileUID = nil
+                                    infoProfile = nil
                                     infoChatTarget = chat
                                 })
                         )
@@ -63,7 +63,7 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
                     .environment(\.pushSplitDetail, nil)
                     .voicePlaybackCover { showsThreadInfo = false }
                     .environment(\.chatHeaderInset, 0)
-                    .environment(\.openUserProfile, { infoProfileUID = $0 })
+                    .environment(\.openUserProfile, { infoProfile = $0 })
                 }
             }
             .sheet(
@@ -97,6 +97,9 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
 extension ChatDetailView {
     struct PinPresentation: ViewModifier {
         let store: ChatStore
+        let sourceGroupID: String?
+        @Environment(\.openUserProfile) private var openUserProfile
+        @State private var selectedProfile: UserProfileRoute?
         let currentUserID: Int32
         @ObservedObject var pins: ChatPinController
         // Confirmation may outlive a permissions render; authorize on invocation.
@@ -104,6 +107,7 @@ extension ChatDetailView {
         @Binding var showsPinnedMessages: Bool
         let isThreadInfoPresented: Bool
         @Binding var stickerToView: StickerSelection?
+        let sendSticker: ((MessageStickerResponse) async -> Bool)?
         @Binding var reactionDetailsMessage: ReactionDetailsSelection?
         @Binding var pinToUnpin: PinResponse?
         @Binding var messageToPin: MessageResponse?
@@ -133,11 +137,18 @@ extension ChatDetailView {
                     isPresented: Binding(
                         get: { usesPinnedMessagesSheet && showsPinnedMessages },
                         set: { if usesPinnedMessagesSheet { showsPinnedMessages = $0 } }
-                    )
+                    ),
+                    onDismiss: {
+                        if let selectedProfile {
+                            self.selectedProfile = nil
+                            openUserProfile(selectedProfile)
+                        }
+                    }
                 ) {
                     ChatPinnedMessagesSheet(
                         scope: scope, controller: pins, canManage: canManagePins,
                         onSelect: onJumpToPin,
+                        onProfile: { selectedProfile = .init(uid: $0, groupID: sourceGroupID) },
                         onOpenThread: scope.threadID == nil ? onOpenThread : nil,
                         showsVoiceHeader: true
                     )
@@ -146,12 +157,15 @@ extension ChatDetailView {
                 .sheet(item: $stickerToView) { selection in
                     StickerPackSheet(
                         stickerID: selection.id, library: store.stickers,
-                        currentUserID: currentUserID
+                        currentUserID: currentUserID, onSend: sendSticker
                     )
                     .voicePlaybackCover { stickerToView = nil }
                 }
                 .sheet(item: $reactionDetailsMessage) { message in
-                    ReactionDetailsView(chatID: message.chatID, messageID: message.id) {
+                    ReactionDetailsView(
+                        chatID: message.chatID, messageID: message.id,
+                        isGroupChat: sourceGroupID != nil
+                    ) {
                         try await store.reactionDetails(
                             chatID: message.chatID, messageID: message.id)
                     }
@@ -306,13 +320,11 @@ struct ChatDetailDeletionPresentation: ViewModifier {
     let store: ChatStore
     let currentUserID: Int32
     @Binding var messageToDelete: MessageResponse?
-    @Binding var editingMessage: MessageResponse?
     @Binding var deleteError: Bool
     @Binding var feedback: String?
     let isCurrentSession: () -> Bool
     let canDelete: (MessageResponse) -> Bool
     let groupChatWriteRestricted: () -> Bool
-    let cancelEditing: () -> Void
 
     func body(content: Content) -> some View {
         content
@@ -329,7 +341,6 @@ struct ChatDetailDeletionPresentation: ViewModifier {
                         let deleted = await store.deleteMessage(message)
                         guard isCurrentSession(), !Task.isCancelled else { return }
                         if deleted {
-                            if editingMessage?.id == message.id { cancelEditing() }
                             feedback = AppLanguage.localized("Recalled")
                         } else {
                             deleteError = true

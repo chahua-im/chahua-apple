@@ -6,15 +6,19 @@ struct ReactionDetailsView: View {
     let chatID: String
     let messageID: MessageID
     let load: () async throws -> ReactionDetailResponse
+    let isGroupChat: Bool
+    @Environment(\.conversationDisplayValues) private var display
 
     init(
         chatID: String,
         messageID: MessageID,
+        isGroupChat: Bool = false,
         load: @escaping () async throws -> ReactionDetailResponse
     ) {
         self.chatID = chatID
         self.messageID = messageID
         self.load = load
+        self.isGroupChat = isGroupChat
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -77,16 +81,17 @@ struct ReactionDetailsView: View {
                 onRetry: retry
             )
             .accessibilityIdentifier("reaction-details-error")
-        case .empty:
-            ChahuaEmptyStateView(
-                title: "No reactions",
-                message: "Reactions will appear here when they are available.",
-                systemImage: "face.smiling"
-            )
-            .accessibilityIdentifier("reaction-details-empty")
-        case .loaded(let grouping):
-            categoryContent(grouping)
-                .accessibilityIdentifier("reaction-details-content")
+        case .loaded(let groups):
+            let grouping = ReactionDetailsGrouping(groups: visibleGroups(groups))
+            if grouping.categories.isEmpty {
+                ChahuaEmptyStateView(
+                    title: "No reactions",
+                    message: "Reactions will appear here when they are available.",
+                    systemImage: "face.smiling"
+                ).accessibilityIdentifier("reaction-details-empty")
+            } else {
+                categoryContent(grouping).accessibilityIdentifier("reaction-details-content")
+            }
         }
     }
 
@@ -202,13 +207,21 @@ struct ReactionDetailsView: View {
             let response = try await load()
             guard !Task.isCancelled, activeRequest == key else { return }
 
-            let grouping = ReactionDetailsGrouping(groups: response.reactions)
-            loadState = grouping.categories.isEmpty ? .empty : .loaded(grouping)
+            loadState = .loaded(response.reactions)
         } catch is CancellationError {
             // SwiftUI cancels this task when its input changes or the sheet disappears.
         } catch {
             guard !Task.isCancelled, activeRequest == key else { return }
             loadState = .failed
+        }
+    }
+
+    private func visibleGroups(_ groups: [ReactionDetailGroup]) -> [ReactionDetailGroup] {
+        guard isGroupChat, display.hideBlockedGroupMessages else { return groups }
+        return groups.map { group in
+            ReactionDetailGroup(
+                emoji: group.emoji,
+                reactors: group.reactors.filter { !display.hidesGroupSender($0.uid) })
         }
     }
 
@@ -231,8 +244,7 @@ struct ReactionDetailsView: View {
 private enum ReactionDetailsLoadState {
     case loading
     case failed
-    case empty
-    case loaded(ReactionDetailsGrouping)
+    case loaded([ReactionDetailGroup])
 }
 
 private struct ReactionDetailsRequestInput: Hashable {

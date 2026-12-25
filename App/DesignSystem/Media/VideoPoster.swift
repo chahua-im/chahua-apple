@@ -16,6 +16,7 @@ nonisolated final class VideoPoster: ImageDataProvider, @unchecked Sendable {
     init(url: URL) {
         provider = AVAssetImageDataProvider(assetURL: url, seconds: 0)
         provider.assetImageGenerator.maximumSize = Self.pixelSize
+        provider.assetImageGenerator.appliesPreferredTrackTransform = true
     }
 
     func data(handler: @escaping @Sendable (Result<Data, any Error>) -> Void) {

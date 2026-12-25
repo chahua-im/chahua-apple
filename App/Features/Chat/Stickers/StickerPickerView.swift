@@ -10,6 +10,15 @@ struct StickerPickerView: View {
     @State private var showsDiscovery = false
     @State private var showsUpload = false
 
+    @State private var searching = false
+    @State private var preview: Selection?
+    @State private var confirmUnsubscribe = false
+    private struct Selection: Identifiable { let id: String }
+    private var selectedPack: StickerPackSummary? {
+        guard let selectedPackID else { return nil }
+        return library.packs.first { $0.id == selectedPackID }
+    }
+
     private var canUpload: Bool {
         selectedPackID.map { library.isOwnedPack($0) } == true
     }
@@ -35,7 +44,73 @@ struct StickerPickerView: View {
                 }
                 .padding(8)
             }
+            ZStack {
+                browsing.opacity(searching ? 0 : 1)
+                    .allowsHitTesting(!searching).accessibilityHidden(searching)
+                if searching {
+                    StickerSearchView(library: library, onClose: { searching = false }, tile: tile)
+                        .id(library.accountID)
+                }
+            }
+        }
+        .frame(height: 260)
+        .background(.background)
+        .task { await library.refresh() }
+        .stickerShop(isPresented: $showsDiscovery, library: library, onSend: onSelect)
+        .modifier(
+            StickerUploadPresentation(
+                library: library, packID: selectedPackID, isPresented: $showsUpload)
+        )
+        .modifier(
+            StickerUnsubscribeConfirmation(
+                library: library, pack: selectedPack, presented: $confirmUnsubscribe)
+        )
+        .sheet(item: $preview) { item in
+            if let uid = library.accountID {
+                StickerPackSheet(
+                    stickerID: item.id, library: library, currentUserID: uid,
+                    onSend: isEnabled ? onSelect : nil
+                )
+                .voicePlaybackCover { preview = nil }
+            }
+        }
+        .task(
+            id: selectedPack.map { PackRequest(id: $0.id, revision: library.packRevisions[$0.id]) }
+        ) {
+            if let pack = selectedPack, pack.canBrowse(by: library.accountID) {
+                _ = await library.loadPack(pack.id)
+            }
+        }
+        .onChange(of: library.packs) { _, packs in
+            if let selectedPackID, !packs.contains(where: { $0.id == selectedPackID }) {
+                self.selectedPackID = nil
+            }
+        }
+        .onChange(of: library.accountID) { _, _ in
+            selectedPackID = nil
+            searching = false
+            preview = nil
+            showsDiscovery = false
+        }
+    }
+
+    private struct PackRequest: Equatable {
+        let id: String
+        let revision: Int?
+    }
+
+    private var browsing: some View {
+        VStack(spacing: 0) {
             ScrollView {
+                if let pack = selectedPack,
+                    !pack.canBrowse(by: library.accountID) || pack.deletedAt != nil
+                {
+                    VStack(spacing: 6) {
+                        StickerPackNotice(pack: pack, uid: library.accountID)
+                        Button("Unsubscribe", role: .destructive) { confirmUnsubscribe = true }
+                            .disabled(library.pendingMutationIDs.contains(pack.id))
+                    }.font(.callout).padding(8)
+                }
                 if canUpload {
                     Button {
                         showsUpload = true
@@ -50,14 +125,17 @@ struct StickerPickerView: View {
                                 == true
                     )
                 }
-                if stickers.isEmpty {
+                if selectedPack?.canBrowse(by: library.accountID) == false {
+                    EmptyView()
+                } else if stickers.isEmpty {
                     Group {
-                        if isLoading {
-                            ProgressView("Loading stickers…")
+                        if isLoading || (!library.hasLoadedLibrary && library.error == nil) {
+                            StickerLoadingGrid()
                         } else {
                             Text(
                                 selectedPackID == nil
-                                    ? "No favorite stickers yet" : "No stickers in this pack"
+                                    ? LocalizedStringKey("No favorite stickers yet")
+                                    : "No stickers in this pack"
                             )
                             .foregroundStyle(.secondary)
                         }
@@ -67,80 +145,40 @@ struct StickerPickerView: View {
                     .padding(24)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 4)], spacing: 4) {
-                        ForEach(stickers, id: \.id) { sticker in
-                            Button {
-                                guard !isSending else { return }
-                                isSending = true
-                                let selectedPackID = selectedPackID
-                                Task {
-                                    if let selectedPackID {
-                                        Task { await library.recordPackUse(selectedPackID) }
-                                    } else {
-                                        library.recordFavoriteUse(sticker)
-                                    }
-                                    _ = await onSelect(sticker)
-                                    isSending = false
-                                }
-                            } label: {
-                                StickerMediaView(media: sticker.media, emoji: sticker.emoji)
-                                    .frame(width: 72, height: 72)
-                                    .frame(maxWidth: .infinity, minHeight: 80)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!isEnabled || isSending)
-                            .accessibilityLabel("Send \(sticker.name ?? sticker.emoji) sticker")
-                            .contextMenu {
-                                Button(
-                                    library.isFavorite(sticker) ? "Unfavorite" : "Favorite",
-                                    systemImage: library.isFavorite(sticker)
-                                        ? "heart.slash" : "heart"
-                                ) { Task { await library.toggleFavorite(sticker) } }
-                                .disabled(library.pendingMutationIDs.contains(sticker.id))
-                            }
-                        }
+                        ForEach(stickers, id: \.id) { sticker in tile(sticker, selectedPackID) }
                     }
                     .padding(8)
                 }
             }
             Divider()
-            #if os(iOS)
-                HStack(spacing: 0) {
-                    packTabs
-                        .mask {
-                            HStack(spacing: 0) {
-                                Rectangle()
-                                LinearGradient(
-                                    colors: [.black, .clear],
-                                    startPoint: .leading, endPoint: .trailing
-                                )
-                                .frame(width: 24)
-                            }
-                        }
-                    shopButton
-                        .padding(.leading, 4)
-                        .padding(.trailing, 12)
+            HStack(spacing: 0) {
+                Button {
+                    searching = true
+                } label: {
+                    Image(systemName: "magnifyingglass").frame(width: 44, height: 44).contentShape(
+                        Rectangle())
                 }
-            #else
+                .buttonStyle(.plain).accessibilityLabel("Search stickers").help("Search stickers")
                 packTabs
-            #endif
-        }
-        .frame(height: 260)
-        .background(.background)
-        .task { await library.refresh() }
-        .stickerShop(isPresented: $showsDiscovery, library: library)
-        .modifier(
-            StickerUploadPresentation(
-                library: library, packID: selectedPackID, isPresented: $showsUpload)
-        )
-        .task(id: selectedPackID) {
-            if let selectedPackID { _ = await library.loadPack(selectedPackID) }
-        }
-        .onChange(of: library.packs) { _, packs in
-            if let selectedPackID, !packs.contains(where: { $0.id == selectedPackID }) {
-                self.selectedPackID = nil
+                shopButton.padding(.trailing, 8)
             }
         }
+    }
+
+    private func tile(_ sticker: MessageStickerResponse, _ packID: String?) -> StickerPickerTile {
+        StickerPickerTile(
+            library: library, sticker: sticker, enabled: isEnabled && !isSending,
+            preview: { preview = Selection(id: sticker.id) },
+            send: {
+                guard !isSending && isEnabled else { return }
+                isSending = true
+                Task {
+                    defer { isSending = false }
+                    guard await onSelect(sticker) else { return }
+                    library.recordFavoriteUse(sticker)
+                    if let packID { await library.recordPackUse(packID) }
+                }
+            })
     }
 
     private var packTabs: some View {
@@ -151,7 +189,9 @@ struct StickerPickerView: View {
                 }
                 ForEach(library.packs) { pack in
                     packTab(id: pack.id, name: pack.name) {
-                        if let preview = pack.previewSticker {
+                        if !pack.canBrowse(by: library.accountID) {
+                            Image(systemName: "lock").font(.title3)
+                        } else if let preview = pack.previewSticker {
                             StickerMediaView(media: preview.media, emoji: preview.emoji)
                                 .frame(width: 32, height: 32)
                         } else {
@@ -159,15 +199,10 @@ struct StickerPickerView: View {
                         }
                     }
                 }
-                #if os(macOS)
-                    shopButton
-                #endif
+
             }
             .padding(.horizontal, 12)
-            #if os(iOS)
-                // Leave the final pack clear of the fade when scrolled to the end.
-                .padding(.trailing, 12)
-            #else
+            #if os(macOS)
                 .background {
                     StickerPackWheelScrollMarker()
                     .frame(width: 0, height: 0)
@@ -221,5 +256,34 @@ struct StickerPickerView: View {
     private func reload() async {
         await library.refresh()
         if let selectedPackID { _ = await library.loadPack(selectedPackID, force: true) }
+    }
+}
+
+struct StickerPickerTile: View {
+    @ObservedObject var library: StickerLibrary
+    let sticker: MessageStickerResponse
+    let enabled: Bool
+    let preview: () -> Void
+    let send: () -> Void
+
+    var body: some View {
+        Button(action: send) {
+            StickerMediaView(media: sticker.media, emoji: sticker.emoji)
+                .frame(width: 72, height: 72)
+                .frame(maxWidth: .infinity, minHeight: 80)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel("Send \(sticker.stickerLabel) sticker")
+        .help(sticker.stickerLabel)
+        .contextMenu {
+            Button("Preview", systemImage: "eye", action: preview)
+            Button(
+                library.isFavorite(sticker) ? LocalizedStringKey("Unfavorite") : "Favorite",
+                systemImage: library.isFavorite(sticker) ? "heart.slash" : "heart"
+            ) { Task { await library.toggleFavorite(sticker) } }
+            .disabled(library.pendingMutationIDs.contains(sticker.id))
+        }
     }
 }

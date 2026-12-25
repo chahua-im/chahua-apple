@@ -48,7 +48,12 @@ enum ComposerPastePolicy {
             let type = UTType(filenameExtension: materializedURL.pathExtension)
             return type?.conforms(to: .image) != true && type?.conforms(to: .movie) != true
         }
-        return !provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
-            && !provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+        // Classify the representation we actually copied, not an optional thumbnail.
+        guard let identifier = attachmentTypeIdentifier(for: provider),
+            let type = UTType(identifier)
+        else {
+            return true
+        }
+        return !type.conforms(to: .image) && !type.conforms(to: .movie)
     }
 }

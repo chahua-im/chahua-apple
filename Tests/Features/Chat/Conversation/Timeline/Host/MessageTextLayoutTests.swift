@@ -488,7 +488,8 @@ final class MessageTextLayoutTests: XCTestCase {
 
         func testNativeCodeSelectionAndScrollResetAcrossMessageIdentity() throws {
             let source = "```swift\n" + String(repeating: "let value = 123; ", count: 40) + "\n```"
-            let prepared = try preparedText(source, width: 180)
+            let prepared = try preparedText(
+                source, width: 180, options: .init(unwrappedCodeBlocks: [0]))
             let content = MessageTextContent(
                 text: source, mentions: [], currentUserID: 1, isOutgoing: false, action: nil,
                 metadata: prepared.metadata, geometry: prepared.geometry, fontSize: 14,
@@ -1215,6 +1216,7 @@ final class MessageTextLayoutTests: XCTestCase {
         content.copyEnabled = false
         text.apply(content, resetSelection: false)
         XCTAssertFalse(first.copyButton.isEnabled)
+        XCTAssertFalse(first.wrapButton.isEnabled)
         let clipboardBeforeDisabledClick = copied()
         press(first)
         XCTAssertEqual(copied(), clipboardBeforeDisabledClick, "An inactive preview must not copy.")
@@ -1429,7 +1431,147 @@ final class MessageTextLayoutTests: XCTestCase {
         }
     }
 
-    func testFencedCodeViewportDoesNotWrapOrExceedSharedGeometry() throws {
+    func testLongTextFoldingMeasuresRenderedLinesAndInvalidatesCachedHeight() throws {
+        let cache = TimelineRowCache(currentUserID: 1, isThreadTimeline: false)
+        func measured(_ text: String, width: CGFloat = 420, expanded: Bool? = false) throws
+            -> MessageTextGeometry
+        {
+            let message = try TimelineTestFixtures.message(id: 1, at: 0, fields: ["message": text])
+            let row = TimelineRow.message(
+                .init(
+                    entry: .remote(message), isOutgoing: false, groupPosition: .single,
+                    showsSenderName: false,
+                    displayOptions: expanded.map { .init(textExpanded: $0) }))
+            let environment = TimelineLayoutEnvironment.current(timelineWidth: width, bodySize: 14)
+            return try XCTUnwrap(cache.prepared(row, environment: environment).layout.textGeometry)
+        }
+
+        let thirty = Array(repeating: "**Line**", count: 30).joined(separator: "\n")
+        let short = try measured(thirty)
+        XCTAssertNil(short.fold)
+        let source = thirty + "\nHidden tail"
+        let folded = try measured(source)
+        let control = try XCTUnwrap(folded.fold)
+        XCTAssertEqual(control.frame.minY, short.bodyBounds.maxY, accuracy: 1)
+        XCTAssertTrue(control.frame.intersection(folded.metadataFrame).isEmpty)
+        let expanded = try measured(source, expanded: true)
+        XCTAssertEqual(expanded.fold?.expanded, true)
+        XCTAssertGreaterThan(expanded.size.height, folded.size.height)
+        XCTAssertEqual(try measured(source), folded)
+        XCTAssertNil(try measured(source, expanded: nil).fold, "Read-only records do not fold.")
+
+        let layout = MessageTextLayout()
+        let coordinator = MessageTextContent.Coordinator()
+        func display(_ geometry: MessageTextGeometry) {
+            _ = MessageTextContent(
+                text: source, mentions: [], currentUserID: 1, isOutgoing: false,
+                action: nil, geometry: geometry, fontSize: 14
+            ).update(layout, coordinator: coordinator)
+        }
+        display(folded)
+        XCTAssertFalse(layout.accessibilityText.contains("Hidden tail"))
+        display(expanded)
+        XCTAssertTrue(layout.storage.string.hasSuffix("Hidden tail"))
+        display(folded)
+        XCTAssertFalse(layout.storage.string.contains("Hidden tail"))
+
+        let paragraph = String(repeating: "abcdefgh ", count: 96)
+        XCTAssertNotNil(try measured(paragraph, width: 260).fold)
+        XCTAssertNil(try measured(paragraph, width: 900).fold)
+    }
+
+    func testCodeWrapReflowsOnlyChosenBlockWithoutChangingSourceOrSelection() throws {
+        let raw = "    userService.getUserProfile(id,other)&&count>=3.14;  \n"
+        let source = "```js\n\(raw)```\n\n```js\n\(raw)```"
+        let prepared = try preparedText(source, width: 182, options: .init())
+        let first = try XCTUnwrap(prepared.geometry.codeBlocks.first)
+        let last = try XCTUnwrap(prepared.geometry.codeBlocks.last)
+        XCTAssertNotEqual(first.characterIndex, last.characterIndex)
+        let noWrap = try preparedText(
+            source, width: 182,
+            options: .init(unwrappedCodeBlocks: [first.characterIndex]))
+        XCTAssertLessThan(
+            try XCTUnwrap(noWrap.geometry.codeBlocks.first).frame.height, first.frame.height)
+        XCTAssertEqual(noWrap.geometry.codeBlocks.last?.frame.height, last.frame.height)
+        #if os(macOS)
+            let text = AppKitMessageTextView(geometry: prepared.geometry)
+        #else
+            let text = UIKitMessageTextView(geometry: prepared.geometry)
+            text.allowsSelection = true
+        #endif
+        var toggled: Int?
+        func display(_ geometry: MessageTextGeometry) {
+            text.apply(
+                MessageTextContent(
+                    text: source, mentions: [], currentUserID: 1, isOutgoing: false, action: nil,
+                    metadata: prepared.metadata, geometry: geometry, fontSize: 14,
+                    preparedText: prepared.preparedText,
+                    toggleDisplayOption: {
+                        if case .codeWrapping(let index) = $0 { toggled = index }
+                    }),
+                resetSelection: false)
+        }
+        display(prepared.geometry)
+        let viewport = try XCTUnwrap(
+            text.subviews.compactMap { $0 as? MessageCodeScrollView }
+                .min { $0.frame.minY < $1.frame.minY })
+        let code = try XCTUnwrap(text.contentLayout.codeBlocks.first?.1)
+        XCTAssertEqual(code.displayedCode.string, raw)
+        let style = try XCTUnwrap(
+            code.displayedCode.attribute(
+                .paragraphStyle, at: 0,
+                effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertGreaterThan(style.headIndent, style.firstLineHeadIndent)
+        let wrapping = try XCTUnwrap(code.wrapping)
+        let font = try XCTUnwrap(
+            code.displayedCode.attribute(
+                .font, at: 0,
+                effectiveRange: nil) as? BubbleNativeFont)
+        let column = ("0" as NSString).size(withAttributes: [.font: font]).width
+        let prefixWidth = ("    userService" as NSString).size(withAttributes: [.font: font]).width
+        XCTAssertEqual(
+            wrapping.lineWidth(from: 0, available: 26 * column), prefixWidth,
+            accuracy: 1, "Prefer a break before .getUserProfile rather than inside its name.")
+        #if os(macOS)
+            let document = try XCTUnwrap(viewport.documentView as? NSTextView)
+            document.setSelectedRange(NSRange(location: 4, length: 11))
+            viewport.wrapButton.performClick(nil)
+        #else
+            viewport.wrapButton.sendActions(for: .touchUpInside)
+        #endif
+        XCTAssertEqual(toggled, first.characterIndex)
+        display(noWrap.geometry)
+        XCTAssertFalse(code.wraps)
+        XCTAssertEqual(code.displayedCode.string, raw)
+        XCTAssertGreaterThan(code.codeSize.width, viewport.frame.width)
+        display(prepared.geometry)
+        XCTAssertTrue(code.wraps)
+        XCTAssertLessThanOrEqual(code.codeSize.width, viewport.frame.width)
+        #if os(macOS)
+            XCTAssertEqual(document.selectedRange(), NSRange(location: 4, length: 11))
+            XCTAssertEqual(document.string, raw)
+            XCTAssertEqual(viewport.contentView.bounds.origin, .zero)
+        #endif
+    }
+
+    func testLongCodeAttachmentFoldsWithinBodyAndKeepsFullCopySource() throws {
+        let raw = String(repeating: "print(1)\n", count: 45)
+        let source = "```swift\n\(raw)```\nAfter"
+        let folded = try preparedText(source, width: 240, options: .init())
+        let block = try XCTUnwrap(folded.geometry.codeBlocks.first)
+        let fold = try XCTUnwrap(folded.geometry.fold)
+        XCTAssertLessThan(block.frame.height, block.fullHeight)
+        XCTAssertLessThanOrEqual(block.frame.maxY, fold.frame.minY)
+        let display = MessageTextLayout()
+        _ = MessageTextContent(
+            text: source, mentions: [], currentUserID: 1, isOutgoing: false, action: nil,
+            geometry: folded.geometry, fontSize: 14, preparedText: folded.preparedText
+        ).update(display, coordinator: .init())
+        XCTAssertEqual(display.codeBlocks.first?.1.code, raw)
+        XCTAssertFalse(display.storage.string.contains("After"))
+    }
+
+    func testFencedCodeWrapsByDefaultWithinSharedGeometry() throws {
         let code = String(repeating: "let longValue = 123; ", count: 30)
         let source = "Before\n```swift\n\(code)\n```\nAfter"
         let layout = makeLayout(source)
@@ -1440,7 +1582,7 @@ final class MessageTextLayoutTests: XCTestCase {
         XCTAssertEqual(wide.codeBlocks.count, 1)
         XCTAssertLessThanOrEqual(narrowCode.frame.maxX, narrow.size.width + 0.5)
         XCTAssertLessThanOrEqual(narrow.bodyBounds.maxX, narrow.size.width + 0.5)
-        XCTAssertEqual(wideCode.frame.height, narrowCode.frame.height, accuracy: 0.5)
+        XCTAssertGreaterThan(narrowCode.frame.height, wideCode.frame.height)
         let attachment = try XCTUnwrap(
             layout.storage.attribute(
                 .bubbleCodeBlock,
@@ -1563,7 +1705,8 @@ final class MessageTextLayoutTests: XCTestCase {
     #if os(macOS)
         func testCodeViewportKeepsHeaderFixedAndRoutesContentHits() throws {
             let source = "```swift\n" + String(repeating: "let value = 123; ", count: 40) + "\n```"
-            let prepared = try preparedText(source, width: 180)
+            let prepared = try preparedText(
+                source, width: 180, options: .init(unwrappedCodeBlocks: [0]))
             let text = AppKitMessageTextView(geometry: prepared.geometry)
             let window = NSWindow(
                 contentRect: CGRect(origin: .zero, size: prepared.geometry.size),
@@ -1650,7 +1793,10 @@ final class MessageTextLayoutTests: XCTestCase {
         #endif
     }
 
-    private func preparedText(_ text: String, width: CGFloat) throws -> (
+    private func preparedText(
+        _ text: String, width: CGFloat,
+        options: TimelineMessageDisplayOptions? = nil
+    ) throws -> (
         geometry: MessageTextGeometry, metadata: MessageMetadata?,
         preparedText: MessageTextContent.PreparedText
     ) {
@@ -1659,7 +1805,7 @@ final class MessageTextLayoutTests: XCTestCase {
         let row = TimelineRow.message(
             .init(
                 entry: .remote(message), isOutgoing: false, groupPosition: .single,
-                showsSenderName: false))
+                showsSenderName: false, displayOptions: options))
         let environment = TimelineLayoutEnvironment.current(
             timelineWidth: width + 24 + 2 * (36 + 8), bodySize: 14,
             timeZone: TimeZone(secondsFromGMT: 0)!)

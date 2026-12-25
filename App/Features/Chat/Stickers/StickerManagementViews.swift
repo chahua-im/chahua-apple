@@ -88,8 +88,7 @@ struct StickerPackManagementView: View {
 
     @State private var showsCreatePack = false
     @State private var showsShop = false
-    @State private var newPackName = ""
-    @State private var isCreatingPack = false
+
     @State private var createdPackID: String?
 
     var body: some View {
@@ -101,18 +100,10 @@ struct StickerPackManagementView: View {
                     Label("Sticker Shop", systemImage: "bag")
                 }
                 Button {
-                    newPackName = ""
                     showsCreatePack = true
                 } label: {
-                    if isCreatingPack {
-                        Label("Creating Pack…", systemImage: "plus")
-                            .overlay(alignment: .leading) { ProgressView().offset(x: -24) }
-                    } else {
-                        Label("Create New Pack", systemImage: "plus")
-                    }
-                }
-                .disabled(
-                    isCreatingPack || library.pendingMutationIDs.contains("create-sticker-pack"))
+                    Label("Create New Pack", systemImage: "plus")
+                }.disabled(library.pendingMutationIDs.contains("create-sticker-pack"))
             }
 
             packsSection
@@ -137,15 +128,11 @@ struct StickerPackManagementView: View {
             StickerPackDetailSettingsView(
                 library: library, currentUserID: currentUserID, packID: packID)
         }
-        .alert("New Sticker Pack", isPresented: $showsCreatePack) {
-            TextField("Pack name", text: $newPackName)
-            Button("Cancel", role: .cancel) { newPackName = "" }
-            Button("Create") { createPack() }
-                .disabled(
-                    newPackName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || isCreatingPack)
-        } message: {
-            Text("Give your sticker pack a name.")
+        .sheet(isPresented: $showsCreatePack) {
+            StickerDiscoveryCreateSheet(library: library) { pack in
+                showsCreatePack = false
+                createdPackID = pack.id
+            }.voicePlaybackCover { showsCreatePack = false }
         }
         .alert(
             "Stickers",
@@ -203,19 +190,6 @@ struct StickerPackManagementView: View {
 
     private var currentErrorMessage: String { library.error ?? "" }
 
-    private func createPack() {
-        let name = newPackName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !isCreatingPack else { return }
-        isCreatingPack = true
-        Task {
-            defer { isCreatingPack = false }
-            guard let pack = await library.createPack(name: name) else { return }
-            newPackName = ""
-            showsCreatePack = false
-            createdPackID = pack.id
-        }
-    }
-
     private func movePacks(from source: IndexSet, to destination: Int) {
         guard !source.isEmpty, library.pendingMutationIDs.isEmpty else { return }
         var reordered = library.packs
@@ -259,9 +233,15 @@ private struct StickerPackRow: View {
                     }
                     Text(pack.name).lineLimit(1)
                 }
-                Text("\(pack.stickerCount) stickers")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !isOwned && pack.visibility == .private {
+                    Label("Sticker Pack Unavailable", systemImage: "lock").font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if pack.deletedAt != nil {
+                    Label("Deleted pack", systemImage: "trash").font(.caption).foregroundStyle(
+                        .secondary)
+                } else {
+                    Text("\(pack.stickerCount) stickers").font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 0)
             if isMutating { ProgressView().controlSize(.small) }
@@ -277,10 +257,10 @@ struct StickerPackDetailSettingsView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var showsRename = false
-    @State private var renamePackName = ""
+
     @State private var confirmsDelete = false
     @State private var confirmsUnsubscribe = false
-    @State private var stickerToRemove: MessageStickerResponse?
+    @State private var stickerToEdit: MessageStickerResponse?
     @State private var showsFileImporter = false
 
     private var detail: StickerPackDetailResponse? { library.packDetails[packID] }
@@ -293,7 +273,9 @@ struct StickerPackDetailSettingsView: View {
 
     var body: some View {
         Group {
-            if let detail {
+            if let pack, !pack.canBrowse(by: currentUserID) {
+                StickerPackNotice(pack: pack, uid: currentUserID).padding()
+            } else if let detail {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if library.pendingMutationIDs.contains(packID) {
@@ -305,8 +287,10 @@ struct StickerPackDetailSettingsView: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal)
                         }
+                        StickerPackNotice(pack: detail.pack, uid: currentUserID).padding(
+                            .horizontal)
                         if isOwned {
-                            Text("Select a sticker to remove it from this pack.")
+                            Text("Select a sticker to edit or remove it.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal)
@@ -323,7 +307,7 @@ struct StickerPackDetailSettingsView: View {
                     }
                 }
             } else if library.loadingPackIDs.contains(packID) || library.isLoading {
-                ProgressView("Loading sticker pack…")
+                StickerLoadingGrid()
             } else {
                 ContentUnavailableView(
                     "Sticker Pack Unavailable", systemImage: "square.stack",
@@ -336,36 +320,47 @@ struct StickerPackDetailSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar { toolbarContent }
-        .task(id: packID) { _ = await library.loadPack(packID) }
+        .task(id: library.packRevisions[packID]) {
+            if let pack, pack.canBrowse(by: currentUserID) { _ = await library.loadPack(packID) }
+        }
+        .onChange(of: library.packs) { _, values in
+            if !values.contains(where: { $0.id == packID }) {
+                showsRename = false
+                stickerToEdit = nil
+                dismiss()
+            }
+        }
         .refreshable { _ = await library.loadPack(packID, force: true) }
         .modifier(
             StickerUploadPresentation(
                 library: library, packID: packID, isPresented: $showsFileImporter)
         )
-        .alert("Rename Pack", isPresented: $showsRename) {
-            TextField("Pack name", text: $renamePackName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { renamePack() }
-                .disabled(renamePackName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .sheet(isPresented: $showsRename) {
+            if let pack {
+                StickerPackEditor(library: library, pack: pack).voicePlaybackCover {
+                    showsRename = false
+                }
+            }
         }
-        .confirmationDialog(
-            "Remove this sticker from the pack?", isPresented: stickerRemovalBinding
+        .sheet(
+            isPresented: Binding(
+                get: { stickerToEdit != nil }, set: { if !$0 { stickerToEdit = nil } })
         ) {
-            Button("Remove Sticker", role: .destructive) { removeSticker() }
-            Button("Cancel", role: .cancel) { stickerToRemove = nil }
+            if let stickerToEdit {
+                StickerEditor(library: library, packID: packID, sticker: stickerToEdit)
+                    .voicePlaybackCover { self.stickerToEdit = nil }
+            }
         }
         .confirmationDialog("Delete this sticker pack?", isPresented: $confirmsDelete) {
             Button("Delete Pack", role: .destructive) { deletePack() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The pack and its contents list will be removed.")
+            Text("This pack will leave the shop. Existing subscribers can keep using public packs.")
         }
-        .confirmationDialog(
-            "Remove this pack from your collection?", isPresented: $confirmsUnsubscribe
-        ) {
-            Button("Unsubscribe", role: .destructive) { unsubscribe() }
-            Button("Cancel", role: .cancel) {}
-        }
+        .modifier(
+            StickerUnsubscribeConfirmation(
+                library: library, pack: pack, presented: $confirmsUnsubscribe)
+        )
         .alert(
             "Stickers",
             isPresented: Binding(
@@ -383,8 +378,7 @@ struct StickerPackDetailSettingsView: View {
     private var toolbarContent: some ToolbarContent {
         if isOwned {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button("Rename Pack", systemImage: "pencil") {
-                    renamePackName = pack?.name ?? ""
+                Button("Edit Sticker Pack", systemImage: "pencil") {
                     showsRename = true
                 }
                 .disabled(library.pendingMutationIDs.contains(packID))
@@ -424,16 +418,17 @@ struct StickerPackDetailSettingsView: View {
     private func stickerCell(_ sticker: MessageStickerResponse) -> some View {
         if isOwned {
             Button {
-                stickerToRemove = sticker
+                stickerToEdit = sticker
             } label: {
                 stickerTile(sticker)
             }
             .buttonStyle(.plain)
             .disabled(library.pendingMutationIDs.contains(packID))
-            .accessibilityLabel("Remove \(sticker.name ?? sticker.emoji)")
+            .accessibilityLabel(sticker.stickerLabel)
+            .accessibilityHint("Edit Sticker")
         } else {
             stickerTile(sticker)
-                .accessibilityLabel(sticker.name ?? sticker.emoji)
+                .accessibilityLabel(sticker.stickerLabel)
         }
     }
 
@@ -443,7 +438,7 @@ struct StickerPackDetailSettingsView: View {
                 .frame(maxWidth: .infinity, minHeight: 92)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
             if isOwned {
-                Image(systemName: "xmark.circle.fill")
+                Image(systemName: "pencil.circle.fill")
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(.secondary)
                     .padding(5)
@@ -452,41 +447,8 @@ struct StickerPackDetailSettingsView: View {
         }
     }
 
-    private var stickerRemovalBinding: Binding<Bool> {
-        Binding(
-            get: { stickerToRemove != nil }, set: { if !$0 { stickerToRemove = nil } })
-    }
-
-    private func renamePack() {
-        guard let pack else { return }
-        let name = renamePackName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != pack.name else {
-            showsRename = false
-            return
-        }
-        Task {
-            guard await library.updatePack(id: packID, name: name) != nil else { return }
-            showsRename = false
-        }
-    }
-
-    private func removeSticker() {
-        guard let sticker = stickerToRemove else { return }
-        stickerToRemove = nil
-        Task { _ = await library.removeSticker(fromPack: packID, stickerID: sticker.id) }
-    }
-
     private func deletePack() {
-        Task {
-            if await library.deletePack(id: packID) { dismiss() }
-        }
-    }
-
-    private func unsubscribe() {
-        guard let pack else { return }
-        Task {
-            if await library.setSubscribed(false, pack: pack) { dismiss() }
-        }
+        Task { _ = await library.deletePack(id: packID) }
     }
 }
 
@@ -629,18 +591,9 @@ private struct StickerUploadSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voicePlaybackHeaderRoute) private var voiceHeaderRoute
-    @State private var emoji = ""
-    @State private var name = ""
+    @State private var caption = StickerCaption()
     @State private var isUploading = false
     @State private var uploadError: String?
-
-    private let emojiChoices = ["😀", "😍", "😂", "😮", "😢", "🎉", "🔥", "👍", "❤️", "👀"]
-
-    private var normalizedEmoji: String {
-        StickerPreferences.normalizedEmojiSequences(
-            emoji, maximum: StickerPreferences.maximumStickerEmojiCount
-        ).joined()
-    }
 
     var body: some View {
         NavigationStack {
@@ -649,25 +602,9 @@ private struct StickerUploadSheet: View {
                     StickerImportPreview(file: file)
                         .frame(maxWidth: .infinity, minHeight: 180)
                 }
-                Section("Sticker Details") {
-                    TextField("Emoji", text: $emoji, prompt: Text("e.g. 😊"))
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 38), spacing: 8)],
-                        alignment: .leading,
-                        spacing: 8
-                    ) {
-                        ForEach(emojiChoices, id: \.self) { candidate in
-                            Button(candidate) { appendEmoji(candidate) }
-                                .buttonStyle(.bordered)
-                                .accessibilityLabel("Choose \(candidate)")
-                        }
-                    }
-                    TextField("Name (optional)", text: $name)
-                    Text("Choose one to four emoji. The name is optional.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                StickerCaptionFields(caption: $caption).disabled(isUploading)
             }
+            .formStyle(.grouped)
             .navigationTitle("Add Sticker")
             .voicePlaybackHeader()
             #if os(iOS)
@@ -683,7 +620,7 @@ private struct StickerUploadSheet: View {
                     } else {
                         Button("Add") { addSticker() }
                             .disabled(
-                                normalizedEmoji.isEmpty || name.count > 255
+                                !caption.canCreate
                                     || library.accountID != accountID
                                     || !library.isOwnedPack(packID))
                     }
@@ -709,15 +646,10 @@ private struct StickerUploadSheet: View {
         }
     }
 
-    private func appendEmoji(_ candidate: String) {
-        let choices = StickerPreferences.normalizedEmojiSequences(
-            emoji + candidate, maximum: StickerPreferences.maximumStickerEmojiCount)
-        emoji = choices.joined()
-    }
-
     private func addSticker() {
-        let emoji = normalizedEmoji
-        guard !emoji.isEmpty, name.count <= 255, !isUploading,
+        let emoji = caption.trimmedEmoji
+        let name = caption.submittedName
+        guard caption.canCreate, !isUploading,
             library.accountID == accountID, library.isOwnedPack(packID)
         else { return }
         isUploading = true

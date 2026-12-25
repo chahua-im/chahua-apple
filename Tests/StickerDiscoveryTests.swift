@@ -6,12 +6,23 @@ import XCTest
 
 @MainActor
 final class StickerDiscoveryTests: XCTestCase {
+    func testIndividualSearchLimitsWholeDistinctEmojiAndDiversifiesShortcuts() {
+        let first = (0..<64).compactMap { Unicode.Scalar(0x1F600 + $0) }.map(String.init).joined()
+        XCTAssertEqual(StickerSearchTerms.limited(first + "😀👩‍💻"), first + "😀")
+        let prefix = String(repeating: "1", count: 254)
+        XCTAssertEqual(StickerSearchTerms.limited(prefix + "👩‍💻"), prefix)
+        XCTAssertEqual(
+            StickerSearchTerms.shortcuts(
+                publicEmojis: ["😀", "😂", "🍵", "❤️", "😢"],
+                favorites: [], recent: ["❤", "😢"]), ["❤️", "😢", "😀", "🍵", "😂"])
+    }
+
     func testPaginationDeduplicatesRowsButRetriesAndAdvancesUsingRawServerOffset() async {
         let api = FakeChatAPI()
         let library = StickerLibrary(apiClient: api, onInvalidToken: {})
         library.setAccount(1)
         let first = pack("first")
-        let initial = Task { await library.discover(query: " 茶 ", sort: .subscribers) }
+        let initial = Task { await library.discover(query: "", sort: .latest) }
         await api.waitForStickerDiscoveryRequests(1)
         await api.finishStickerDiscovery(0, with: .success(page([first, first], hasMore: true)))
         await initial.value
@@ -19,7 +30,7 @@ final class StickerDiscoveryTests: XCTestCase {
         XCTAssertEqual(library.discoveryCursor, 2)
 
         let failedPage = Task {
-            await library.discover(query: " 茶 ", sort: .subscribers, more: true)
+            await library.discover(query: "", sort: .latest, more: true)
         }
         await api.waitForStickerDiscoveryRequests(2)
         await api.finishStickerDiscovery(1, with: .failure(APIError.unavailable))
@@ -41,7 +52,7 @@ final class StickerDiscoveryTests: XCTestCase {
         XCTAssertNil(library.discoveryError)
 
         let finalPage = Task {
-            await library.discover(query: "茶", sort: .subscribers, more: true)
+            await library.discover(query: "", sort: .latest, more: true)
         }
         await api.waitForStickerDiscoveryRequests(4)
         await api.finishStickerDiscovery(3, with: .success(page([], hasMore: false)))
@@ -50,8 +61,8 @@ final class StickerDiscoveryTests: XCTestCase {
         XCTAssertNil(library.discoveryCursor)
         let requests = await api.recordedStickerDiscoveryRequests()
         XCTAssertEqual(requests.map { $0.offset }, [0, 2, 2, 4])
-        XCTAssertEqual(requests.map { $0.query }, ["茶", "茶", "茶", "茶"])
-        XCTAssertTrue(requests.allSatisfy { $0.limit == 20 && $0.sort == .subscribers })
+        XCTAssertTrue(
+            requests.allSatisfy { $0.query == nil && $0.limit == 20 && $0.sort == .latest })
     }
 
     func testSearchRetainsKnownRowsAndIgnoresOlderResponseAfterNewResultsArrive() async {
@@ -79,7 +90,7 @@ final class StickerDiscoveryTests: XCTestCase {
             1, with: .success(page([pack("obsolete")], hasMore: false)))
         await older.value
         XCTAssertEqual(library.discoveryPacks.map(\.id), ["latest"])
-        XCTAssertEqual(library.discoveryCursor, 1)
+        XCTAssertNil(library.discoveryCursor, "Only rankings page beyond the first 20 matches")
         XCTAssertEqual(library.discoveryRevision, revision)
         XCTAssertNil(library.discoveryError)
         XCTAssertFalse(library.isDiscovering)
@@ -130,7 +141,7 @@ final class StickerDiscoveryTests: XCTestCase {
                 createdAt: Date(timeIntervalSince1970: 0),
                 updatedAt: Date(timeIntervalSince1970: 0),
                 stickerCount: 0, isSubscribed: false),
-            visibility: .public, previewStickers: [], recentSubscriberCount: 2, subscriberCount: 5)
+            previewStickers: [], recentSubscriberCount: 2, subscriberCount: 5)
     }
 
     private func page(_ packs: [StickerPackDiscoveryItem], hasMore: Bool)

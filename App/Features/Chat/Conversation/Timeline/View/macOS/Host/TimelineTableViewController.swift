@@ -64,7 +64,7 @@
 
         private struct Position {
             let messageID: TimelineRowID?
-            let offset: CGFloat
+            var offset: CGFloat
             let originY: CGFloat
         }
 
@@ -492,6 +492,8 @@
                     1,
                     geometry.rowWidth
                         - (actions.isSelectingMessages ? TimelineRowView.selectionGutterWidth : 0)),
+                mediaHeightLimit: TimelineLayoutEnvironment.mediaHeightLimit(
+                    viewportHeight: geometry.size.height),
                 displayScale: geometry.scale,
                 bodySize: bodySize,
                 captionSize: MessageTextSizePreference.scaledSize(
@@ -659,7 +661,7 @@
                 let snapshot = latestSnapshot
                 latestSnapshot = nil
                 let dataChanged = prepared != nil
-                let position =
+                var position =
                     geometryChanged ? settledPosition ?? capturePosition() : capturePosition()
                 let layoutChanged =
                     dataChanged || geometryChanged || !newlyVisibleResizeRows.isEmpty
@@ -676,6 +678,16 @@
                             guard let old = preparedRows[row.id], let new = work.rows[row.id],
                                 old !== new, old.layout.size.height != new.layout.size.height
                             else { continue }
+                            // Collapsing from the end of a tall message brings its
+                            // beginning back into view below the floating header.
+                            if position.messageID == row.id,
+                                old.row.displayOptions != row.displayOptions,
+                                old.layout.size.height > new.layout.size.height
+                            {
+                                position.offset = max(
+                                    position.offset,
+                                    unobscuredHeaderInset - scrollView.contentInsets.top)
+                            }
                             changedHeights.insert(index)
                         }
                         preparedRows = work.rows
@@ -896,8 +908,8 @@
                     target = constrainedOrigin(
                         y: id == .unreadSeparator
                             ? frame.minY - unobscuredHeaderInset
-                            : frame.midY - unobscuredHeaderInset
-                                - unobscuredDocumentRect.height / 2)
+                            : frame.minY - unobscuredHeaderInset
+                                - max(0, (unobscuredDocumentRect.height - frame.height) / 2))
                 }
                 scroll(to: target, animated: animated, requestID: request.id)
             }
@@ -1118,12 +1130,16 @@
             .init(
                 openMedia: actions.openMedia == nil
                     ? nil : { [weak self] in self?.actions.openMedia?($0) },
+                toggleDisplayOption: { [weak self] in self?.model.toggleDisplayOption(for: $0, $1)
+                },
                 openSticker: actions.openSticker == nil
                     ? nil : { [weak self] in self?.actions.openSticker?($0) },
                 openReply: actions.openReply == nil
                     ? nil : { [weak self] in self?.actions.openReply?($0) },
                 openSystemMessage: actions.openSystemMessage == nil
                     ? nil : { [weak self] in self?.actions.openSystemMessage?($0) },
+                toggleBlockedGroup: actions.toggleBlockedGroup == nil
+                    ? nil : { [weak self] in self?.actions.toggleBlockedGroup?($0) },
                 openReactionDetails: actions.openReactionDetails == nil
                     ? nil : { [weak self] in self?.actions.openReactionDetails?($0) },
                 replyToMessage: actions.replyToMessage == nil
@@ -1192,7 +1208,7 @@
         override func viewWillDisappear() {
             super.viewWillDisappear()
             isDisappearing = true
-            model.suspendReadViewport()
+            reportReadVisibility()
         }
 
         override func viewDidDisappear() {
@@ -1338,8 +1354,9 @@
             guard
                 let index = voiceReporter.rowIndex(
                     in: rows, chatID: model.chatID, revision: installedRevision),
-                let region = preparedRows[rows[index].id]?.layout.voiceRegion(
-                    in: tableView.rect(ofRow: index))
+                let layout = preparedRows[rows[index].id]?.layout,
+                let region = voiceReporter.region(
+                    for: rows[index], layout: layout, in: tableView.rect(ofRow: index))
             else {
                 voiceReporter.report(false)
                 return
@@ -1354,19 +1371,22 @@
             voiceReporter.report(region: region, in: viewport)
         }
 
-        private var allowsReadTracking: Bool {
+        private var isTimelineVisible: Bool {
             guard !isDisappearing, !view.isHiddenOrHasHiddenAncestor, let window = view.window
             else { return false }
-            return window.isKeyWindow && window.attachedSheet == nil
-                && window.occlusionState.contains(.visible)
+            return window.attachedSheet == nil && window.occlusionState.contains(.visible)
+        }
+
+        private var allowsReadTracking: Bool {
+            isTimelineVisible && view.window?.isKeyWindow == true
         }
 
         func reportReadVisibility() {
-            if allowsReadTracking {
-                reportViewport(reason: .layout)
-            } else {
-                model.suspendReadViewport()
-            }
+            let visible = isTimelineVisible
+            let focused = view.window?.isKeyWindow == true
+            model.updateWindowVisibility(visible: visible, focused: focused)
+            if !visible || !focused { model.suspendReadViewport() }
+            if visible { reportViewport(reason: .layout) }
         }
 
         private func reportViewport(

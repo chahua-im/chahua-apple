@@ -16,6 +16,21 @@ private struct CreateStickerPackBody: Encodable {
 private struct UpdateStickerPackBody: Encodable {
     let name: String?
     let description: String?
+    let visibility: StickerPackVisibility?
+}
+
+/// PATCH distinguishes a cleared caption (null) from an unchanged field (omitted).
+private struct UpdateStickerBody: Encodable {
+    let emoji: String?
+    let name: String?
+
+    private enum CodingKeys: String, CodingKey { case emoji, name }
+
+    func encode(to encoder: any Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(emoji, forKey: .emoji)
+        try fields.encode(name, forKey: .name)
+    }
 }
 
 private struct StickerPackOrderBody: Encodable {
@@ -25,9 +40,8 @@ private struct StickerPackOrderBody: Encodable {
 private struct StickerMultipartBody {
     let boundary = "ChahuaSticker-\(UUID().uuidString)"
     let upload: StickerUpload
-    let emoji: String
+    let emoji: String?
     let name: String?
-    let description: String?
 
     func encoded() throws -> Data {
         guard
@@ -46,12 +60,11 @@ private struct StickerMultipartBody {
 
         var body = Data()
         body.reserveCapacity(file.count + 512)
-        appendField(named: "emoji", value: emoji, to: &body)
+        if let emoji = trimmed(emoji) {
+            appendField(named: "emoji", value: emoji, to: &body)
+        }
         if let name = trimmed(name) {
             appendField(named: "name", value: name, to: &body)
-        }
-        if let description = trimmed(description) {
-            appendField(named: "description", value: description, to: &body)
         }
         appendFile(file, to: &body)
         body.append(contentsOf: "--\(boundary)--\r\n".utf8)
@@ -160,13 +173,16 @@ extension ChahuaClient {
         )
     }
 
-    public func updateStickerPack(id: String, name: String?, description: String?) async throws
+    public func updateStickerPack(
+        id: String, name: String?, description: String?, visibility: StickerPackVisibility?
+    ) async throws
         -> StickerPackSummary
     {
         try await send(
             HTTPRequestSpec.json(
                 .patch, ["stickers", "packs", id],
-                body: UpdateStickerPackBody(name: name, description: description)),
+                body: UpdateStickerPackBody(
+                    name: name, description: description, visibility: visibility)),
             decoding: StickerPackSummary.self
         )
     }
@@ -176,10 +192,9 @@ extension ChahuaClient {
     }
 
     public func uploadStickerToPack(
-        id: String, upload: StickerUpload, emoji: String, name: String?, description: String?
+        id: String, upload: StickerUpload, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse {
-        let multipart = StickerMultipartBody(
-            upload: upload, emoji: emoji, name: name, description: description)
+        let multipart = StickerMultipartBody(upload: upload, emoji: emoji, name: name)
         return try await send(
             HTTPRequestSpec(
                 method: .post, path: ["stickers", "packs", id, "stickers"],
@@ -188,6 +203,15 @@ extension ChahuaClient {
             ),
             decoding: MessageStickerResponse.self
         )
+    }
+
+    public func updateSticker(id: String, emoji: String?, name: String?) async throws
+        -> MessageStickerResponse
+    {
+        try await send(
+            HTTPRequestSpec.json(
+                .patch, ["stickers", id], body: UpdateStickerBody(emoji: emoji, name: name)),
+            decoding: MessageStickerResponse.self)
     }
 
     public func removeStickerFromPack(id: String, stickerID: String) async throws {

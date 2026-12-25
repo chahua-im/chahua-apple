@@ -423,6 +423,15 @@ struct NotificationSettingsView: View {
                 .disabled(unreadBadgeColor == ConversationUnreadBadgeColor.default.rawValue)
             }
         case .conversations:
+            Picker(
+                "Open chats at",
+                selection: Binding(
+                    get: { displayValues.resumeLastPosition },
+                    set: { chatStore.displayPreferences.setResumeLastPosition($0, for: me.uid) })
+            ) {
+                Text("First unread message").tag(false)
+                Text("Last reading position").tag(true)
+            }
             Toggle(
                 "Show 'Threads' in Messages",
                 isOn: Binding(
@@ -444,6 +453,38 @@ struct NotificationSettingsView: View {
                     set: { chatStore.displayPreferences.setShowDmDetails($0, for: me.uid) })
             )
             .toggleStyle(.switch)
+            #if os(macOS)
+                Toggle(
+                    "Show chat name in window title",
+                    isOn: Binding(
+                        get: { displayValues.showChatWindowTitle },
+                        set: {
+                            chatStore.displayPreferences.setShowChatWindowTitle($0, for: me.uid)
+                        })
+                )
+                .toggleStyle(.switch)
+                Toggle(
+                    "Pause following when the window loses focus",
+                    isOn: Binding(
+                        get: { displayValues.pauseFollowingOnBlur },
+                        set: {
+                            chatStore.displayPreferences.setPauseFollowingOnBlur($0, for: me.uid)
+                        })
+                )
+                .toggleStyle(.switch)
+            #endif
+            Toggle(
+                "Hide blocked users’ group messages",
+                isOn: Binding(
+                    get: { displayValues.hideBlockedGroupMessages },
+                    set: { chatStore.setHideBlockedGroupMessages($0, for: me.uid) })
+            )
+            .toggleStyle(.switch)
+            if displayValues.hideBlockedGroupMessages, chatStore.blockListRefreshFailed {
+                Button("Couldn’t update blocked users. Retry") {
+                    chatStore.refreshBlockedGroupUsers()
+                }
+            }
             AccountChatPreferenceRow(store: chatStore, accountUID: me.uid, preference: .membership)
                 .id("membership-\(me.uid)-\(chatStore.sessionRevision)")
             AccountChatPreferenceRow(

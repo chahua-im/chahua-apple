@@ -1,3 +1,4 @@
+import ChahuaAPI
 import CryptoKit
 import Foundation
 import XCTest
@@ -78,6 +79,54 @@ final class ConversationDisplayPreferencesTests: XCTestCase {
         preferences.activate(uid: 1)
         XCTAssertFalse(preferences.values.showThreadsInMessages)
         XCTAssertFalse(preferences.values.showAllAvatars)
+    }
+
+    func testGroupFilterAndWindowPrivacyStayWithTheAccountAndServer() {
+        let defaults = isolatedDefaults()
+        let preferences = ConversationDisplayPreferences(defaults: defaults, namespace: "a")
+        preferences.activate(uid: 12)
+        preferences.setHideBlockedGroupMessages(true, for: 12)
+        preferences.setPauseFollowingOnBlur(true, for: 12)
+        preferences.setShowChatWindowTitle(true, for: 12)
+        preferences.installBlockedUsers([42], for: 12)
+        preferences.activate(uid: 13)
+        preferences.installBlockedUsers([99], for: 12)
+        XCTAssertEqual(preferences.values, .init())
+        let reopened = ConversationDisplayPreferences(defaults: defaults, namespace: "a")
+        reopened.activate(uid: 12)
+        XCTAssertTrue(reopened.values.hidesGroupSender(42))
+        XCTAssertFalse(reopened.values.hidesGroupSender(99))
+        XCTAssertTrue(reopened.values.pauseFollowingOnBlur)
+        XCTAssertTrue(reopened.values.showChatWindowTitle)
+        let other = ConversationDisplayPreferences(defaults: defaults, namespace: "b")
+        other.activate(uid: 12)
+        XCTAssertEqual(other.values, .init())
+        reopened.reset(uid: 12)
+        XCTAssertEqual(reopened.values, .init())
+    }
+
+    func testPositionsAreOptInAndRespectAccountAndThreadBoundaries() {
+        let defaults = isolatedDefaults()
+        let chat = ConversationKey(chatID: "9")
+        let thread = ConversationKey(chatID: "9", threadID: "99")
+        let first = ConversationDisplayPreferences(defaults: defaults, namespace: "test")
+        first.activate(uid: 7)
+        first.rememberPosition(MessageID(2), for: chat, uid: 7)
+        first.setResumeLastPosition(true, for: 7)
+        XCTAssertNil(first.readingPosition(for: chat, uid: 7))
+        first.rememberPosition(MessageID(20), for: chat, uid: 7)
+        first.rememberPosition(MessageID(105), for: thread, uid: 7)
+        let second = ConversationDisplayPreferences(defaults: defaults, namespace: "test")
+        second.activate(uid: 8)
+        second.setResumeLastPosition(true, for: 8)
+        XCTAssertNil(second.readingPosition(for: chat, uid: 8))
+        second.rememberPosition(MessageID(22), for: chat, uid: 7)
+        second.activate(uid: 7)
+        XCTAssertEqual(second.readingPosition(for: chat, uid: 7), MessageID(20))
+        XCTAssertEqual(second.readingPosition(for: thread, uid: 7), MessageID(105))
+        second.reset(uid: 7)
+        second.setResumeLastPosition(true, for: 7)
+        XCTAssertNil(second.readingPosition(for: thread, uid: 7))
     }
 
     func testInactiveAndStaleSettersCannotChangeAccountValues() {

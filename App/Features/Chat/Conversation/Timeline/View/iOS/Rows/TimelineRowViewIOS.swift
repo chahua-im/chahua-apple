@@ -271,7 +271,7 @@
                     action: { [weak self] in
                         guard let binding = self?.binding,
                             case .message(let row) = binding.presentation.row,
-                            let message = row.entry.remoteMessage, !message.isDeleted
+                            let message = row.entry.remoteMessage
                         else { return }
                         binding.actions.openThread?(message.id)
                     })
@@ -580,7 +580,8 @@
         }
         override func layoutSubviews() {
             super.layoutSubviews()
-            layer.cornerRadius = isDate ? bounds.height / 2 : 0
+            layer.cornerRadius =
+                isDate ? bounds.height / 2 : binding?.presentation.isDiscussionCard == true ? 12 : 0
         }
         private func updatePaint() {
             guard let binding else { return }
@@ -620,6 +621,7 @@
                         color: color,
                         linksEnabled: binding.actions.canOpenSystemTargets(in: binding.context))
                     ?? NSAttributedString(string: text)
+                if p.isDiscussionCard { backgroundColor = UIColor(ChahuaTheme.secondaryBackground) }
                 systemLayout.container.lineBreakMode = .byWordWrapping
                 systemLayout.update(attributed, lineLimit: 0)
             }

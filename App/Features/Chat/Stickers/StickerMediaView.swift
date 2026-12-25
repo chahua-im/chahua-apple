@@ -85,6 +85,7 @@ struct StickerMediaView: View {
 @MainActor
 final class StickerMediaSurfaceView: StickerNativeView {
     private let imageView = TimelineImageView(frame: .zero)
+    private let loadingTile = CALayer()
     #if os(iOS)
         private let statusLabel = UILabel(frame: .zero)
         private let progress = UIActivityIndicatorView(style: .medium)
@@ -171,6 +172,17 @@ final class StickerMediaSurfaceView: StickerNativeView {
                     self, selector: #selector(visibilityChanged), name: name, object: nil)
             }
         #endif
+        // The reusable native timeline surface also backs SwiftUI previews. A
+        // layer behind the artwork disappears when pixels arrive, without a
+        // second image request or a SwiftUI state change during native layout.
+        loadingTile.backgroundColor = CGColor(gray: 0.5, alpha: 0.13)
+        loadingTile.cornerRadius = 10
+        loadingTile.isHidden = true
+        #if os(iOS)
+            layer.addSublayer(loadingTile)
+        #else
+            layer?.addSublayer(loadingTile)
+        #endif
         addSubview(imageView)
         addSubview(statusLabel)
         addSubview(progress)
@@ -222,6 +234,7 @@ final class StickerMediaSurfaceView: StickerNativeView {
         self.insetsArtwork = insetsArtwork
         let type = media.contentType.lowercased()
         isVideo = type.hasPrefix("video/")
+        if changed { loadingTile.isHidden = isVideo }
         imageView.isHidden =
             isVideo
             && (failure != nil || !hasVideoPoster
@@ -309,6 +322,7 @@ final class StickerMediaSurfaceView: StickerNativeView {
         mediaGeneration &+= 1
         media = nil
         mediaContext = nil
+        loadingTile.isHidden = true
         failure = nil
         userInitiated = false
         videoLoading = false
@@ -555,6 +569,7 @@ final class StickerMediaSurfaceView: StickerNativeView {
             x: slot.midX - size.width / 2, y: slot.midY - size.height / 2,
             width: size.width, height: size.height)
         imageView.frame = artwork
+        loadingTile.frame = artwork
         video?.view.frame = artwork
         #if os(iOS)
             progress.center = CGPoint(x: bounds.midX, y: bounds.midY)
@@ -580,7 +595,13 @@ final class StickerMediaSurfaceView: StickerNativeView {
         imagePixels = pixels
         // Image failures belong to TimelineImageView, whose native Retry must stay
         // visible rather than being replaced by the video failure surface.
-        imageView.onLoadFailure = { [weak self] error in self?.onError?(error) }
+        imageView.onImageAvailabilityChanged = { [weak self] available in
+            self?.loadingTile.isHidden = available
+        }
+        imageView.onLoadFailure = { [weak self] error in
+            self?.loadingTile.isHidden = true
+            self?.onError?(error)
+        }
         imageView.configure(
             url: URL(string: media.url), contentMode: .fit,
             animates: RemoteImageFormat.isAnimated(contentType: media.contentType),
@@ -588,6 +609,7 @@ final class StickerMediaSurfaceView: StickerNativeView {
     }
 
     private func showFailure(_ description: String) {
+        loadingTile.isHidden = true
         failure = description
         imageView.isHidden = true
         videoLoading = false
@@ -623,6 +645,7 @@ final class StickerMediaSurfaceView: StickerNativeView {
 
     private func updateProgress(visible: Bool) {
         let loading = videoLoading && !hasVideoPoster && failure == nil && visible
+        if isVideo { loadingTile.isHidden = !loading }
         #if os(iOS)
             if loading { progress.startAnimating() } else { progress.stopAnimating() }
         #else

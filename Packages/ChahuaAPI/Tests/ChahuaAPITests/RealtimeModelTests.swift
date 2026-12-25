@@ -9,6 +9,31 @@ final class RealtimeModelTests: XCTestCase {
     private let largeMessageID = MessageID(9_007_199_254_740_993)
     private let timestamp = "2026-09-01T12:34:56.123Z"
 
+    func testThreadBrowseKeepsOpaqueCursorAndLatestReply() throws {
+        var root = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(messageJSON.utf8)) as? [String: Any])
+        var reply = root
+        reply["id"] = "9007199254740994"
+        reply["message"] = "last visible"
+        root["threadInfo"] =
+            [
+                "replyCount": 4, "lastReply": reply,
+                "activity": ["lastReplyAt": timestamp, "activeUntil": "2026-09-01T12:44:56Z"],
+            ] as [String: Any]
+        let wire: [String: Any] = ["threads": [root], "nextCursor": "4:9007199254740993"]
+        let page = try JSONCoding.decoder.decode(
+            ListChatThreadsResponse.self,
+            from: JSONSerialization.data(withJSONObject: wire))
+        let info = try XCTUnwrap(page.threads.first?.threadInfo)
+        XCTAssertEqual(info.lastReply?.message, "last visible")
+        XCTAssertEqual(info.activity?.lastReplyAt, info.lastReply?.createdAt)
+        let query = ListChatThreadsQuery(
+            cursor: page.nextCursor, order: .mostReplies, includeLastReply: true)
+        XCTAssertEqual(
+            Dictionary(uniqueKeysWithValues: query.queryItems.map { ($0.name, $0.value ?? "") }),
+            ["cursor": "4:9007199254740993", "order": "mostReplies", "includeLastReply": "true"])
+    }
+
     func testAttachmentStateDefaultsAndAlwaysEncodesWithoutBoolAlias() throws {
         let value = AttachmentResponse(
             id: "media", url: "https://media.example/original", kind: "image", size: 123,
@@ -51,7 +76,11 @@ final class RealtimeModelTests: XCTestCase {
         }
     }
 
-    func testCompactAttachmentsCarryOnlyKind() throws {
+    func testCompactAttachmentsAcceptOptionalFileNameWithoutAvailability() throws {
+        let named = try JSONDecoder().decode(
+            MessagePreviewAttachment.self,
+            from: Data(#"{"kind":"application/pdf","fileName":"a.pdf"}"#.utf8))
+        XCTAssertEqual(named.fileName, "a.pdf")
         let compact = MessagePreviewAttachment(kind: "image")
         let wire = try XCTUnwrap(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(compact)) as? [String: String])
@@ -63,6 +92,54 @@ final class RealtimeModelTests: XCTestCase {
                     from: Data("{\"kind\":\"image\",\(extra)}".utf8)),
                 compact)
         }
+    }
+
+    func testStickerCaptionsSurviveSavedAndForwardedPreviews() throws {
+        let sender = User(uid: 2, gender: 0, name: "Captured", avatarUrl: nil, userGroup: nil)
+        let date = Date(timeIntervalSince1970: 1)
+        let labels = MessagePreviewRenderer.Labels(
+            attachment: "file", deleted: "deleted", image: "image",
+            invite: "invite", sticker: "[Sticker]", video: "video", voiceMessage: "voice")
+        for (emoji, name, expected) in [
+            ("", "", "[Sticker]"), ("", "茶", "[Sticker] 茶"),
+            ("🍵", "", "[Sticker] 🍵"), ("🍵", "茶", "[Sticker] 🍵 茶"),
+        ] {
+            let saved = SavedMessageResponse(
+                id: "saved", originalMessageId: MessageID(7), originalChatId: "source",
+                originalSenderUid: sender.uid, originalCreatedAt: date, savedAt: date,
+                messageType: .sticker,
+                sender: sender,
+                chat: SavedChatSnapshot(id: "source", name: "Captured chat", avatarUrl: nil),
+                sticker: SavedStickerSnapshot(
+                    id: "s", emoji: emoji, name: name, mediaUrl: "https://media.example/s",
+                    mediaContentType: "image/png"), canLocateContext: false)
+            let forwarded = try JSONDecoder().decode(
+                ForwardedMessageResponse.self,
+                from: JSONEncoder().encode(saved.capturedRecord))
+            let preview = forwarded.timelineMessage.replyPreview
+            XCTAssertEqual(MessagePreviewRenderer.render(preview, labels: labels), expected)
+            XCTAssertEqual(
+                MessagePreviewRenderer.render(preview.redactedForDeletion(), labels: labels),
+                "deleted")
+        }
+    }
+
+    func testOnlySingleFileReplyCarriesNameAndInternalForwardOmitsIt() {
+        let file = AttachmentResponse(
+            id: "f", url: "https://media.example/image", kind: "image/png",
+            size: 12, fileName: "original.png")
+        let message = MessageResponse(
+            id: MessageID(8), chatId: "chat", clientGeneratedId: "client",
+            messageType: .file,
+            sender: User(uid: 1, gender: 0, name: nil, avatarUrl: nil, userGroup: nil),
+            createdAt: .distantPast, hasAttachments: true, attachments: [file])
+        XCTAssertEqual(message.replyPreview.attachments.first?.fileName, "original.png")
+        XCTAssertNil(message.compactForwardPreview.attachments.first?.fileName)
+        XCTAssertTrue(
+            message.replacingAttachments([file, file]).replyPreview.attachments.allSatisfy {
+                $0.fileName == nil
+            })
+        XCTAssertTrue(message.redactedForDeletion().replyPreview.attachments.isEmpty)
     }
 
     func testUnavailableAttachmentsSurviveSavedAndForwardedSnapshotConversions() throws {
@@ -551,6 +628,25 @@ final class RealtimeModelTests: XCTestCase {
         XCTAssertNil(threadRemoved.pin)
     }
 
+    func testPrivatePackChangeAndSubscriptionEvents() throws {
+        guard
+            case .stickerPackChanged(let change) = try event(
+                "stickerPackChanged",
+                #"{"packId":"9007199254740993","visibility":"private","deleted":true,"deletedAt":"2026-09-01T00:00:00Z","updatedAt":"2026-09-01T00:00:00Z","name":"Tea","description":null,"stickerCount":0,"previewStickers":[],"contentChanged":false}"#
+            )
+        else { return XCTFail("Expected a sticker pack change") }
+        XCTAssertEqual(change.packId, largeID)
+        XCTAssertEqual(change.visibility, .private)
+        XCTAssertEqual(change.deletedAt, change.updatedAt)
+        guard
+            case .stickerPackOrderUpdated(let update) = try event(
+                "stickerPackOrderUpdated",
+                #"{"order":[],"subscription":{"packId":"9007199254740993","isSubscribed":false}}"#)
+        else { return XCTFail("Expected an unsubscribe event") }
+        XCTAssertEqual(update.subscription?.packId, largeID)
+        XCTAssertEqual(update.subscription?.isSubscribed, false)
+    }
+
     func testStickerFriendAndControlEvents() throws {
         guard
             case .stickerPackOrderUpdated(let order) = try event(
@@ -594,6 +690,11 @@ final class RealtimeModelTests: XCTestCase {
         else { return XCTFail("Expected member speaking mode") }
         XCTAssertEqual(memberMode.uid, 17)
         XCTAssertEqual(memberMode.effectiveSpeakingMode, .repliesOnly)
+        guard
+            case .inviteJoinRequestsChanged(let requestChatID) = try event(
+                "inviteJoinRequestsChanged", #"{"chatId":"9007199254740993"}"#)
+        else { return XCTFail("Expected join request invalidation") }
+        XCTAssertEqual(requestChatID, largeID)
         guard
             case .chatMembershipChanged(let membership) = try event(
                 "chatMembershipChanged", #"{"chatId":"9007199254740993"}"#)

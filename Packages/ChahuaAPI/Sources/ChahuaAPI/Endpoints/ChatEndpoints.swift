@@ -73,6 +73,12 @@ public struct ListMembersQuery: Sendable, Equatable {
     }
 }
 
+/// Omit the scope entirely to keep the removed member’s messages.
+public enum MemberMessageRecall: String, Sendable {
+    case last24Hours = "last24h"
+    case all
+}
+
 private struct UpdateGroupMemberRoleBody: Encodable {
     let role: GroupRole
 }
@@ -273,9 +279,14 @@ extension ChahuaClient {
         )
     }
 
-    public func removeGroupMember(chatID: String, uid: Int32) async throws {
+    public func removeGroupMember(chatID: String, uid: Int32, deleteMessages: MemberMessageRecall?)
+        async throws
+    {
+        let query =
+            deleteMessages.map { [URLQueryItem(name: "deleteMessages", value: $0.rawValue)] } ?? []
         try await send(
-            HTTPRequestSpec(method: .delete, path: ["group", chatID, "members", String(uid)]))
+            HTTPRequestSpec(
+                method: .delete, path: ["group", chatID, "members", String(uid)], query: query))
     }
 
     public func friendRelationship(peerUID: Int32) async throws -> FriendRelationshipResponse {

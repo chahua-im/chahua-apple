@@ -785,6 +785,31 @@ final class ConversationScopeTests: XCTestCase {
         XCTAssertEqual(group.previewSenderName(), "Ada")
     }
 
+    func testDraftSummaryCopyAndEditIgnorePersonalMentionsInCode() throws {
+        let text = "@[uid:2] `@[uid:2]` `@[uid:3]`"
+        let message = try TimelineTestFixtures.message(
+            id: 1, at: 1, text: text,
+            fields: [
+                "mentions": [
+                    ["uid": 2, "gender": 0, "username": "Alice"],
+                    ["uid": 3, "gender": 0, "username": "Bob"],
+                ]
+            ])
+        let nodes = MessageSummaryContent.summary(message.replyPreview)
+        XCTAssertEqual(
+            MessageSummaryContent.plain(nodes, mentions: [], draftNames: [2: "小明"]),
+            "@小明 @[uid:2] @[uid:3]")
+        XCTAssertEqual(
+            MessageMentions.plainText(text, mentions: message.mentions),
+            "@Alice `@[uid:2]` `@[uid:3]`")
+        XCTAssertTrue(MessageMentions.notifies(2, in: message))
+        XCTAssertFalse(MessageMentions.notifies(3, in: message))
+        XCTAssertTrue(message.replacingMessageText("`@[uid:2]`").mentions.isEmpty)
+        let code = NSAttributedString(string: "```\n@al")
+        XCTAssertNil(
+            ComposerMentionText.query(in: code, selection: .init(location: code.length, length: 0)))
+    }
+
     func testMessagePreviewCollapsesNewlineRunsWithoutChangingBodyOrOrdinarySpaces() throws {
         let body = "First\nsecond\r\n\r\nthird\n\n\n@[uid:2]\u{2028}\u{2029}last  words"
         let message = try TimelineTestFixtures.message(

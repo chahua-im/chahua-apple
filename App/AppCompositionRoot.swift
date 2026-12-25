@@ -100,7 +100,10 @@ final class AppCompositionRoot {
             displayPreferences: ConversationDisplayPreferences(
                 defaults: preferenceDefaults, namespace: mediaNamespace),
             historyCache: historyCache,
+            managedGroupPreferences: (preferenceDefaults, mediaNamespace),
             onInvalidToken: invalidToken)
+        chatStore.stickers.searchHistory = GlobalSearchHistoryStore(
+            defaults: preferenceDefaults, namespace: "stickers:" + mediaNamespace)
         if productionLifecycle { chatStore.setForegroundActive(false) }
         #if os(iOS)
             outboxRefresh =
@@ -180,6 +183,7 @@ final class AppCompositionRoot {
                 self.realtimeCoordinator.setSession(uid: me.uid, verified: verified)
                 self.chatStore.displayPreferences.activate(uid: me.uid)
                 self.chatStore.currentUserProfile = me
+                if verified { self.chatStore.refreshBlockedGroupUsers() }
                 self.notifications.setSession(uid: verified ? me.uid : nil)
                 if verified { self.chatStore.replayPendingReads() }
             } else {
@@ -284,6 +288,7 @@ final class AppCompositionRoot {
         MessageTextSizePreference.reset(in: preferenceDefaults)
         chatStore.displayPreferences.reset(uid: uid)
         globalSearchHistory.account(uid).replace(with: [])
+        chatStore.stickers.searchHistory?.account(uid).replace(with: [])
         StickerPreferences.reset(for: uid, in: preferenceDefaults)
         VoicePlaybackSession.shared.resetSpeed(in: preferenceDefaults)
     }

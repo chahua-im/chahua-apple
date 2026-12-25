@@ -9,6 +9,9 @@ final class JoinGroupModel: ObservableObject {
             if GroupInviteLink.code(from: oldValue) != parsedCode { cancel() }
         }
     }
+    @Published var verificationMessage = ""
+    @Published private var submittedCode: String?
+    private var refreshAfterSubmission = false
     @Published private(set) var preview: GroupInvitePreview?
     @Published private(set) var isLoadingPreview = false
     @Published private(set) var isSubmitting = false
@@ -55,7 +58,15 @@ final class JoinGroupModel: ObservableObject {
     }
 
     var parsedCode: String? { GroupInviteLink.code(from: input) }
-    var isDirty: Bool { !completed && input != initialInput }
+    var isDirty: Bool {
+        !completed
+            && (!verificationMessage.isEmpty
+                || (input != initialInput && (submittedCode == nil || parsedCode != submittedCode)))
+    }
+    var trimmedMessage: String {
+        verificationMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    var verificationTooLong: Bool { trimmedMessage.unicodeScalars.count > 200 }
     var isCurrentSession: Bool {
         accountUID != nil && store.currentUserProfile?.uid == accountUID
             && store.sessionRevision == sessionRevision
@@ -64,14 +75,27 @@ final class JoinGroupModel: ObservableObject {
         guard isCurrentSession, !isLoadingPreview, !isSubmitting, !completed,
             let preview, preview.invite.code == parsedCode
         else { return false }
-        return preview.invite.revokedAt == nil
-            && (preview.invite.expiresAt.map { $0 > Date() } ?? true)
-            && (preview.alreadyMember || preview.canJoin)
+        if preview.alreadyMember { return true }
+        guard preview.invite.isActive, preview.requestStatus != .pending else { return false }
+        if preview.canApply {
+            return !verificationTooLong && !trimmedMessage.contains("\0")
+                && (preview.invite.approvalQuestion == nil || !trimmedMessage.isEmpty)
+        }
+        return preview.canJoin
     }
 
     var actionTitle: String {
         guard let preview else { return AppLanguage.localized("Join Group") }
         if preview.alreadyMember { return AppLanguage.localized("Open Group") }
+        if preview.requestStatus == .pending { return AppLanguage.localized("Request pending") }
+        if preview.invite.revokedAt != nil { return AppLanguage.localized("Revoked") }
+        if let expiry = preview.invite.expiresAt, expiry <= eligibilityDate {
+            return AppLanguage.localized("Expired")
+        }
+        if preview.canApply {
+            return preview.requestStatus == .rejected
+                ? AppLanguage.localized("Apply again") : AppLanguage.localized("Request to Join")
+        }
         if !preview.canJoin {
             if preview.invite.usedAt != nil, preview.invite.targetUid == accountUID {
                 return AppLanguage.localized("Invitation already used")
@@ -105,6 +129,19 @@ final class JoinGroupModel: ObservableObject {
         await lookup(debounce: false)
     }
 
+    func refreshStatus() async {
+        guard preview != nil else { return }
+        if isSubmitting {
+            refreshAfterSubmission = true
+            return
+        }
+        guard !isLoadingPreview, !completed, let code = parsedCode, isCurrentSession else { return }
+        let generation = lookupGeneration
+        isLoadingPreview = true
+        await requestPreview(code: code, generation: generation)
+        if generation == lookupGeneration { isLoadingPreview = false }
+    }
+
     func submit() async -> ChatListItem? {
         eligibilityDate = Date()
         guard canSubmit, let preview, let code = parsedCode, !Task.isCancelled else { return nil }
@@ -121,6 +158,22 @@ final class JoinGroupModel: ObservableObject {
                 }
             }
             do {
+                if !preview.alreadyMember && preview.canApply {
+                    let message = self.trimmedMessage
+                    let request = try await self.store.applyForGroupInvite(
+                        code: code, verificationMessage: message.isEmpty ? nil : message)
+                    try Task.checkCancellation()
+                    guard self.isCurrent(generation: generation, code: code) else { return nil }
+                    guard request.chatId == preview.chat.id, request.applicantUid == self.accountUID
+                    else { throw APIError.unexpectedResponse }
+                    self.preview?.acceptApplication(request)
+                    self.submittedCode = code
+                    self.verificationMessage = ""
+                    if self.refreshAfterSubmission {
+                        await self.requestPreview(code: code, generation: generation)
+                    }
+                    return nil
+                }
                 let chat =
                     preview.alreadyMember
                     ? self.store.groupChatSnapshot(preview.chat)
@@ -137,7 +190,9 @@ final class JoinGroupModel: ObservableObject {
                 guard self.isCurrent(generation: generation, code: code), !Task.isCancelled else {
                     return nil
                 }
-                if let status = Self.statusCode(for: error), status == 403 || status == 409 {
+                if let status = Self.statusCode(for: error),
+                    status == 403 || status == 409 || (status == 400 && preview.canApply)
+                {
                     // A membership/policy race must replace permission with an authoritative read.
                     self.preview = nil
                     self.expiryTask?.cancel()
@@ -165,6 +220,13 @@ final class JoinGroupModel: ObservableObject {
     }
 
     func cancel() {
+        submittedCode = nil
+        verificationMessage = ""
+        resetLookup()
+    }
+
+    private func resetLookup() {
+        refreshAfterSubmission = false
         lookupGeneration += 1
         previewTask?.cancel()
         previewTask = nil
@@ -180,7 +242,7 @@ final class JoinGroupModel: ObservableObject {
     }
 
     private func lookup(debounce: Bool) async {
-        cancel()
+        resetLookup()
         guard isCurrentSession, let code = parsedCode else { return }
         let generation = lookupGeneration
         isLoadingPreview = true
@@ -220,6 +282,7 @@ final class JoinGroupModel: ObservableObject {
             guard isCurrent(generation: generation, code: code) else { return }
             guard response.invite.code == code else { throw APIError.unexpectedResponse }
             preview = response
+            if !response.canApply { verificationMessage = "" }
             error = nil
             canRetryPreview = false
             eligibilityDate = Date()

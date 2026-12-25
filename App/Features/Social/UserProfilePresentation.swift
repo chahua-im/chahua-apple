@@ -8,7 +8,7 @@ import SwiftUI
 /// Profiles are independent cards on Mac/iPad, never pages inside a chat inspector.
 /// Compact iPhone retains native pushed navigation.
 struct UserProfilePresentation: ViewModifier {
-    @Binding var uid: Int32?
+    @Binding var route: UserProfileRoute?
     let currentUserID: Int32
     let store: ChatStore
     let onOpenChat: (ChatListItem) -> Void
@@ -23,33 +23,33 @@ struct UserProfilePresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         if Self.usesModal {
-            content.voicePlaybackCovered(uid != nil).sheet(
+            content.voicePlaybackCovered(route != nil).sheet(
                 isPresented: Binding(
-                    get: { uid != nil }, set: { if !$0 { uid = nil } }
+                    get: { route != nil }, set: { if !$0 { route = nil } }
                 )
             ) {
-                if let uid {
+                if let route {
                     NavigationStack {
                         UserProfileView(
-                            uid: uid, currentUserID: currentUserID, store: store,
-                            onClose: { self.uid = nil },
+                            uid: route.uid, currentUserID: currentUserID, store: store,
+                            onClose: { self.route = nil }, sourceGroupID: route.groupID,
                             onOpenChat: { chat in
-                                self.uid = nil
+                                self.route = nil
                                 onOpenChat(chat)
                             }
                         )
                         .voicePlaybackHeader()
                     }
-                    .voicePlaybackCover { self.uid = nil }
-                    .id(uid)
+                    .voicePlaybackCover { self.route = nil }
+                    .id(route)
                     .modifier(ProfileModalSizing())
                 }
             }
         } else {
-            content.navigationDestination(item: $uid) { uid in
+            content.navigationDestination(item: $route) { route in
                 UserProfileView(
-                    uid: uid, currentUserID: currentUserID, store: store,
-                    onOpenChat: onOpenChat
+                    uid: route.uid, currentUserID: currentUserID, store: store,
+                    sourceGroupID: route.groupID, onOpenChat: onOpenChat
                 )
                 .voicePlaybackHeader()
             }

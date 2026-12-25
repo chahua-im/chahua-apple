@@ -1,10 +1,12 @@
 import ChahuaAPI
+import ChahuaMarkdown
 import Combine
 import Foundation
 
 @MainActor
 final class ChatDraftStore: ObservableObject {
     @Published private(set) var drafts: [ConversationKey: String] = [:]
+    @Published private var storedMentionNames: [ConversationKey: [Int32: String]] = [:]
     @Published private var draftReplies: [ConversationKey: MessagePreview] = [:]
     @Published private var storedDraftLinkPreviews: [ConversationKey: [LinkPreviewInput]] = [:]
     @Published private(set) var draftUpdatedAt: [ConversationKey: Date] = [:]
@@ -14,6 +16,7 @@ final class ChatDraftStore: ObservableObject {
     private var draftRevisions: [ConversationKey: Int64] = [:]
     private var unsavedDrafts = Set<ConversationKey>()
     private var composingDrafts = Set<ConversationKey>()
+    private var clearingDrafts = Set<ConversationKey>()
     private var deferredDraftFlushes = Set<ConversationKey>()
     private var pendingDraftSaves: [ConversationKey: Task<Void, Never>] = [:]
     private var deletedReplyIDs: [String: Set<MessageID>] = [:]
@@ -38,12 +41,17 @@ final class ChatDraftStore: ObservableObject {
         let reply = normalizedReply(snapshot.draft.replyToMessage, chatID: snapshot.chatID)
         if unsavedDrafts.contains(key),
             drafts[key] != snapshot.draft.text || draftReplies[key] != reply
+                || storedMentionNames[key, default: [:]] != snapshot.draft.mentionNames
                 || storedDraftLinkPreviews[key, default: []] != snapshot.draft.linkPreviews
         {
             draftRevisions[key] = max(
                 draftRevisions[key, default: 0], snapshot.draft.editRevision + 1)
         } else if snapshot.draft.editRevision >= draftRevisions[key, default: 0] {
             if drafts[key] != snapshot.draft.text { drafts[key] = snapshot.draft.text }
+            if storedMentionNames[key, default: [:]] != snapshot.draft.mentionNames {
+                storedMentionNames[key] =
+                    snapshot.draft.mentionNames.isEmpty ? nil : snapshot.draft.mentionNames
+            }
             if draftReplies[key] != reply { draftReplies[key] = reply }
             if storedDraftLinkPreviews[key, default: []] != snapshot.draft.linkPreviews {
                 storedDraftLinkPreviews[key] = snapshot.draft.linkPreviews
@@ -59,6 +67,10 @@ final class ChatDraftStore: ObservableObject {
 
     func draftText(chatID: String, threadID: String? = nil) -> String {
         drafts[ConversationKey(chatID: chatID, threadID: threadID), default: ""]
+    }
+
+    func draftMentionNames(chatID: String, threadID: String? = nil) -> [Int32: String] {
+        storedMentionNames[ConversationKey(chatID: chatID, threadID: threadID), default: [:]]
     }
 
     func draftReply(chatID: String, threadID: String? = nil) -> MessagePreview? {
@@ -94,15 +106,42 @@ final class ChatDraftStore: ObservableObject {
         scheduleDraftSave(key: key)
     }
 
+    func refreshReplyTarget(_ message: MessageResponse) {
+        for (key, reply) in draftReplies
+        where key.chatID == message.chatId
+            && reply.id == message.id && !reply.isDeleted
+        {
+            refreshReply(message.replyPreview, key: key)
+        }
+    }
+
+    func reconcileReply(_ change: TimelineTargetChange, key: ConversationKey) {
+        guard let reply = draftReplies[key], !reply.isDeleted else { return }
+        let updated = change.refreshedReply(reply)
+        if updated.isDeleted {
+            redactReplyTargets([reply.id], chatID: key.chatID)
+        } else {
+            refreshReply(updated, key: key)
+        }
+    }
+
+    private func refreshReply(_ reply: MessagePreview, key: ConversationKey) {
+        guard draftReplies[key] != reply else { return }
+        // Refreshing the preview isn't a new user draft. A concurrent successful
+        // enqueue must still consume it, rather than restore the submitted body.
+        if clearingDrafts.contains(key), !unsavedDrafts.contains(key) {
+            draftReplies[key] = reply
+            return
+        }
+        setDraftReply(reply, chatID: key.chatID, threadID: key.threadID)
+    }
+
     func redactReplyTargets(_ messageIDs: Set<MessageID>, chatID: String) {
         deletedReplyIDs[chatID, default: []].formUnion(messageIDs)
         for key in draftReplies.keys where key.chatID == chatID {
             guard let reply = draftReplies[key], !reply.isDeleted, messageIDs.contains(reply.id)
             else { continue }
-            draftReplies[key] = reply.redactedForDeletion()
-            unsavedDrafts.insert(key)
-            draftRevisions[key, default: 0] += 1
-            scheduleDraftSave(key: key)
+            refreshReply(reply.redactedForDeletion(), key: key)
         }
     }
 
@@ -112,11 +151,17 @@ final class ChatDraftStore: ObservableObject {
         return reply.redactedForDeletion()
     }
 
-    func setDraftText(_ text: String, chatID: String, threadID: String? = nil) {
+    func setDraftText(
+        _ text: String, chatID: String, threadID: String? = nil,
+        mentionNames: [Int32: String]? = nil
+    ) {
         guard !signOutFenced else { return }
         let key = ConversationKey(chatID: chatID, threadID: threadID)
-        guard drafts[key] != text else { return }
-        drafts[key] = text
+        let previous = storedMentionNames[key, default: [:]]
+        let names = PersonalMention.names(in: text, known: mentionNames ?? previous)
+        guard drafts[key] != text || names != previous else { return }
+        if names != previous { storedMentionNames[key] = names.isEmpty ? nil : names }
+        if drafts[key] != text { drafts[key] = text }
         draftUpdatedAt[key] =
             text.isEmpty
                 && outgoingQueue.draftAttachments(chatID: chatID, threadID: threadID).isEmpty
@@ -175,7 +220,8 @@ final class ChatDraftStore: ObservableObject {
             try await outgoingQueue.saveDraft(
                 chatID: chatID, threadID: threadID, text: text, editRevision: revision,
                 updatedAt: Date(), replyToMessage: draftReplies[key],
-                linkPreviews: storedDraftLinkPreviews[key, default: []])
+                linkPreviews: storedDraftLinkPreviews[key, default: []],
+                mentionNames: storedMentionNames[key, default: [:]])
             guard generation == requestGeneration else { return }
             draftSaveFailed = false
         } catch {
@@ -212,7 +258,7 @@ final class ChatDraftStore: ObservableObject {
 
     func submitDraft(
         chatID: String, threadID: String? = nil, text submittedText: String? = nil,
-        metadata: MessageMetadataInput? = nil
+        metadata: MessageMetadataInput? = nil, textFile: (content: String, name: String)? = nil
     )
         async -> Bool
     {
@@ -230,6 +276,14 @@ final class ChatDraftStore: ObservableObject {
             !committingDrafts.contains(key), outgoingQueue.storageState == .ready
         else { return false }
         submissionError = nil
+        if textFile != nil {
+            guard submittedText == draftText(chatID: chatID, threadID: threadID),
+                outgoingQueue.draftAttachments(chatID: chatID, threadID: threadID).isEmpty
+            else { return false }
+        } else if text.utf8.count > MessageTextPolicy.maximumBytes {
+            submissionError = AppLanguage.localized("Message text exceeds the 64 KiB limit.")
+            return false
+        }
         pendingDraftSaves.removeValue(forKey: key)?.cancel()
         committingDrafts.insert(key)
         let requestGeneration = generation
@@ -238,14 +292,27 @@ final class ChatDraftStore: ObservableObject {
         // to a newer draft and must survive the enqueue's cleared snapshot.
         draftRevisions[key] = revision
         unsavedDrafts.remove(key)
-        defer { if generation == requestGeneration { committingDrafts.remove(key) } }
+        clearingDrafts.insert(key)
+        defer {
+            if generation == requestGeneration {
+                clearingDrafts.remove(key)
+                committingDrafts.remove(key)
+            }
+        }
         do {
-            try await outgoingQueue.enqueueText(
-                chatID: chatID, threadID: threadID, text: text, clearedDraftRevision: revision,
-                replyToMessage: draftReplies[key], metadata: metadata)
+            if let textFile {
+                try await outgoingQueue.enqueueTextFile(
+                    key: key, text: textFile.content, name: textFile.name,
+                    clearedDraftRevision: revision, replyToMessage: draftReplies[key])
+            } else {
+                try await outgoingQueue.enqueueText(
+                    chatID: chatID, threadID: threadID, text: text, clearedDraftRevision: revision,
+                    replyToMessage: draftReplies[key], metadata: metadata)
+            }
             guard generation == requestGeneration else { return false }
             if draftRevisions[key] == revision {
                 drafts[key] = ""
+                storedMentionNames[key] = nil
                 draftReplies[key] = nil
                 storedDraftLinkPreviews[key] = nil
                 unsavedDrafts.remove(key)
@@ -347,6 +414,7 @@ final class ChatDraftStore: ObservableObject {
         for task in pendingDraftSaves.values { task.cancel() }
         pendingDraftSaves.removeAll()
         drafts.removeAll()
+        storedMentionNames.removeAll()
         submissionError = nil
         draftReplies.removeAll()
         storedDraftLinkPreviews.removeAll()
@@ -354,6 +422,7 @@ final class ChatDraftStore: ObservableObject {
         draftRevisions.removeAll()
         unsavedDrafts.removeAll()
         composingDrafts.removeAll()
+        clearingDrafts.removeAll()
         draftUpdatedAt.removeAll()
         deferredDraftFlushes.removeAll()
         committingDrafts.removeAll()

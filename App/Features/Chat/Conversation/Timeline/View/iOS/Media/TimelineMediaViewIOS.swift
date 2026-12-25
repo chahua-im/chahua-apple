@@ -2,6 +2,30 @@
     import ChahuaAPI
     import ImageIO
     import UIKit
+    import SwiftUI
+
+    /// Native rows reserve the frame and must yield their reply swipe to the
+    /// SwiftUI scrubber. A distinct host makes that touch boundary explicit.
+    final class TimelineFileControlHost: UIView {
+        private let hosted: UIView & UIContentView
+        var rootView: TimelineFileControl {
+            didSet {
+                let content = rootView
+                hosted.configuration = UIHostingConfiguration { content }.margins(.all, 0)
+            }
+        }
+
+        init(rootView: TimelineFileControl) {
+            self.rootView = rootView
+            hosted = UIHostingConfiguration { rootView }.margins(.all, 0).makeContentView()
+            super.init(frame: .zero)
+            hosted.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            hosted.frame = bounds
+            addSubview(hosted)
+        }
+
+        required init?(coder: NSCoder) { nil }
+    }
 
     /// UIKit composition is required to keep media under native row reuse and the
     /// timeline's measured geometry, without a SwiftUI host/AttributeGraph per row.
@@ -10,6 +34,7 @@
     final class TimelineMediaView: UIView {
         private var binding: TimelineRowBinding?
         private var tiles: [TimelineMediaTileView] = []
+        var fileControls: [TimelineFileControlHost] = []
         private var itemFrames: [CGRect] = []
         private var visible = false
 
@@ -33,10 +58,12 @@
                 let mediaFrame = binding.layout.frames[.media],
                 row.entry.remoteMessage?.isDeleted != true
             else {
+                clearFileControls()
                 clearTiles(after: 0)
                 itemFrames = []
                 return
             }
+            if row.entry.messageType != .file { clearFileControls() }
             let environment = binding.presentation.environment
             if row.entry.messageType == .sticker {
                 itemFrames = [CGRect(origin: .zero, size: mediaFrame.size)]
@@ -58,12 +85,18 @@
                     count == 1
                     ? [CGRect(origin: .zero, size: mediaFrame.size)]
                     : binding.layout.mediaFrames
+                if row.entry.messageType == .file {
+                    configureFileControls(
+                        binding, row: row, attachments: attachments,
+                        mediaFrame: mediaFrame, frames: &itemFrames)
+                }
                 for index in itemFrames.indices {
                     let tile = tile(at: index)
                     tile.frame = itemFrames[index]
                     let overflow =
-                        row.entry.messageType != .file && index == 5 && count > 6
-                        ? count - 5 : 0
+                        row.entry.messageType == .file
+                        ? 0
+                        : BubbleMediaLayout.overflow(at: index, count: count)
                     switch attachments[index] {
                     case .local(let attachment):
                         tile.configurePending(
@@ -90,7 +123,14 @@
                                     : binding.actions.openMedia != nil)
                         )
                     }
-                    tile.onOpen = { [weak self] in self?.openAttachment(at: index) }
+                    if overflow > 0 {
+                        let action = TimelineAlbumOverflow(
+                            attachments: attachments, start: index, binding: binding, row: row)
+                        tile.configureOverflow(action)
+                        tile.onOpen = action.open
+                    } else {
+                        tile.onOpen = { [weak self] in self?.openAttachment(at: index) }
+                    }
                     tile.setVisible(visible)
                 }
                 clearTiles(after: itemFrames.count)
@@ -103,6 +143,7 @@
 
         func clear() {
             binding = nil
+            clearFileControls()
             visible = false
             itemFrames = []
             clearTiles(after: 0)
@@ -279,7 +320,6 @@
             documentSizeLabel.lineBreakMode = .byTruncatingTail
             surface.addSubview(documentSizeLabel)
             playBackground.backgroundColor = .black.withAlphaComponent(0.5)
-            playBackground.layer.cornerRadius = 22
             surface.addSubview(playBackground)
             playSymbol.tintColor = .white
             playSymbol.contentMode = .scaleAspectFit
@@ -344,8 +384,8 @@
                     animates: false, showsBlurredBackdrop: !gallery,
                     thumbnailPixelSize: VideoPoster.pixelSize, mediaContext: mediaContext,
                     isVideoPoster: true)
-                playBackground.isHidden = false
-                playSymbol.isHidden = false
+                playBackground.isHidden = overflow > 0
+                playSymbol.isHidden = overflow > 0
             } else if document {
                 imageView.clear()
                 imageView.isHidden = true
@@ -379,6 +419,19 @@
                         ? AppLanguage.localized("Open image") : AppLanguage.localized("Image")
             updateTapMarker()
             setNeedsLayout()
+        }
+
+        func configureOverflow(_ action: TimelineAlbumOverflow) {
+            unavailable = false
+            warningSymbol.isHidden = true
+            warningLabel.isHidden = true
+            documentSizeLabel.isHidden = true
+            overflowLabel.text = action.label
+            overflowLabel.adjustsFontSizeToFitWidth = true
+            overflowLabel.minimumScaleFactor = 0.35
+            isEnabled = action.open != nil
+            accessibilityLabel = action.label
+            accessibilityTraits = isEnabled ? .button : .image
         }
 
         private func configureUnavailable(_ attachment: AttachmentResponse) {
@@ -454,8 +507,8 @@
                     showsBlurredBackdrop: !gallery,
                     isLoading: localImage == nil && !localFailed)
             }
-            playBackground.isHidden = !video
-            playSymbol.isHidden = !video
+            playBackground.isHidden = !video || overflow > 0
+            playSymbol.isHidden = !video || overflow > 0
             let mimeType = attachment.mimeType.lowercased()
             isEnabled = canOpen && (video || mimeType.hasPrefix("image/"))
             accessibilityTraits = isEnabled ? .button : .image
@@ -565,7 +618,7 @@
             {
                 return target
             }
-            if !imageView.isHidden,
+            if overflowCount == 0, !imageView.isHidden,
                 let target = imageView.hitTest(convert(point, to: imageView), with: event)
             {
                 return target
@@ -607,15 +660,26 @@
             overflowShade.frame = bounds
             overflowLabel.frame = CGRect(x: 0, y: bounds.midY - 21, width: bounds.width, height: 42)
             tapMarker.frame = bounds
-            playBackground.frame = CGRect(
-                x: bounds.midX - 22, y: bounds.midY - 22, width: 44, height: 44)
-            playSymbol.frame = CGRect(
-                x: bounds.midX - 10, y: bounds.midY - 12, width: 24, height: 24)
+            if !playBackground.isHidden {
+                let frame = BubbleMediaLayout.playFrame(in: bounds)
+                playBackground.frame = frame
+                playBackground.layer.cornerRadius = frame.width / 2
+                playSymbol.frame = frame.insetBy(dx: frame.width / 4, dy: frame.height / 4)
+            }
             let labelHeight = min(bounds.height, ceil(captionSize * 1.4) * 2)
             warningLabel.frame = CGRect(
                 x: 8, y: bounds.midY + 5, width: max(0, bounds.width - 16), height: labelHeight)
             warningSymbol.frame = CGRect(
                 x: bounds.midX - 12, y: bounds.midY - 27, width: 24, height: 24)
+            if unavailable && !document {
+                warningLabel.isHidden = bounds.width < 96 || bounds.height < 64
+                if warningLabel.isHidden {
+                    let size = min(24, bounds.width, bounds.height)
+                    warningSymbol.frame = CGRect(
+                        x: bounds.midX - size / 2, y: bounds.midY - size / 2, width: size,
+                        height: size)
+                }
+            }
             if document {
                 warningSymbol.frame = CGRect(x: 16, y: bounds.midY - 12, width: 24, height: 24)
                 let lineHeight = ceil(captionSize * 1.4)

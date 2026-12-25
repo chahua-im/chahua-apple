@@ -38,6 +38,7 @@ struct ChatDetailView: View {
         @Environment(\.dismiss) private var dismiss
     #endif
     @Environment(\.conversationReadRoute) private var readRoute
+    @Environment(\.conversationDisplayValues) private var conversationDisplay
     @Environment(\.isConversationReadCovered) private var isTimelineCovered
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -47,6 +48,8 @@ struct ChatDetailView: View {
     @Environment(\.pushSplitDetail) private var pushSplitDetail
     @State private var replyFocusRequest = 0
     @State private var editingMessage: MessageResponse?
+    @State private var editRecalled = false
+    @State private var publishedEditID: MessageID?
     @State private var serverEditIdentity = UUID()
     @StateObject private var pendingEditor = PendingEditPresentation()
     @StateObject private var localEditExitGuard = FormExitGuard()
@@ -73,9 +76,12 @@ struct ChatDetailView: View {
     @StateObject private var composerAttachments = ComposerAttachmentState()
     @State private var isMediaDropTargeted = false
     @State private var showsPinnedMessages = false
+    @State private var showsActiveThreads = false
+    @State private var discussionTarget: MessageID?
+    @Environment(\.openDiscussion) private var openDiscussionRoute
     @State private var showsThreadInfo = false
     @State private var infoMessageTarget: MessageResponse?
-    @State private var infoProfileUID: Int32?
+    @State private var infoProfile: UserProfileRoute?
     @State private var infoChatTarget: ChatListItem?
     @State private var presentedFile: AttachmentResponse?
     @State private var presentedFileMessageID: MessageID?
@@ -235,6 +241,11 @@ struct ChatDetailView: View {
 
     private var openingPosition: TimelineInitialPosition {
         if let requestedInitialPosition { return requestedInitialPosition }
+        if let saved = store.displayPreferences.readingPosition(
+            for: conversationKey, uid: model.currentUserID)
+        {
+            return .resume(saved)
+        }
         // Row read fields are deliberately outside the route equality boundary.
         // Resolve automatic positioning at open time, not from a captured list row.
         let read: (count: Int64, cursor: MessageID?)?
@@ -266,8 +277,10 @@ struct ChatDetailView: View {
                         lastReadMessageID: current.lastReadMessageId)
                 }
                 readRoute?.show(model)
+                model.readingPreferences = store.displayPreferences
+                model.updateDisplay(conversationDisplay)
                 store.registerTimeline(model)
-                model.setReadPresentationAvailable(!isReadCovered)
+                model.setReadPresentationAvailable(!isReadCovered && scenePhase != .background)
                 model.setReadTrackingActive(scenePhase == .active)
             }
             .task {
@@ -296,7 +309,10 @@ struct ChatDetailView: View {
                     revision == forwardingRootRevision, let root,
                     root.id == rootID, root.chatId == chat.id, root.replyRootId == nil
                 else { return }
-                forwardingThreadRoot = root
+                forwardingThreadRoot =
+                    store.conversationMessages.deletedMessageIDs(chatID: chat.id).contains(rootID)
+                    ? root.redactedForDeletion() : root
+                forwardingThreadReplyCount = root.threadInfo?.replyCount
                 hasVerifiedThreadRoot = true
                 persistResolvedSendDecision()
             }
@@ -330,7 +346,7 @@ struct ChatDetailView: View {
                     chat: chat, threadID: threadID, store: store, model: model,
                     canManagePins: { canManagePins },
                     showsThreadInfo: $showsThreadInfo, infoMessageTarget: $infoMessageTarget,
-                    infoProfileUID: $infoProfileUID, infoChatTarget: $infoChatTarget,
+                    infoProfile: $infoProfile, infoChatTarget: $infoChatTarget,
                     presentedFile: $presentedFile)
             )
             .alert(
@@ -365,19 +381,29 @@ struct ChatDetailView: View {
             }
     }
 
-    private var mutationFeedbackSurface: some View {
-        savedAndPermissionSurface
+    private var pinnedMessageSurface: some View {
+        let send: ((MessageStickerResponse) async -> Bool)? =
+            canQueueNewMessage
+            ? { sticker in await sendSticker(sticker) } : nil
+        return
+            savedAndPermissionSurface
             .modifier(
                 PinPresentation(
-                    store: store, currentUserID: model.currentUserID, pins: pins,
+                    store: store, sourceGroupID: chat.kind == .group ? chat.id : nil,
+                    currentUserID: model.currentUserID, pins: pins,
                     canManagePins: { canManagePins }, showsPinnedMessages: $showsPinnedMessages,
                     isThreadInfoPresented: showsThreadInfo,
-                    stickerToView: $stickerToView, reactionDetailsMessage: $reactionDetailsMessage,
+                    stickerToView: $stickerToView,
+                    sendSticker: send, reactionDetailsMessage: $reactionDetailsMessage,
                     pinToUnpin: $pinToUnpin, messageToPin: $messageToPin,
                     feedback: $messageActionFeedback, scope: conversationKey,
                     onJumpToPin: jumpToPinnedMessage, onOpenThread: onOpenThread,
                     onPin: pinMessage)
             )
+    }
+
+    private var messageActionsSurface: some View {
+        pinnedMessageSurface
             .modifier(
                 ChatDetailStickerPresentation(
                     library: stickers, messageToMakeSticker: $messageToMakeSticker,
@@ -388,12 +414,18 @@ struct ChatDetailView: View {
             )
             .modifier(MessageActionFeedbackPresentation(feedback: $messageActionFeedback))
             .onChange(of: scenePhase) { _, phase in
+                model.setReadPresentationAvailable(!isReadCovered && phase != .background)
                 model.setReadTrackingActive(
                     isCurrentSession && isTimelineVisible && phase == .active)
             }
+            .onChange(of: conversationDisplay) { _, display in model.updateDisplay(display) }
             .onChange(of: isReadCovered) { _, covered in
-                model.setReadPresentationAvailable(!covered)
+                model.setReadPresentationAvailable(!covered && scenePhase != .background)
             }
+    }
+
+    private var mutationFeedbackSurface: some View {
+        messageActionsSurface
             .alert(
                 "Message actions",
                 isPresented: Binding(
@@ -418,6 +450,9 @@ struct ChatDetailView: View {
                 if target.phase.isFailed, !currentInteractionContext.groupChatWriteRestricted {
                     Button("Retry") { retryOutgoing(target.id) }
                 }
+                if target.phase.isFailed {
+                    CopyFailureDiagnostics(feedback: $messageActionFeedback)
+                }
                 Button("Remove from Outbox", role: .destructive) { removeOutgoing(target) }
                 Button("Cancel", role: .cancel) {}
             } message: { target in
@@ -441,14 +476,16 @@ struct ChatDetailView: View {
                 }
             #endif
             .onChange(
-                of: hasEditChanges(editText) || (isEditing && isComposerComposing), initial: true
+                of: hasUnsavedEdit(editText), initial: true
             ) { _, _ in
                 refreshEditExitGuard()
             }
             .onChange(of: isUpdatingMessage) { _, _ in refreshEditExitGuard() }
             .onChange(of: composerAttachments.isAcquiring) { _, _ in refreshEditExitGuard() }
             .task(id: pendingEditSession?.isValid) {
-                if pendingEditSession?.isValid == false, !isUpdatingMessage { cancelEditing() }
+                if pendingEditSession?.isValid == false, !isUpdatingMessage, !editRecalled {
+                    cancelEditing()
+                }
             }
     }
 
@@ -460,8 +497,19 @@ struct ChatDetailView: View {
             .onReceive(store.outgoingQueue.events) { _ in
                 if outboxActionTarget == nil { outboxAction = nil }
             }
+            .sheet(isPresented: $showsActiveThreads) {
+                ActiveThreadsView(
+                    store: store, chat: chat, currentUserID: model.currentUserID,
+                    discovery: store.threadDiscovery)
+            }
+            .navigationDestination(item: $discussionTarget) { id in
+                ChatDetailPresentation(
+                    chat: chat, currentUserID: model.currentUserID, store: store,
+                    navigationTitle: AppLanguage.localized("Thread"), threadID: id.description)
+            }
             .onReceive(store.conversationMessages.changes, perform: receiveThreadMetadata)
             .onReceive(store.conversationMessages.changes, perform: receiveMediaChange)
+            .onReceive(model.targetChanges, perform: reconcileComposer)
             .onDisappear {
                 cancelEditEntry()
                 if pendingEditSession != nil || editExitCoordinator == nil { cancelEditing() }
@@ -479,6 +527,34 @@ struct ChatDetailView: View {
                     Task { await drafts.flushDraft(chatID: chat.id, threadID: threadID) }
                 }
             }
+    }
+
+    private func reconcileComposer(_ change: TimelineTargetChange) {
+        guard isCurrentSession else { return }
+        if case .recovered = change {
+            drafts.reconcileReply(change, key: conversationKey)
+        }
+        if let selectionToDelete,
+            selectionToDelete.selectedMessageIDs.contains(where: { id in
+                if case .deleted = change.resolve(id) { return true }
+                return false
+            })
+        {
+            self.selectionToDelete = nil
+        }
+        if let session = pendingEditSession {
+            if let reply = session.replyToMessage {
+                session.setReplyToMessage(change.refreshedReply(reply))
+            }
+            if publishedEditID == nil,
+                let id = change.publicationID(for: session, senderID: model.currentUserID)
+            {
+                publishedEditID = id
+            }
+        }
+        if let id = editingMessage?.id ?? publishedEditID, case .deleted = change.resolve(id) {
+            editRecalled = true
+        }
     }
 
     private func receiveMediaChange(_ change: ConversationChange) {
@@ -516,12 +592,35 @@ struct ChatDetailView: View {
     }
 
     private func receiveThreadMetadata(_ change: ConversationChange) {
-        guard isCurrentSession, let threadID, case .realtime(let event) = change else { return }
+        guard isCurrentSession, let threadID else { return }
+        if case .syncHistoryInvalidated(let id, _) = change, id == chat.id {
+            forwardingRootRevision &+= 1
+            forwardingThreadRoot = nil
+            forwardingThreadReplyCount = nil
+            hasVerifiedThreadRoot = false
+            threadRootRequestRevision &+= 1
+            return
+        }
+        guard case .realtime(let event) = change else { return }
         switch event {
+        case .messagesBulkDeleted(let payload) where payload.chatId == chat.id:
+            guard let rootID = MessageID(threadID), payload.messageIds.contains(rootID) else {
+                return
+            }
+            forwardingRootRevision &+= 1
+            forwardingThreadRoot = forwardingThreadRoot?.redactedForDeletion()
+                .replacingThreadReplyCount(0)
+            forwardingThreadReplyCount = 0
+            hasVerifiedThreadRoot = true
+            persistResolvedSendDecision()
         case .threadUpdate(let update)
         where update.chatId == chat.id && update.threadRootId == threadID:
             if forwardingThreadReplyCount != update.replyCount {
                 forwardingThreadReplyCount = update.replyCount
+                if let root = forwardingThreadRoot, root.threadInfo != nil {
+                    forwardingThreadRoot = root.replacingThreadReplyCount(update.replyCount)
+                    persistResolvedSendDecision()
+                }
             }
             if store.canFetchHistory, forwardingThreadRoot?.threadInfo == nil {
                 // The count signals a change, but only the root's threadInfo is
@@ -529,7 +628,7 @@ struct ChatDetailView: View {
                 hasVerifiedThreadRoot = false
                 threadRootRequestRevision &+= 1
             }
-        case .messageUpdated(let message), .messageDeleted(let message):
+        case .message(let message), .messageUpdated(let message), .messageDeleted(let message):
             guard message.chatId == chat.id, message.id.description == threadID,
                 message.replyRootId == nil
             else { return }
@@ -543,7 +642,10 @@ struct ChatDetailView: View {
             }
             guard forwardingThreadRoot != root || !hasVerifiedThreadRoot else { return }
             forwardingRootRevision &+= 1
-            forwardingThreadRoot = root
+            forwardingThreadRoot =
+                store.conversationMessages.deletedMessageIDs(chatID: chat.id).contains(root.id)
+                ? root.redactedForDeletion() : root
+            forwardingThreadReplyCount = root.threadInfo?.replyCount
             hasVerifiedThreadRoot = true
             persistResolvedSendDecision()
         default:
@@ -556,13 +658,12 @@ struct ChatDetailView: View {
             .modifier(
                 ChatDetailDeletionPresentation(
                     store: store, currentUserID: model.currentUserID,
-                    messageToDelete: $messageToDelete, editingMessage: $editingMessage,
+                    messageToDelete: $messageToDelete,
                     deleteError: $deleteError, feedback: $messageActionFeedback,
                     isCurrentSession: { isCurrentSession }, canDelete: canDeleteMessage,
                     groupChatWriteRestricted: {
                         currentInteractionContext.groupChatWriteRestricted
-                    },
-                    cancelEditing: cancelEditing)
+                    })
             )
             .modifier(
                 ForwardingPresentation(
@@ -835,7 +936,8 @@ struct ChatDetailView: View {
         #if os(iOS)
             if horizontalSizeClass == .compact && showsPinnedMessages { return true }
         #endif
-        return hasDescendantVoiceCover || showsThreadInfo || presentedFile != nil
+        return hasDescendantVoiceCover || showsThreadInfo || showsActiveThreads
+            || presentedFile != nil
             || stickerToView != nil || messageToMakeSticker != nil
     }
 
@@ -844,20 +946,33 @@ struct ChatDetailView: View {
             voiceHeaderRoute != nil && !isVoiceHeaderCovered && !hasVoiceCover
                 && isTimelineVisible ? voiceSession.controller : nil
         let needsPlayback = playback != nil && voiceVisibility.visible != playback?.identity
-        let slot = ChatSecondaryHeaderKind.select(
-            needsPlayback: needsPlayback, hasPins: showsPinBar)
+        let groupID = threadID == nil && chat.kind == .group ? chat.id : nil
         return GeometryReader { geometry in
             timelineSurface(actions: interactiveActions)
+                .overlay {
+                    HistoryFailureDiagnostics(state: model.state, feedback: $messageActionFeedback)
+                }
                 .environment(\.voiceTimelineTarget, voiceTimelineTarget)
                 .modifier(
-                    ChatSecondaryHeaderOverlay(
-                        kind: slot, pinsEligible: showsPinBar, playbackEligible: playback != nil
-                    ) {
+                    GroupStatusOverlay(
+                        discovery: store.threadDiscovery, viewport: model.viewport,
+                        groupID: groupID,
+                        preferenceKey: store.displayPreferences.groupStatusKey(
+                            model.currentUserID, chatID: chat.id),
+                        pins: chatPins, hasPins: showsPinBar, needsPlayback: needsPlayback,
+                        playbackEligible: playback != nil,
+                        paused: !isTimelineVisible || scenePhase != .active || isReadCovered
+                            || showsPinnedMessages,
+                        openThread: openDiscussion, showList: { showsActiveThreads = true }
+                    ) { selectedPin in
                         ChatDetailPinnedMessageBar(
-                            scope: conversationKey, controller: pins, viewport: model.viewport,
+                            scope: conversationKey,
+                            sourceGroupID: chat.kind == .group ? chat.id : nil,
+                            controller: pins, viewport: model.viewport,
                             canManage: { canManagePins }, showsPinnedMessages: $showsPinnedMessages,
                             onJump: jumpToPinnedMessage, onOpenThread: onOpenThread,
-                            onRequestPinChange: requestPinChange)
+                            onRequestPinChange: requestPinChange, selectedPin: selectedPin,
+                            jumpInGroup: { await model.jumpToMessage($0) })
                     } playback: {
                         if let playback { VoicePlaybackBar(controller: playback) }
                     }
@@ -870,6 +985,13 @@ struct ChatDetailView: View {
                             } else {
                                 savedStatusFeedback
                                 pendingEditorFeedback
+                                if editRecalled {
+                                    Text(
+                                        "This message was recalled. You can still copy your changes."
+                                    )
+                                    .font(.callout).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 16)
+                                }
                                 if store.outgoingQueue.storageState == .failed
                                     || drafts.draftSaveFailed
                                 {
@@ -941,6 +1063,17 @@ struct ChatDetailView: View {
                 return await submitComposer(text)
             })
 
+        if !isEditing {
+            composer.onSubmitTextFile = { wireText, content, name in
+                guard isCurrentSession, canQueueNewMessage else { return false }
+                let sent = await drafts.submitDraft(
+                    chatID: chat.id, threadID: threadID, text: wireText,
+                    textFile: (content, name))
+                if sent { model.revealLatestAfterSend() }
+                if !sent, let error = drafts.submissionError { outboxError = error }
+                return sent
+            }
+        }
         composer.onCompositionChanged = { composing in
             guard isCurrentSession, composerEditOwner == owner else { return }
             isComposerComposing = composing
@@ -975,7 +1108,15 @@ struct ChatDetailView: View {
             composer.hasEditChanges = { text in self.hasEditChanges(text) }
         }
         composer.editIdentity = owner?.uuidString
-        composer.editMentionNames = MessageMentions.names(in: editingMessage?.mentions ?? [])
+        if isEditing {
+            composer.mentionNames = MessageMentions.names(in: editingMessage?.mentions ?? [])
+        } else {
+            composer.mentionNames = drafts.draftMentionNames(chatID: chat.id, threadID: threadID)
+            composer.onCommitDraft = { text, names in
+                guard isCurrentSession, composerEditOwner == owner else { return }
+                drafts.setDraftText(text, chatID: chat.id, threadID: threadID, mentionNames: names)
+            }
+        }
         composer.editMentionsEveryone = editingMessage?.metadata?.mentionsEveryone == true
         composer.allowsEditingMedia = session != nil
         composer.allowsCaption = allowsCaption
@@ -998,13 +1139,15 @@ struct ChatDetailView: View {
             session?.compressionEnabled
             ?? outgoingQueue.compressionEnabled(chatID: chat.id, threadID: threadID)
         if session != nil || !isEditing {
-            if allowsCaption {
+            if !composer.attachments.contains(where: \.isFile) {
                 composer.onImportImages = { urls in
                     try await importComposerAttachments(urls, session: session, asFiles: false)
                 }
             }
-            composer.onImportFiles = { urls in
-                try await importComposerAttachments(urls, session: session, asFiles: true)
+            if composer.attachments.allSatisfy(\.isFile) {
+                composer.onImportFiles = { urls in
+                    try await importComposerAttachments(urls, session: session, asFiles: true)
+                }
             }
         }
         composer.onRemoveAttachment = { id in
@@ -1040,9 +1183,15 @@ struct ChatDetailView: View {
         composer.stickerLibrary = store.stickers
         composer.onSendSticker = sendSticker
         composer.onSendVoice = sendVoice
-        composer.onSearchMembers = { query in
-            guard store.canFetchHistory else { return [] }
-            return try await store.searchMembers(chatID: chat.id, query: query)
+        if chat.kind == .group, isCurrentSession {
+            composer.mentionTimeline = model
+            composer.mentionRevision = model.updates.value.revision
+            if store.canFetchHistory {
+                composer.onSearchMembers = { query in
+                    guard isCurrentSession, store.canFetchHistory else { throw CancellationError() }
+                    return try await store.searchMembers(chatID: chat.id, query: query)
+                }
+            }
         }
         composer.canMentionEveryone =
             isCurrentSession && store.canMentionEveryone(chatID: chat.id, threadID: threadID)
@@ -1231,8 +1380,10 @@ struct ChatDetailView: View {
         systemMessageTarget = nil
         showsThreadInfo = false
         showsPinnedMessages = false
+        showsActiveThreads = false
+        discussionTarget = nil
         infoMessageTarget = nil
-        infoProfileUID = nil
+        infoProfile = nil
         infoChatTarget = nil
         presentedFile = nil
         stickerToView = nil
@@ -1248,8 +1399,16 @@ struct ChatDetailView: View {
             guard isCurrentSession else { return }
             messageActionFeedback = AppLanguage.localized("Copied")
         }
-        actions.openMention = { openUserProfile($0) }
+        let sourceGroupID = chat.kind == .group ? chat.id : nil
+        actions.openMention = { openUserProfile(.init(uid: $0, groupID: sourceGroupID)) }
         actions.openSystemMessage = openSystemMessage
+        if context.canUseNetworkActions {
+            actions.loadInviteCard = { [weak store] code in
+                guard let store else { throw CancellationError() }
+                return try await store.groupInviteCard(code: code)
+            }
+        }
+        actions.toggleBlockedGroup = model.toggleBlockedGroup
         actions.savedMessageIDs = savedMessages.savedIDs(chatID: chat.id)
         actions.pendingSavedMessageIDs = savedMessages.pendingIDs(chatID: chat.id)
         if context.canUseNetworkActions, savedMessages.hasLoaded(chatID: chat.id) {
@@ -1368,20 +1527,25 @@ struct ChatDetailView: View {
                 openURL(url)
             }
         }
-        if threadID == nil, onOpenThread != nil {
+        if threadID == nil {
             actions.openThread = { id in
                 guard isCurrentSession else { return }
+                if let original = model.originalMessage(id), original.threadInfo != nil {
+                    if let onOpenThread { onOpenThread(original) } else { openDiscussion(id) }
+                    return
+                }
                 for case .message(let row) in model.rows {
                     guard let message = row.entry.remoteMessage,
-                        message.id == id, !message.isDeleted
+                        message.id == id, !message.isDeleted || message.threadInfo != nil
                     else { continue }
                     guard message.threadInfo != nil || currentInteractionContext.canCreateThread
                     else {
                         return
                     }
-                    onOpenThread?(message)
+                    if let onOpenThread { onOpenThread(message) } else { openDiscussion(id) }
                     return
                 }
+                openDiscussion(id)
             }
         }
         if context.canStageDraft {
@@ -1511,6 +1675,8 @@ struct ChatDetailView: View {
 
     private var showsPinBar: Bool {
         !chatPins.isEmpty || pins.failedScopes.contains(conversationKey)
+            || (chat.kind == .group && threadID == nil
+                && pins.loadingScopes.contains(conversationKey))
     }
 
     private func jumpToPinnedMessage(_ message: MessageResponse) {
@@ -1645,9 +1811,18 @@ struct ChatDetailView: View {
         }
         editExitCoordinator?.register(owner: owner, onLeave: cancelEditing)
         editExitGuard.update(
-            owner: owner, isDirty: hasEditChanges(text ?? editText) || isComposerComposing,
+            owner: owner, isDirty: hasUnsavedEdit(text ?? editText),
             isSubmitting: isUpdatingMessage || composerAttachments.isAcquiring,
             accountID: observation.session.accountID, sessionRevision: observation.session.revision)
+    }
+
+    private func hasUnsavedEdit(_ text: String) -> Bool {
+        guard isEditing else { return false }
+        // The server trims whitespace, but a user switching editors can still
+        // lose an intentional line break or indentation before finishing a draft.
+        return isComposerComposing
+            || text != (pendingEditSession?.initialText ?? editingMessage?.message ?? "")
+            || hasEditChanges(text)
     }
 
     private func hasEditChanges(_ text: String) -> Bool {
@@ -1694,14 +1869,9 @@ struct ChatDetailView: View {
         }
         if let session {
             if asFiles {
-                guard session.attachments.allSatisfy(\.isFile) else {
-                    throw PendingEditorFileError.mixedAttachments
-                }
                 guard editText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw PendingEditorFileError.caption
                 }
-            } else if session.attachments.contains(where: \.isFile) {
-                throw PendingEditorFileError.mixedAttachments
             }
             try await outgoingQueue.importEditAttachments(
                 urls: urls, session: session, asFiles: asFiles)
@@ -1719,17 +1889,10 @@ struct ChatDetailView: View {
     }
 
     private enum PendingEditorFileError: LocalizedError {
-        case mixedAttachments
         case caption
 
         var errorDescription: String? {
-            switch self {
-            case .mixedAttachments:
-                AppLanguage.localized("Files must be sent separately from photos and videos.")
-            case .caption:
-                AppLanguage.localized(
-                    "Remove the caption before adding files to this queued message.")
-            }
+            AppLanguage.localized("Remove the caption before adding files to this queued message.")
         }
     }
 
@@ -1801,7 +1964,7 @@ struct ChatDetailView: View {
             (!isEditing
             ? drafts.draftText(chatID: chat.id, threadID: threadID) : editText)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canUseComposer, !isEnteringEdit else { return false }
+        guard canUseComposer, !isEnteringEdit, !editRecalled else { return false }
         if let session = pendingEditSession {
             return !isUpdatingMessage && session.isValid && !session.isUploading
                 && (isComposerComposing || !text.isEmpty || !session.attachments.isEmpty)
@@ -1846,7 +2009,7 @@ struct ChatDetailView: View {
     }
 
     private func submitComposer(_ text: String) async -> Bool {
-        guard canUseComposer, !isEnteringEdit else { return false }
+        guard canUseComposer, !isEnteringEdit, !editRecalled else { return false }
         if let session = pendingEditSession {
             let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let metadata = composerMetadata(for: text)
@@ -1859,12 +2022,14 @@ struct ChatDetailView: View {
             defer { isUpdatingMessage = false }
             do {
                 try await outgoingQueue.submitPendingEdit(session, text: text, metadata: metadata)
-                guard isCurrentSession, pendingEditSession?.id == session.id else { return false }
+                guard isCurrentSession, pendingEditSession?.id == session.id, !editRecalled else {
+                    return false
+                }
                 cancelEditing()
                 return true
             } catch {
                 guard isCurrentSession, pendingEditSession?.id == session.id else { return false }
-                if !session.isValid {
+                if !session.isValid, !editRecalled {
                     cancelEditing()
                 } else {
                     editError = error.localizedDescription
@@ -1898,6 +2063,7 @@ struct ChatDetailView: View {
         guard editingMessage?.id == message.id, pendingEditSession == nil,
             submittedEditIdentity == serverEditIdentity
         else { return didUpdate }
+        guard !editRecalled else { return false }
         // Save owns this editor until the server replies. A confirmed update ends
         // that edit even if native input settlement or task cancellation arrives late.
         if didUpdate {
@@ -1921,7 +2087,11 @@ struct ChatDetailView: View {
 
     private func startEditing(_ message: MessageResponse) {
         guard !isUpdatingMessage, !isEnteringEdit, isEditable(message) else { return }
-        guard editingMessage?.id != message.id || pendingEditSession != nil else { return }
+        guard editingMessage?.id != message.id || pendingEditSession != nil else {
+            replyFocusRequest &+= 1
+            return
+        }
+        composerAttachments.settleInput?()
         refreshEditExitGuard()
         editExitGuard.requestExit {
             beginEditing(message)
@@ -1934,7 +2104,8 @@ struct ChatDetailView: View {
             defer { isEnteringEdit = false }
             do {
                 try await prepareComposerForEditing()
-                guard isCurrentSession, isTimelineVisible, isEditable(message), !Task.isCancelled
+                guard isCurrentSession, isTimelineVisible, !Task.isCancelled,
+                    let message = recallCandidate(message), isEditable(message)
                 else { return }
                 cancelEditing()
                 editingMessage = message
@@ -1960,6 +2131,8 @@ struct ChatDetailView: View {
         editLinkPreviews = []
         initialEditLinkPreviews = []
         editingMessage = nil
+        editRecalled = false
+        publishedEditID = nil
         editText = ""
         editAttachments = []
         isComposerComposing = false
@@ -1985,7 +2158,11 @@ struct ChatDetailView: View {
             pending.senderID == model.currentUserID,
             !isUpdatingMessage, !isEnteringEdit
         else { return }
-        guard pendingEditSession?.clientGeneratedID != pending.clientGeneratedID else { return }
+        guard pendingEditSession?.clientGeneratedID != pending.clientGeneratedID else {
+            replyFocusRequest &+= 1
+            return
+        }
+        composerAttachments.settleInput?()
         refreshEditExitGuard()
         editExitGuard.requestExit {
             beginPendingEditing(pending)
@@ -2129,6 +2306,19 @@ struct ChatDetailView: View {
             } catch {
                 if isCurrentSession { outboxError = error.localizedDescription }
             }
+        }
+    }
+
+    private func openDiscussion(_ id: MessageID) {
+        guard isCurrentSession, threadID == nil, store.canPresentThreadParent(chatID: chat.id)
+        else { return }
+        if let openDiscussionRoute, onOpenThread != nil {
+            let preview =
+                store.threadDiscovery.chatID == chat.id
+                ? store.threadDiscovery.items.first { $0.id == id }?.rootPreview : nil
+            openDiscussionRoute(chat, id, preview)
+        } else {
+            discussionTarget = id
         }
     }
 

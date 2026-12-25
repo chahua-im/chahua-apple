@@ -386,6 +386,90 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 在 %@" } }
       }
     },
+    "Show Copy Diagnostics on errors" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "出错时显示复制诊断报告的选项" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "發生錯誤時顯示複製診斷報告的選項" } }
+      }
+    },
+    "Couldn’t copy diagnostics" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法复制诊断报告" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法複製診斷報告" } }
+      }
+    },
+    "Copy Diagnostics" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "复制诊断报告" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "複製診斷報告" } }
+      }
+    },
+    "Export JSON" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "导出 JSON" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "匯出 JSON" } }
+      }
+    },
+    "Open chats at" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "打开聊天时定位到" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "開啟聊天時定位到" } }
+      }
+    },
+    "First unread message" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "首条未读消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "首則未讀訊息" } }
+      }
+    },
+    "Last reading position" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "上次阅读位置" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "上次閱讀位置" } }
+      }
+    },
+    "Show chat name in window title" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在窗口标题中显示聊天名称" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "在視窗標題中顯示聊天名稱" } }
+      }
+    },
+    "Pause following when the window loses focus" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "窗口失焦时暂停跟随新消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "視窗失焦時暫停跟隨新訊息" } }
+      }
+    },
+    "Hide blocked users’ group messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "屏蔽已拉黑用户的群消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "隱藏已封鎖使用者的群組訊息" } }
+      }
+    },
+    "Couldn’t update blocked users. Retry" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法更新黑名单。重试" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法更新封鎖名單。重試" } }
+      }
+    },
+    "[Blocked message]" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "[已屏蔽的消息]" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "[已封鎖的訊息]" } }
+      }
+    },
+    "Hide blocked messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收起已屏蔽的消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "收合已封鎖的訊息" } }
+      }
+    },
+    "Show blocked messages (%lld)" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "显示已屏蔽的消息（%lld 条）" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "顯示已封鎖的訊息（%lld 則）" } }
+      }
+    },
     "Diagnostics" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "诊断" } },
@@ -522,6 +606,186 @@
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择目标聊天" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "選擇目標聊天" } }
+      }
+    },
+    "Minimum reading access" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最低阅读权限" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最低閱讀權限" } }
+      }
+    },
+    "Reading access" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "阅读权限" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "閱讀權限" } }
+      }
+    },
+    "Eligible forum groups" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "符合条件的论坛用户组" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "符合條件的論壇使用者群組" } }
+      }
+    },
+    "Hold any selected medal" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "持有任一所选勋章" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "持有任一所選勳章" } }
+      }
+    },
+    "Choose medals" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择勋章" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "選擇勳章" } }
+      }
+    },
+    "Search medals" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索勋章" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "搜尋勳章" } }
+      }
+    },
+    "Match conditions" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "匹配条件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "符合條件" } }
+      }
+    },
+    "All conditions" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "满足全部条件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "符合所有條件" } }
+      }
+    },
+    "Any condition" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "满足任一条件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "符合任一條件" } }
+      }
+    },
+    "Require administrator approval" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "需要管理员审核" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "需要管理員審核" } }
+      }
+    },
+    "Administrator approval required" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "需经管理员审核" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "需經管理員審核" } }
+      }
+    },
+    "Verification" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "验证方式" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "驗證方式" } }
+      }
+    },
+    "Optional message" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "验证消息（选填）" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "驗證訊息（選填）" } }
+      }
+    },
+    "Required answer" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "必须回答问题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "必須回答問題" } }
+      }
+    },
+    "Up to 100 characters" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最多 100 个字符" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最多 100 個字元" } }
+      }
+    },
+    "Request pending" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "申请待审核" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "申請待審核" } }
+      }
+    },
+    "Request approved" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "申请已通过" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "申請已通過" } }
+      }
+    },
+    "Request cancelled" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "申请已取消" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "申請已取消" } }
+      }
+    },
+    "Joined group" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已加入群组" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已加入群組" } }
+      }
+    },
+    "Request to Join" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "申请加入" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "申請加入" } }
+      }
+    },
+    "Apply again" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重新申请" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "重新申請" } }
+      }
+    },
+    "Join request" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "入群申请" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "入群申請" } }
+      }
+    },
+    "Join Requests" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "入群申请" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "入群申請" } }
+      }
+    },
+    "Approve" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "通过" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "通過" } }
+      }
+    },
+    "Could not load join requests." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法加载入群申请。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法載入入群申請。" } }
+      }
+    },
+    "No pending join requests" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有待审核的入群申请" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "沒有待審核的入群申請" } }
+      }
+    },
+    "Only group administrators can review join requests." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "只有群管理员可以审核入群申请。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "只有群組管理員可以審核入群申請。" } }
+      }
+    },
+    "This request is no longer pending." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此申请已处理或失效。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此申請已處理或失效。" } }
+      }
+    },
+    "Check your permissions and the applicant’s eligibility." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请检查你的权限和申请人的入群资格。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請檢查你的權限和申請人的入群資格。" } }
+      }
+    },
+    "Could not review this request. Please try again." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法审核此申请，请重试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法審核此申請，請再試一次。" } }
       }
     },
     "Invitation created. The card has not been confirmed sent. Retry without creating another invitation." : {
@@ -1054,6 +1318,156 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法確認貼圖是否已加入。請先檢查貼圖包，再重試。" } }
       }
     },
+    "Enter up to four complete emoji." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最多可输入四个完整的表情符号。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最多可輸入四個完整的表情符號。" } }
+      }
+    },
+    "Use printable ASCII, Chinese, Japanese, Korean or Bopomofo characters. Enter emoji separately." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请使用可打印的 ASCII 字符、中文、日文、韩文或注音符号。请单独填写表情。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請使用可列印的 ASCII 字元、中文、日文、韓文或注音符號。請另外填寫表情符號。" } }
+      }
+    },
+    "Names can have up to 12 points. ASCII counts as one, other characters as two." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "名称最多 12 点。ASCII 字符计 1 点，其他字符计 2 点。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "名稱最多 12 點。ASCII 字元計 1 點，其他字元計 2 點。" } }
+      }
+    },
+    "Enter a name, one to four emoji, or both." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请输入名称或一到四个表情，也可同时填写。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請輸入名稱或一到四個表情符號，也可同時填寫。" } }
+      }
+    },
+    "This pack is no longer available." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此贴纸包已不可用。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此貼圖包已無法使用。" } }
+      }
+    },
+    "This pack is private. You can use it again if the owner makes it public." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此贴纸包已设为私有。作者重新公开后即可继续使用。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此貼圖包已設為私人。作者重新公開後即可繼續使用。" } }
+      }
+    },
+    "This pack was deleted. You can use it until you unsubscribe." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此贴纸包已删除。在取消订阅前仍可使用。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此貼圖包已刪除。在取消訂閱前仍可使用。" } }
+      }
+    },
+    "You can’t subscribe again after leaving this deleted pack. Your favorite stickers will stay in Favorites." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此贴纸包已删除，取消后无法重新订阅。已收藏的贴纸会保留。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此貼圖包已刪除，取消後無法重新訂閱。已收藏的貼圖會保留。" } }
+      }
+    },
+    "Couldn’t edit sticker. Please try again." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法编辑贴纸，请重试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法編輯貼圖，請再試一次。" } }
+      }
+    },
+    "Search stickers by name or emoji" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "按名称或表情搜索贴纸" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "依名稱或表情符號搜尋貼圖" } }
+      }
+    },
+    "Couldn’t search stickers. Please try again." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法搜索贴纸，请重试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法搜尋貼圖，請再試一次。" } }
+      }
+    },
+    "No stickers found" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未找到贴纸" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "找不到貼圖" } }
+      }
+    },
+    "Search stickers" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索贴纸" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "搜尋貼圖" } }
+      }
+    },
+    "Latest" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最新" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最新" } }
+      }
+    },
+    "No pack is available for this sticker." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无可查看的贴纸包。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "目前沒有可查看的貼圖包。" } }
+      }
+    },
+    "Edit Sticker" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "编辑贴纸" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "編輯貼圖" } }
+      }
+    },
+    "Existing messages and favorite stickers won’t be removed." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已有消息和收藏的贴纸不会被移除。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "現有訊息和已收藏的貼圖不會被移除。" } }
+      }
+    },
+    "Pack visibility" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "贴纸包可见性" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "貼圖包可見性" } }
+      }
+    },
+    "Public" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "公开" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "公開" } }
+      }
+    },
+    "Private" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "私有" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "私人" } }
+      }
+    },
+    "Subscribers can’t use this pack while it’s private. Their subscriptions will be kept." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设为私有期间，订阅者暂时无法使用此贴纸包，但会保留订阅。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "設為私人期間，訂閱者暫時無法使用此貼圖包，但會保留訂閱。" } }
+      }
+    },
+    "Edit Sticker Pack" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "编辑贴纸包" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "編輯貼圖包" } }
+      }
+    },
+    "Deleted pack" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "贴纸包已删除" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "貼圖包已刪除" } }
+      }
+    },
+    "Select a sticker to edit or remove it." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择一张贴纸进行编辑或移除。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "選取貼圖以編輯或移除。" } }
+      }
+    },
+    "This pack will leave the shop. Existing subscribers can keep using public packs." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此贴纸包将从商店下架。如果是公开包，已有订阅者仍可使用。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此貼圖包會從商店下架。若為公開包，現有訂閱者仍可使用。" } }
+      }
+    },
     "Sticker added" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已添加贴纸" } },
@@ -1167,6 +1581,103 @@
             "value" : "(已編輯)"
           }
         }
+      }
+    },
+    ", " : {
+      "comment" : "Separator between attachment counts in a message preview.",
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "，" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "，" } }
+      }
+    },
+    "1 photo" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "1 张图片" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "1 張圖片" } }
+      }
+    },
+    "%lld photos" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 张图片" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 張圖片" } }
+      }
+    },
+    "1 video" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "1 个视频" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "1 部影片" } }
+      }
+    },
+    "%lld videos" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 个视频" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 部影片" } }
+      }
+    },
+    "1 file" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "1 个文件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "1 個檔案" } }
+      }
+    },
+    "%lld files" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 个文件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 個檔案" } }
+      }
+    },
+    "%lld voice messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 条语音" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 則語音訊息" } }
+      }
+    },
+    "Show 1 more file" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "再显示 1 个文件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "再顯示 1 個檔案" } }
+      }
+    },
+    "Show %lld more files" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "再显示 %lld 个文件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "再顯示 %lld 個檔案" } }
+      }
+    },
+    "Collapse files" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收起文件列表" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "收合檔案列表" } }
+      }
+    },
+    "Play audio" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "播放音频" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "播放音訊" } }
+      }
+    },
+    "Pause audio" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂停音频" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "暫停音訊" } }
+      }
+    },
+    "Stop audio" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "停止播放音频" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "停止播放音訊" } }
+      }
+    },
+    "Audio position" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "音频播放位置" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "音訊播放位置" } }
+      }
+    },
+    "Finish recording before playing audio." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请先结束录音再播放音频。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請先結束錄音再播放音訊。" } }
       }
     },
     "[Attachment]" : {
@@ -1772,27 +2283,10 @@
         }
       }
     },
-    "%lld online · %lld members" : {
-      "extractionState" : "manual",
+    "%lld members · %lld online" : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$lld online · %2$lld members"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$lld 人在线 · 共 %2$lld 人"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$lld 人在線 · 共 %2$lld 人"
-          }
-        }
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 位成员 · %lld 人在线" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 位成員 · %lld 人在線" } }
       }
     },
     "%lld points" : {
@@ -4096,24 +4590,7 @@
         }
       }
     },
-    "Choose one to four emoji. The name is optional." : {
-      "comment" : "A description of the emoji and name fields in the sticker upload sheet.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择一到四个表情符号。名称可选填。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "選擇一到四個表情符號。名稱可選填。"
-          }
-        }
-      }
-    },
+
     "Clear cache" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7206,6 +7683,29 @@
         }
       }
     },
+    "Disable line wrapping" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disable line wrapping"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭自动换行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉自動換行"
+          }
+        }
+      }
+    },
     "Disable link preview" : {
       "localizations" : {
         "en" : {
@@ -7775,6 +8275,29 @@
         }
       }
     },
+    "Enable line wrapping" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable line wrapping"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启自动换行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟自動換行"
+          }
+        }
+      }
+    },
     "Enable link preview" : {
       "localizations" : {
         "en" : {
@@ -8327,6 +8850,60 @@
         }
       }
     },
+    "Message text exceeds the 64 KiB limit." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "消息正文超过了 64 KiB 的上限。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "訊息本文超過了 64 KiB 的上限。" } }
+      }
+    },
+    "This message is longer than 12 KiB." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "这条消息超过了 12 KiB。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "這則訊息超過了 12 KiB。" } }
+      }
+    },
+    "Back to editing" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "返回编辑" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "返回編輯" } }
+      }
+    },
+    "Save anyway" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仍然保存" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "仍要儲存" } }
+      }
+    },
+    "Send anyway" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仍然发送" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "仍要傳送" } }
+      }
+    },
+    "Send as a text file" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "转为文本文件发送" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "轉為文字檔傳送" } }
+      }
+    },
+    "Text file: %@" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "文本文件：%@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "文字檔：%@" } }
+      }
+    },
+    "Shorten the text to continue." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请缩短正文后继续。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請縮短本文後繼續。" } }
+      }
+    },
+    "This message was recalled. You can still copy your changes." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此消息已被撤回。你仍可复制修改后的内容。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "此訊息已被收回。你仍可複製修改後的內容。" } }
+      }
+    },
     "Files must be sent separately from photos and videos." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8768,24 +9345,7 @@
         }
       }
     },
-    "Give your sticker pack a name." : {
-      "comment" : "A message displayed in an alert when creating a new sticker pack.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "为你的贴纸包命名。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "為你的貼紙包命名。"
-          }
-        }
-      }
-    },
+
     "Group" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8848,6 +9408,114 @@
         }
       }
     },
+    "Group Management" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "群管理" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "群組管理" } }
+      }
+    },
+    "Manage Member" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "成员管理" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "成員管理" } }
+      }
+    },
+    "View group avatar" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看群头像" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "檢視群組頭像" } }
+      }
+    },
+    "Change mute duration" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "修改静音时长" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "變更靜音時間" } }
+      }
+    },
+    "Temporarily muted" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "临时静音" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "暫時靜音" } }
+      }
+    },
+    "Admins are exempt from speaking restrictions. Promotion clears personal restrictions." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "管理员不受发言限制。设为管理员会清除个人发言限制。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "管理員不受發言限制。設為管理員會清除個人發言限制。" } }
+      }
+    },
+    "Members can send messages and replies." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "成员可以发送消息和回复。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "成員可以傳送訊息和回覆。" } }
+      }
+    },
+    "Members can only send messages in threads." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "成员只能在话题中发言。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "成員只能在話題中發言。" } }
+      }
+    },
+    "Members can only reply in existing threads." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "成员只能回复已有话题。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "成員只能回覆現有話題。" } }
+      }
+    },
+    "Members cannot send or edit messages." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "成员无法发送或编辑消息。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "成員無法傳送或編輯訊息。" } }
+      }
+    },
+    "Group setting" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全群设置" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "群組設定" } }
+      }
+    },
+    "Effective permissions" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "实际发言权限" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "實際發言權限" } }
+      }
+    },
+    "Message recall" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "消息撤回范围" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "訊息收回範圍" } }
+      }
+    },
+    "Keep messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "保留消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "保留訊息" } }
+      }
+    },
+    "Recall last 24 hours" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "撤回最近 24 小时的消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "收回最近 24 小時的訊息" } }
+      }
+    },
+    "Recall all messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "撤回全部消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "收回所有訊息" } }
+      }
+    },
+    "Remove %@ and recall their messages from the last 24 hours in this group?" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移除 %@ 并撤回该成员最近 24 小时在本群发送的消息？" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "移除 %@ 並收回該成員最近 24 小時在此群組傳送的訊息？" } }
+      }
+    },
+    "Remove %@ and recall all their messages in this group?" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移除 %@ 并撤回该成员在本群发送的全部消息？" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "移除 %@ 並收回該成員在此群組傳送的所有訊息？" } }
+      }
+    },
     "Group Info" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8869,6 +9537,12 @@
             "value" : "群組資訊"
           }
         }
+      }
+    },
+    "A request is already pending or this relationship cannot accept a new request." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已有待处理的好友请求，或当前无法发送新的请求。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已有待處理的好友邀請，或目前無法傳送新的邀請。" } }
       }
     },
     "Group invitation" : {
@@ -10953,29 +11627,6 @@
         }
       }
     },
-    "Media" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Media"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "媒体"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "媒體"
-          }
-        }
-      }
-    },
     "Media not downloaded" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11187,6 +11838,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "提及建議"
+          }
+        }
+      }
+    },
+    "Mention suggestions, recent speakers first" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mention suggestions, recent speakers first"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提及建议，最近发言的成员优先"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提及建議，最近發言的成員優先"
           }
         }
       }
@@ -15659,24 +16332,7 @@
         }
       }
     },
-    "Rename Pack" : {
-      "comment" : "A confirmation dialog for renaming a sticker pack.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重命名贴纸包"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重新命名貼紙包"
-          }
-        }
-      }
-    },
+
     "Replace unavailable content?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16354,23 +17010,6 @@
         }
       }
     },
-    "Save membership message policy" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存成员消息策略"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "儲存成員訊息策略"
-          }
-        }
-      }
-    },
     "Save name" : {
       "comment" : "A button that saves the group's name.",
       "isCommentAutoGenerated" : true,
@@ -16385,23 +17024,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "儲存名稱"
-          }
-        }
-      }
-    },
-    "Save speaking permissions" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存发言权限"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "儲存發言權限"
           }
         }
       }
@@ -16906,24 +17528,7 @@
         }
       }
     },
-    "Select a sticker to remove it from this pack." : {
-      "comment" : "A description of the sticker pack's contents.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择贴纸以将其从此贴纸包中移除。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "選擇貼紙以將其從此貼紙包中移除。"
-          }
-        }
-      }
-    },
+
     "Select message" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17453,25 +18058,25 @@
         }
       }
     },
-    "Show member actions" : {
+    "Show less" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show member actions"
+            "value" : "Show less"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "显示成员操作"
+            "value" : "收起"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "顯示成員操作"
+            "value" : "收合"
           }
         }
       }
@@ -17490,6 +18095,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "顯示訊息"
+          }
+        }
+      }
+    },
+    "Show more" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show more"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开全文"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展開全文"
           }
         }
       }
@@ -18772,24 +19400,7 @@
         }
       }
     },
-    "The pack and its contents list will be removed." : {
-      "comment" : "The body of a confirmation dialog that deletes a sticker pack.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此贴纸包及其内容列表将被移除。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此貼紙包及其內容列表將被移除。"
-          }
-        }
-      }
-    },
+
     "The server rejected this message." : {
       "localizations" : {
         "zh-Hans" : {
@@ -19361,22 +19972,7 @@
         }
       }
     },
-    "This sticker is not part of any pack" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此贴纸不属于任何贴纸包"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此貼紙不屬於任何貼紙包"
-          }
-        }
-      }
-    },
+
     "This thread is no longer available." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19540,6 +20136,132 @@
             "value" : "話題"
           }
         }
+      }
+    },
+    "Active Threads" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Active Threads" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "活跃话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "活躍話題" } }
+      }
+    },
+    "No active threads" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No active threads" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无活跃话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "暫無活躍話題" } }
+      }
+    },
+    "Collapse active threads" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Collapse active threads" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收起活跃话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "收起活躍話題" } }
+      }
+    },
+    "Collapse pinned messages" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Collapse pinned messages" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收起置顶消息" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "收起置頂訊息" } }
+      }
+    },
+    "Discussion activity" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Discussion activity" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "话题动态" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "話題動態" } }
+      }
+    },
+    "Show more discussions" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show more discussions" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "展开更多话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "展開更多話題" } }
+      }
+    },
+    "Show fewer discussions" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show fewer discussions" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收起话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "收起話題" } }
+      }
+    },
+    "%@ started a thread" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ started a thread" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 开启了新话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 開啟了新話題" } }
+      }
+    },
+    "%@ started a thread on a day-old message" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ started a thread on a day-old message" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 在 1 天前的消息下开启了新话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 在 1 天前的訊息下開啟了新話題" } }
+      }
+    },
+    "%@ started a thread on a message from %lld days ago" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ started a thread on a message from %lld days ago" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 在 %lld 天前的消息下开启了新话题" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 在 %lld 天前的訊息下開啟了新話題" } }
+      }
+    },
+    "%@ revived a thread" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ revived a thread" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 让一个话题重新活跃" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 讓一個話題重新活躍" } }
+      }
+    },
+    "%@ revived a thread after %lld days" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ revived a thread after %lld days" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 让沉寂了 %lld 天的话题重新活跃" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%@ 讓沉寂了 %lld 天的話題重新活躍" } }
+      }
+    },
+    "Hot discussion" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Hot discussion" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "热门讨论" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "熱門討論" } }
+      }
+    },
+    "Popular discussion" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Popular discussion" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "活跃讨论" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "活躍討論" } }
+      }
+    },
+    "Original message deleted" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Original message deleted" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "原消息已撤回" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "原訊息已收回" } }
+      }
+    },
+    "Sort Threads" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sort Threads" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "话题排序" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "話題排序" } }
+      }
+    },
+    "Recently Active" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Recently Active" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最近活跃" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最近活躍" } }
+      }
+    },
+    "Most Replies" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Most Replies" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最多回复" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最多回覆" } }
       }
     },
     "Thread Info" : {
@@ -19907,24 +20629,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "類型"
-          }
-        }
-      }
-    },
-    "UID: %d" : {
-      "comment" : "A caption showing the user's unique identifier.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "UID：%d"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "UID：%d"
           }
         }
       }
@@ -20494,29 +21198,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目前無法檢查更新，請稍後再試。"
-          }
-        }
-      }
-    },
-    "Updating %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Updating %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在更新 %@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在更新 %@"
           }
         }
       }
@@ -21519,23 +22200,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你的貼圖包"
-          }
-        }
-      }
-    },
-    "Your permissions" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的权限"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的權限"
           }
         }
       }

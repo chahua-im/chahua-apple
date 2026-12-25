@@ -1717,14 +1717,86 @@ final class ChahuaAPITests: XCTestCase {
         }
     }
 
+    func testCombinedInviteRulesUseTaggedWireFormatAndOmitLegacyMembershipField() throws {
+        let id = "9007199254740993"
+        let rules: [InviteRequirement] = [
+            .chatMembership(chatId: id), .minimumReadAccess(minimum: 10),
+            .medals(medalIds: [5, 9]),
+        ]
+        for (kind, requirement) in [
+            ("anyOf", InviteRequirement.anyOf(rules: rules)), ("allOf", .allOf(rules: rules)),
+        ] {
+            let data = try JSONCoding.encoder.encode(
+                CreateGroupInviteBody(
+                    chatId: "40", inviteType: .generic, requirement: requirement,
+                    requiresApproval: true, approvalQuestion: "Why?"))
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertNil(body["requiredChatId"])
+            XCTAssertNil(body["targetUid"])
+            XCTAssertEqual(body["requiresApproval"] as? Bool, true)
+            XCTAssertEqual(body["approvalQuestion"] as? String, "Why?")
+            let condition = try XCTUnwrap(body["requirement"] as? [String: Any])
+            XCTAssertEqual(condition["type"] as? String, kind)
+            let items = try XCTUnwrap(condition["rules"] as? [[String: Any]])
+            XCTAssertEqual(
+                items.compactMap { $0["type"] as? String },
+                ["chatMembership", "minimumReadAccess", "medals"])
+            XCTAssertEqual(items.first?["chatId"] as? String, id)
+            XCTAssertEqual(items.last?["medalIds"] as? [Int], [5, 9])
+            let decoded = try JSONCoding.decoder.decode(
+                InviteRequirement.self, from: JSONSerialization.data(withJSONObject: condition))
+            XCTAssertEqual(decoded, requirement)
+        }
+    }
+
+    func testJoinRequestsPreserveOpaqueCursorAndSeparateApplicationFromDecision() async throws {
+        let id = "9007199254740993"
+        let cursor = "2026-09-01T01:02:03+00:00|42"
+        let pending =
+            #"{"id":"9007199254740993","inviteId":"22","chatId":"42","applicantUid":17,"status":"pending","verificationQuestion":"Why?","verificationMessage":"Welcome","createdAt":"2026-09-01T01:02:03Z"}"#
+        StubURLProtocol.handler = { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/invites/join-requests"):
+                let body = try JSONDecoder().decode(
+                    [String: String].self, from: requestBody(request))
+                XCTAssertEqual(body, ["code": "code", "verificationMessage": "Welcome"])
+                return (200, pending)
+            case ("GET", "/invites/join-requests"):
+                let query =
+                    URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+                    ?? []
+                XCTAssertEqual(query.first { $0.name == "after" }?.value, cursor)
+                XCTAssertEqual(query.first { $0.name == "chatId" }?.value, "42")
+                return (200, #"{"requests":[\#(pending)]}"#)
+            case ("POST", "/invites/join-requests/9007199254740993/decision"):
+                let body = try JSONDecoder().decode(
+                    [String: String].self, from: requestBody(request))
+                XCTAssertEqual(body, ["decision": "reject"])
+                return (200, pending.replacingOccurrences(of: "pending", with: "rejected"))
+            default: throw APIError.unexpectedResponse
+            }
+        }
+        let client: any ChahuaAPIClient = ChahuaClient(
+            configuration: .init(baseURL: URL(string: "https://api.example")!),
+            token: "candidate", session: testSession())
+        let applied = try await client.applyForGroupInvite(
+            code: "code", verificationMessage: "Welcome")
+        XCTAssertEqual(applied.id, id)
+        let page = try await client.listInviteJoinRequests(chatID: "42", after: cursor)
+        XCTAssertEqual(page.requests.first?.verificationQuestion, "Why?")
+        XCTAssertEqual(page.requests.first?.verificationMessage, "Welcome")
+        let reviewed = try await client.decideInviteJoinRequest(id: applied.id, decision: .reject)
+        XCTAssertEqual(reviewed.status, .rejected)
+    }
+
     func testInvitePreviewDecodesEligibilityAndActualGroupCreationDate() async throws {
         let requests = RequestRecorder()
         let body = #"""
-            {"alreadyMember":false,"canJoin":false,
+            {"alreadyMember":false,"canJoin":false,"canApply":false,
              "chat":{"id":"group","name":"Members","createdAt":"2020-01-02T03:04:05Z",
                      "speakingMode":"threadsOnly"},
              "invite":{"id":"invite","chatId":"group","code":"code","createdAt":"2026-09-01T01:02:03Z",
-                       "inviteType":"targeted","targetUid":17}}
+                       "inviteType":"targeted","targetUid":17,"requiresApproval":false}}
             """#
         StubURLProtocol.handler = { request in
             requests.append(request)
@@ -1793,7 +1865,8 @@ final class ChahuaAPITests: XCTestCase {
             let body = #"""
                 {"alreadyMember":false,\#(eligibility)"chat":{"id":"group"},
                  "invite":{"id":"invite","chatId":"group","code":"code",
-                           "createdAt":"2026-09-01T01:02:03Z","inviteType":"generic"}}
+                           "createdAt":"2026-09-01T01:02:03Z","inviteType":"generic","requiresApproval":false},
+                 "canApply":false}
                 """#
             StubURLProtocol.handler = { _ in (200, body) }
             do {
@@ -1878,7 +1951,7 @@ final class ChahuaAPITests: XCTestCase {
             chatID: "chat/one", query: .init(q: "ada", mode: "submitted", limit: 20, after: 9))
         let updated = try await client.updateGroupMemberRole(
             chatID: "chat/one", uid: 17, role: .admin)
-        try await client.removeGroupMember(chatID: "chat/one", uid: 17)
+        try await client.removeGroupMember(chatID: "chat/one", uid: 17, deleteMessages: nil)
         let timedMute = try await client.updateChatNotificationSetting(
             chatID: "chat/one", request: .init(mode: .temporarilyMuted, durationSeconds: 3_600))
         let indefiniteMute = try await client.updateChatNotificationSetting(
@@ -1938,6 +2011,14 @@ final class ChahuaAPITests: XCTestCase {
             recorded.allSatisfy {
                 $0.value(forHTTPHeaderField: "Authorization") == "Bearer candidate"
             })
+
+        XCTAssertNil(components[3].query)
+        for (scope, expected) in [(MemberMessageRecall.last24Hours, "last24h"), (.all, "all")] {
+            try await client.removeGroupMember(chatID: "chat/one", uid: 17, deleteMessages: scope)
+            let request = try XCTUnwrap(requests.values.last)
+            XCTAssertEqual(request.httpMethod, "DELETE")
+            XCTAssertEqual(request.url?.query, "deleteMessages=\(expected)")
+        }
 
         let updateBody = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: requestBody(recorded[2])) as? [String: String])
@@ -2025,17 +2106,17 @@ final class ChahuaAPITests: XCTestCase {
              "media":{"id":"media-one","url":"https://cdn.example/sticker.webm","contentType":"video/webm","size":4096,"width":320,"height":null}}
             """#
         let pack = #"""
-            {"id":"pack-one","ownerUid":42,"ownerName":null,"name":"Greetings","description":"Hello",
+            {"id":"pack-one","ownerUid":42,"ownerName":null,"name":"Greetings","description":"Hello","visibility":"public",
              "createdAt":"2026-09-01T01:02:03Z","updatedAt":"2026-09-01T01:02:04.250Z",
              "stickerCount":1,"isSubscribed":true,
              "previewSticker":{"id":"sticker-one","emoji":":wave:",
                "media":{"id":"media-one","url":"https://cdn.example/sticker.webm","contentType":"video/webm","size":4096}}}
             """#
         let flatPack = String(pack.dropLast()) + ",\"stickers\":[\(sticker)]}"
-        let flatSticker = String(sticker.dropLast()) + ",\"packs\":[\(pack)]}"
+        let flatSticker = String(sticker.dropLast()) + ",\"pack\":\(pack)}"
         let discoveryPack =
             String(pack.dropLast())
-            + #","visibility":"public","previewStickers":[],"recentSubscriberCount":6,"subscriberCount":20}"#
+            + #","previewStickers":[],"recentSubscriberCount":6,"subscriberCount":20}"#
         StubURLProtocol.handler = { request in
             guard request.httpMethod == "GET",
                 request.value(forHTTPHeaderField: "Authorization") == "Bearer candidate"
@@ -2088,7 +2169,7 @@ final class ChahuaAPITests: XCTestCase {
         XCTAssertEqual(packDetail.pack, owned.first)
         XCTAssertEqual(packDetail.stickers, favorites)
         XCTAssertEqual(stickerDetail.sticker, favorites.first)
-        XCTAssertEqual(stickerDetail.packs, owned)
+        XCTAssertEqual(stickerDetail.pack, owned.first)
         XCTAssertEqual(packDetail.pack.ownerUid, 42)
         XCTAssertNil(packDetail.pack.ownerName)
         XCTAssertEqual(
@@ -2102,7 +2183,7 @@ final class ChahuaAPITests: XCTestCase {
         XCTAssertNil(stickerDetail.sticker.media.height)
         let discovered = try XCTUnwrap(discovery.packs.first)
         XCTAssertEqual(discovered.pack, owned.first)
-        XCTAssertEqual(discovered.visibility, .public)
+        XCTAssertEqual(discovered.pack.visibility, .public)
         XCTAssertEqual(discovered.recentSubscriberCount, 6)
         XCTAssertEqual(discovered.subscriberCount, 20)
         XCTAssertTrue(discovery.hasMore)
@@ -2159,7 +2240,7 @@ final class ChahuaAPITests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fileURL) }
 
         let pack = #"""
-            {"id":"pack-one","ownerUid":42,"ownerName":null,"name":"Greetings","description":"Hello",
+            {"id":"pack-one","ownerUid":42,"ownerName":null,"name":"Greetings","description":"Hello","visibility":"public",
              "createdAt":"2026-09-01T01:02:03Z","updatedAt":"2026-09-01T01:02:04Z",
              "stickerCount":0,"isSubscribed":true,"previewSticker":null}
             """#
@@ -2174,6 +2255,8 @@ final class ChahuaAPITests: XCTestCase {
                 return (201, pack)
             case ("PATCH", "/stickers/packs/pack-one"):
                 return (200, pack)
+            case ("PATCH", "/stickers/sticker-one"):
+                return (200, sticker)
             case ("DELETE", "/stickers/packs/pack-one"),
                 ("DELETE", "/stickers/packs/pack-one/stickers/sticker-one"):
                 return (204, "")
@@ -2192,14 +2275,15 @@ final class ChahuaAPITests: XCTestCase {
         let created = try await client.createStickerPack(name: "Greetings", description: "Hello")
         XCTAssertEqual(created.id, "pack-one")
         let updated = try await client.updateStickerPack(
-            id: "pack-one", name: nil, description: "Updated")
+            id: "pack-one", name: nil, description: "Updated", visibility: .private)
         XCTAssertEqual(updated.id, "pack-one")
         let uploaded = try await client.uploadStickerToPack(
             id: "pack-one",
             upload: .init(fileURL: fileURL, fileName: "wave\".png", contentType: "image/png"),
-            emoji: "👋", name: "  ", description: "  "
+            emoji: nil, name: "  Wave  "
         )
         XCTAssertEqual(uploaded.id, "sticker-one")
+        _ = try await client.updateSticker(id: uploaded.id, emoji: nil, name: nil)
         try await client.removeStickerFromPack(id: "pack-one", stickerID: "sticker-one")
         try await client.updateStickerPackOrder([
             .init(stickerPackId: "pack-one", lastUsedOn: 1_725_194_096, isAutoSort: true)
@@ -2208,12 +2292,12 @@ final class ChahuaAPITests: XCTestCase {
 
         XCTAssertEqual(
             requests.values.map(\.httpMethod),
-            ["POST", "PATCH", "POST", "DELETE", "PUT", "DELETE"])
+            ["POST", "PATCH", "POST", "PATCH", "DELETE", "PUT", "DELETE"])
         XCTAssertEqual(
             requests.values.compactMap(\.url).map(\.path),
             [
                 "/stickers/packs", "/stickers/packs/pack-one",
-                "/stickers/packs/pack-one/stickers",
+                "/stickers/packs/pack-one/stickers", "/stickers/sticker-one",
                 "/stickers/packs/pack-one/stickers/sticker-one",
                 "/users/me/stickerpack-order", "/stickers/packs/pack-one",
             ])
@@ -2226,25 +2310,39 @@ final class ChahuaAPITests: XCTestCase {
             JSONSerialization.jsonObject(with: requestBody(requests.values[1])) as? [String: Any])
         XCTAssertNil(updateBody["name"])
         XCTAssertEqual(updateBody["description"] as? String, "Updated")
+        XCTAssertEqual(updateBody["visibility"] as? String, "private")
+        let editBody = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: requestBody(requests.values[3])) as? [String: Any])
+        XCTAssertTrue(editBody["emoji"] is NSNull)
+        XCTAssertTrue(editBody["name"] is NSNull)
 
         let uploadRequest = requests.values[2]
         let contentType = try XCTUnwrap(uploadRequest.value(forHTTPHeaderField: "Content-Type"))
         let boundary = try XCTUnwrap(contentType.split(separator: "=").last).description
         let multipart = String(decoding: requestBody(uploadRequest), as: UTF8.self)
         XCTAssertTrue(multipart.hasPrefix("--\(boundary)\r\n"))
-        XCTAssertTrue(multipart.contains("name=\"emoji\"\r\n\r\n👋\r\n"))
-        XCTAssertFalse(multipart.contains("name=\"name\""))
+        XCTAssertFalse(multipart.contains("name=\"emoji\""))
+        XCTAssertTrue(multipart.contains("name=\"name\"\r\n\r\nWave\r\n"))
         XCTAssertFalse(multipart.contains("name=\"description\""))
         XCTAssertTrue(multipart.contains("name=\"file\"; filename=\"wave\\\".png\""))
         XCTAssertTrue(multipart.contains("Content-Type: image/png\r\n\r\nsticker payload\r\n"))
         XCTAssertTrue(multipart.hasSuffix("--\(boundary)--\r\n"))
 
         let orderBody = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: requestBody(requests.values[4])) as? [String: Any])
+            JSONSerialization.jsonObject(with: requestBody(requests.values[5])) as? [String: Any])
         let order = try XCTUnwrap(orderBody["order"] as? [[String: Any]]).first
         XCTAssertEqual(order?["stickerPackId"] as? String, "pack-one")
         XCTAssertEqual(order?["lastUsedOn"] as? Int, 1_725_194_096)
         XCTAssertEqual(order?["isAutoSort"] as? Bool, true)
+
+        _ = try await client.uploadStickerToPack(
+            id: "pack-one",
+            upload: .init(fileURL: fileURL, fileName: "wave.png", contentType: "image/png"),
+            emoji: "👋", name: "  ")
+        let emojiOnly = String(
+            decoding: requestBody(try XCTUnwrap(requests.values.last)), as: UTF8.self)
+        XCTAssertTrue(emojiOnly.contains("name=\"emoji\"\r\n\r\n👋\r\n"))
+        XCTAssertFalse(emojiOnly.contains("name=\"name\""))
     }
 
     func testReactionDetailsEscapesOpaqueChatIDAndDecodesFullReactorGroups() async throws {

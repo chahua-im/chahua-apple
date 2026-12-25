@@ -44,6 +44,8 @@
         private let statusHost = TimelineDeliveryStatusView(frame: .zero)
         private var codeViews: [Int: MessageCodeScrollView] = [:]
         private var copyEnabled = true
+        private var toggleDisplayOption: ((TimelineMessageDisplayOption) -> Void)?
+        private var foldButton: UIButton?
         private let spoilerAnimator = MessageSpoilerAnimator()
         /// A non-selectable UITextView does not activate links; this tap stands in for
         /// UIKit's link interaction while selection is off.
@@ -134,6 +136,8 @@
             let selection = selectedRange
             let geometryChanged = content.update(contentLayout, coordinator: coordinator)
             copyEnabled = content.copyEnabled
+            toggleDisplayOption = content.toggleDisplayOption
+            updateFoldButton(content)
             let length = contentLayout.storage.length
             if resetSelection {
                 resignFirstResponder()
@@ -160,6 +164,8 @@
             coordinator.openMention = nil
             coordinator.textInput = nil
             coordinator.document = nil
+            toggleDisplayOption = nil
+            foldButton?.isHidden = true
             contentLayout.layoutManager.revealedSpoilers.removeAll()
             spoilerAnimator.stop()
             for view in codeViews.values { view.removeFromSuperview() }
@@ -273,6 +279,36 @@
             }
         }
 
+        // This button belongs to the measured selectable text surface, so it must
+        // move with the TextKit footer rather than participate in SwiftUI layout.
+        private func updateFoldButton(_ content: MessageTextContent) {
+            guard let fold = content.geometry.fold else {
+                foldButton?.isHidden = true
+                return
+            }
+            let button = foldButton ?? UIButton(type: .system)
+            if foldButton == nil {
+                button.addTarget(self, action: #selector(toggleText), for: .touchUpInside)
+                button.contentHorizontalAlignment = .leading
+                button.titleLabel?.adjustsFontSizeToFitWidth = true
+                addSubview(button)
+                foldButton = button
+            }
+            button.tintColor = content.controlTint
+            button.titleLabel?.font = .systemFont(ofSize: content.fontSize, weight: .medium)
+            button.setTitle(" " + fold.label, for: .normal)
+            button.setImage(
+                UIImage(
+                    systemName: fold.symbol,
+                    withConfiguration: UIImage.SymbolConfiguration(
+                        pointSize: content.fontSize * 0.8)), for: .normal)
+            button.isEnabled = toggleDisplayOption != nil
+            button.frame = fold.frame
+            button.isHidden = false
+        }
+
+        @objc private func toggleText() { toggleDisplayOption?(.text) }
+
         private func updateCodeViews() {
             let blocks = contentLayout.codeBlocks
             let indices = Set(blocks.map { $0.0.characterIndex })
@@ -289,8 +325,12 @@
                     addSubview(view)
                 }
                 view.frame = geometry.frame
+                view.toggleWrapping = toggleDisplayOption.map { toggle in
+                    { toggle(.codeWrapping(geometry.characterIndex)) }
+                }
                 view.apply(
-                    attachment, allowsSelection: allowsSelection, copyEnabled: copyEnabled)
+                    attachment, allowsSelection: allowsSelection, copyEnabled: copyEnabled,
+                    visibleHeight: geometry.frame.height - attachment.headerHeight)
             }
         }
 
@@ -340,6 +380,13 @@
             // Keep native selectable text accessible, adding row and retry actions
             // without replacing its link/mention accessibility elements.
             var actions = rowAccessibilityActions ?? []
+            if let fold = contentLayout.assignedGeometry?.fold, let toggleDisplayOption {
+                actions.append(
+                    UIAccessibilityCustomAction(name: fold.label) { _ in
+                        toggleDisplayOption(.text)
+                        return true
+                    })
+            }
             if failureAction != nil, contentLayout.metadata?.state == .failed {
                 actions.append(
                     UIAccessibilityCustomAction(

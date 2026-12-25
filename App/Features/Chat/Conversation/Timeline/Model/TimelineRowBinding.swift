@@ -28,6 +28,7 @@ struct MessageInteractionSource {
 
 struct TimelineBubbleActions {
     var openMedia: ((MessageImageGallery) -> Void)?
+    var toggleDisplayOption: ((ConversationMessageStableKey, TimelineMessageDisplayOption) -> Void)?
     var openSticker: ((String) -> Void)?
     var isStickerFavorite: ((MessageResponse) -> Bool)?
     var toggleStickerFavorite: ((MessageResponse) -> Void)?
@@ -37,6 +38,7 @@ struct TimelineBubbleActions {
     var didCopyMessage: (() -> Void)?
     var openReply: ((MessageID) -> Void)?
     var openSystemMessage: ((MessageID) -> Void)?
+    var toggleBlockedGroup: ((BlockedMessageRun) -> Void)?
     var openReactionDetails: ((MessageResponse) -> Void)?
     var replyToMessage: ((MessageResponse) -> Void)?
     var editMessage: ((MessageResponse) -> Void)?
@@ -49,6 +51,7 @@ struct TimelineBubbleActions {
     var deleteMessage: ((MessageResponse) -> Void)?
     var openThread: ((MessageID) -> Void)?
     var openLink: ((URL) -> Void)?
+    var loadInviteCard: ((String) async throws -> GroupInviteCard)?
     var openMention: ((Int32) -> Void)?
     var openFailedMessage: ((String) -> Void)?
     var openContextMenu: ((TimelineMessageRow, MessageInteractionSource) -> Void)?
@@ -79,6 +82,27 @@ struct TimelineRowBinding {
     let actions: TimelineBubbleActions
     let mediaContext: AppMediaContext?
 
+    var textDisplayAction: ((TimelineMessageDisplayOption) -> Void)? {
+        guard let key = presentation.row.stableMessageKey, presentation.row.displayOptions != nil,
+            !context.isInteractionPreview, !actions.isSelectingMessages,
+            !actions.interactionContext.isReadOnly, let toggle = actions.toggleDisplayOption
+        else { return nil }
+        return { toggle(key, $0) }
+    }
+
+    /// A root belongs to its parent chat. Only quotes in replies seek inside
+    /// the thread; read-only forwarded collections retain their own navigator.
+    func openQuote(_ id: MessageID) {
+        if context.isThreadTimeline, case .message(let row) = presentation.row,
+            let message = row.entry.remoteMessage, message.replyRootId == nil,
+            let openParent = actions.openSystemMessage, !actions.interactionContext.isReadOnly
+        {
+            openParent(id)
+        } else {
+            actions.openReply?(id)
+        }
+    }
+
     func hasSameRendering(as other: Self) -> Bool {
         presentation.row == other.presentation.row
             && presentation.layoutKey == other.presentation.layoutKey
@@ -92,6 +116,7 @@ struct TimelineRowBinding {
 extension TimelineBubbleActions {
     func hasSameRendering(as other: Self) -> Bool {
         (openMedia == nil) == (other.openMedia == nil)
+            && (toggleDisplayOption == nil) == (other.toggleDisplayOption == nil)
             && (openSticker == nil) == (other.openSticker == nil)
             && (isStickerFavorite == nil) == (other.isStickerFavorite == nil)
             && (toggleStickerFavorite == nil) == (other.toggleStickerFavorite == nil)
@@ -101,6 +126,7 @@ extension TimelineBubbleActions {
             && (didCopyMessage == nil) == (other.didCopyMessage == nil)
             && (openReply == nil) == (other.openReply == nil)
             && (openSystemMessage == nil) == (other.openSystemMessage == nil)
+            && (toggleBlockedGroup == nil) == (other.toggleBlockedGroup == nil)
             && (openReactionDetails == nil) == (other.openReactionDetails == nil)
             && (replyToMessage == nil) == (other.replyToMessage == nil)
             && (editMessage == nil) == (other.editMessage == nil)
@@ -113,6 +139,7 @@ extension TimelineBubbleActions {
             && (deleteMessage == nil) == (other.deleteMessage == nil)
             && (openThread == nil) == (other.openThread == nil)
             && (openLink == nil) == (other.openLink == nil)
+            && (loadInviteCard == nil) == (other.loadInviteCard == nil)
             && (openMention == nil) == (other.openMention == nil)
             && (openFailedMessage == nil) == (other.openFailedMessage == nil)
             && (openContextMenu == nil) == (other.openContextMenu == nil)

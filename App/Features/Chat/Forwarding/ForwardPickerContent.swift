@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The destination picker and confirmation preview share one sheet and never navigate a chat.
 struct ForwardPickerContent: View {
+    @Environment(\.conversationDisplayValues) private var display
     @ObservedObject var store: ChatStore
     @ObservedObject var model: ForwardDestinationPickerModel
     @Binding var query: String
@@ -493,11 +494,12 @@ struct ForwardPickerContent: View {
                 let search = memberSearch(for: destination)
             {
                 ComposerMentionSuggestions(
-                    input: commentInput, wireText: model.comment,
-                    isEnabled: !model.commentBlocked,
+                    input: commentInput, isEnabled: !model.commentBlocked,
                     canMentionEveryone: canMentionEveryone,
+                    accountID: store.currentUserProfile?.uid,
                     search: { @MainActor @Sendable query in try await search(query) }
                 )
+                .id(destination.id)
             }
             if model.isSubmitting {
                 ProgressView("Forwarding…")
@@ -667,6 +669,10 @@ struct ForwardPickerContent: View {
                             Text(subtitle)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        } else if chat.kind == .group, let preview = chat.lastMessage,
+                            display.hidesGroupPreview(preview)
+                        {
+                            Text("[Blocked message]").foregroundStyle(.secondary)
                         } else if let preview = chat.lastMessage {
                             MessageSummaryText(preview, fontSize: 13, color: .secondary)
                         } else {
@@ -676,9 +682,15 @@ struct ForwardPickerContent: View {
                         }
                     }
                 case .thread(let thread):
-                    MessageSummaryText(
-                        thread.threadRootMessage, fontSize: 15, weight: .semibold,
-                        lineLimit: 2, fallback: AppLanguage.localized("Message"))
+                    if thread.chatKind == .group,
+                        display.hidesGroupPreview(thread.threadRootMessage)
+                    {
+                        Text("[Blocked message]")
+                    } else {
+                        MessageSummaryText(
+                            thread.threadRootMessage, fontSize: 15, weight: .semibold,
+                            lineLimit: 2, fallback: AppLanguage.localized("Message"))
+                    }
                     Label(
                         "\(thread.chatName) · \(thread.replyCount) replies",
                         systemImage: "text.bubble"

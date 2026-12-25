@@ -30,6 +30,7 @@ private struct ThreadInfoScope: Hashable {
 
 /// Participant pages are authoritative; cached messages are used only for the root preview.
 private struct ThreadInfoContent: View {
+    @Environment(\.conversationDisplayValues) private var display
     @ObservedObject var store: ChatStore
     let chat: ChatListItem
     let threadID: String
@@ -49,6 +50,7 @@ private struct ThreadInfoContent: View {
     @State private var participantRequest = 0
     @State private var showsPinnedMessages = false
     @State private var selectedPin: MessageResponse?
+    @State private var selectedProfile: UserProfileRoute?
     @State private var pinMessageTarget: MessageResponse?
 
     private var isCurrentAccount: Bool {
@@ -65,21 +67,18 @@ private struct ThreadInfoContent: View {
     }
 
     private var root: MessageResponse? {
-        timeline.rows.lazy.compactMap { row -> MessageResponse? in
-            guard case .message(let messageRow) = row else { return nil }
-            guard let message = messageRow.entry.presentationMessage else { return nil }
-            return message.chatId == chat.id && message.id.description == threadID
-                ? message : nil
-        }.first ?? fetchedRoot
+        MessageID(threadID).flatMap { timeline.originalMessage($0) } ?? fetchedRoot
     }
 
     var body: some View {
         List {
             Section("Thread") {
-                if let root {
-                    MessageSummaryText(root.replyPreview, color: .primary, lineLimit: 4)
-                } else if let preview = cached?.threadRootMessage {
-                    MessageSummaryText(preview, color: .primary, lineLimit: 4)
+                if let preview = root?.replyPreview ?? cached?.threadRootMessage {
+                    if chat.kind == .group, display.hidesGroupPreview(preview) {
+                        Text("[Blocked message]")
+                    } else {
+                        MessageSummaryText(preview, color: .primary, lineLimit: 4)
+                    }
                 } else if rootFailed {
                     Button("Couldn’t load thread root. Retry") { rootRequest += 1 }
                 } else {
@@ -90,41 +89,11 @@ private struct ThreadInfoContent: View {
                 Button("Pinned Messages", systemImage: "pin") { showsPinnedMessages = true }
             }
             Section {
-                ForEach(participants, id: \.uid) { user in
-                    Button {
-                        openUserProfile(user.uid)
-                    } label: {
-                        HStack(spacing: 12) {
-                            AvatarView(
-                                url: user.avatarUrl.flatMap(URL.init(string:)),
-                                displayName: user.name ?? AppLanguage.localized("User \(user.uid)"),
-                                diameter: 40)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(user.name ?? AppLanguage.localized("User \(user.uid)"))
-                                Text("UID: \(user.uid)").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(
-                                .secondary)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                NavigationLink {
+                    participantList
+                } label: {
+                    Label("Participants", systemImage: "person.2")
                 }
-                if participantLoadID != nil || (!participantsLoaded && participantFailure == nil) {
-                    ProgressView("Loading participants…")
-                } else if let participantFailure {
-                    Text(participantFailure).foregroundStyle(.secondary)
-                    Button("Retry") { participantRequest += 1 }
-                } else if participantsLoaded && participants.isEmpty {
-                    Text("No participants").foregroundStyle(.secondary)
-                } else if participantCursor != nil {
-                    Button("Load More Participants") { participantRequest += 1 }
-                } else if participantsLoaded {
-                    Text("All participants loaded").font(.footnote).foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("Participants")
             }
             Section("Parent Chat Attachments") {
                 Text("These sections include the whole parent chat, not only this thread.")
@@ -136,13 +105,16 @@ private struct ThreadInfoContent: View {
         }
         .navigationTitle("Thread Info")
         .task(id: rootRequest) { await loadRoot() }
-        .task(id: participantRequest) { await loadParticipants() }
         .sheet(
             isPresented: $showsPinnedMessages,
             onDismiss: {
                 // Finish dismissing the list before pushing its selected message.
                 pinMessageTarget = selectedPin
                 selectedPin = nil
+                if let selectedProfile {
+                    self.selectedProfile = nil
+                    openUserProfile(selectedProfile)
+                }
             }
         ) {
             ChatPinnedMessagesSheet(
@@ -151,7 +123,7 @@ private struct ThreadInfoContent: View {
                 onSelect: {
                     selectedPin = $0
                     showsPinnedMessages = false
-                }, showsVoiceHeader: true
+                }, onProfile: { selectedProfile = profileRoute($0) }, showsVoiceHeader: true
             )
             .voicePlaybackCover { showsPinnedMessages = false }
         }
@@ -162,6 +134,47 @@ private struct ThreadInfoContent: View {
                 chat: chat, currentUserID: timeline.currentUserID, store: store,
                 threadID: threadID, initialPosition: .message(message.id))
         }
+    }
+
+    private func profileRoute(_ uid: Int32) -> UserProfileRoute {
+        .init(uid: uid, groupID: chat.kind == .group ? chat.id : nil)
+    }
+
+    private var participantList: some View {
+        List {
+            ForEach(participants, id: \.uid) { user in
+                Button {
+                    openUserProfile(profileRoute(user.uid))
+                } label: {
+                    HStack(spacing: 12) {
+                        let name = user.name ?? AppLanguage.localized("User \(user.uid)")
+                        AvatarView(
+                            url: user.avatarUrl.flatMap(URL.init(string:)), displayName: name,
+                            diameter: 40)
+                        Text(name)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(
+                            .secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            if participantLoadID != nil || (!participantsLoaded && participantFailure == nil) {
+                ProgressView("Loading participants…")
+            } else if let participantFailure {
+                Text(participantFailure).foregroundStyle(.secondary)
+                Button("Retry") { participantRequest += 1 }
+            } else if participants.isEmpty {
+                Text("No participants").foregroundStyle(.secondary)
+            } else if participantCursor != nil {
+                Button("Load More Participants") { participantRequest += 1 }
+            } else {
+                Text("All participants loaded").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Participants")
+        .task(id: participantRequest) { await loadParticipants() }
     }
 
     private func attachmentLink(_ title: LocalizedStringKey, kind: ChatAttachmentKind) -> some View

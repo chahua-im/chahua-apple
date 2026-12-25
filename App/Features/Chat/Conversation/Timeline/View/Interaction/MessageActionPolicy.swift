@@ -200,7 +200,9 @@ struct MessageActionPolicy {
         case .reply:
             return context.canStageDraft ? .enabled : .disabled
         case .thread:
-            guard messageType == .text && !context.isThreadView else { return .hidden }
+            guard !context.isThreadView, !isThreadReply,
+                messageType == .text || messageType == .file || messageType == .audio
+            else { return .hidden }
             // Opening an existing thread is navigation, not permission to create one.
             return hasThreadInfo || context.canCreateThread ? .enabled : .disabled
         case .pin:

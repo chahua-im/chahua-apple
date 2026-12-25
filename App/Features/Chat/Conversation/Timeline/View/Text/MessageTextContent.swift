@@ -23,6 +23,10 @@ struct MessageTextContent {
     let fontSize: CGFloat
     var preparedText: PreparedText? = nil
     var copyEnabled = true
+    var toggleDisplayOption: ((TimelineMessageDisplayOption) -> Void)?
+    var controlTint: BubbleNativeColor {
+        isOutgoing ? .white : BubbleNativeColor(ChahuaTheme.accent)
+    }
 
     func update(_ layout: MessageTextLayout, coordinator: Coordinator) -> Bool {
         coordinator.openLink = action
@@ -33,8 +37,9 @@ struct MessageTextContent {
             currentUserID: currentUserID,
             isOutgoing: isOutgoing, fontSize: fontSize,
             linksEnabled: action != nil, mentionsEnabled: mentionAction != nil)
-        let attributed: NSAttributedString?
-        if coordinator.textInput != input {
+        var attributed: NSAttributedString?
+        let visibleLength = geometry.fold?.visibleLength
+        if coordinator.textInput != input || coordinator.visibleLength != visibleLength {
             if coordinator.textInput?.text != text
                 || coordinator.textInput?.mentionsEveryone != mentionsEveryone
             {
@@ -56,6 +61,13 @@ struct MessageTextContent {
                     isOutgoing: isOutgoing, font: .systemFont(ofSize: fontSize),
                     linksEnabled: input.linksEnabled, mentionsEnabled: input.mentionsEnabled)
             }
+            // Keep the parsed source intact for expansion and message Copy. Only
+            // visible characters belong in native selection and accessibility.
+            if let visibleLength, let full = attributed, visibleLength < full.length {
+                attributed = full.attributedSubstring(
+                    from: NSRange(location: 0, length: visibleLength))
+            }
+            coordinator.visibleLength = visibleLength
             coordinator.textInput = input
         } else {
             attributed = nil
@@ -171,6 +183,7 @@ struct MessageTextContent {
         var openLink: ((URL) -> Void)?
         var openMention: ((Int32) -> Void)?
         var textInput: TextInput?
+        var visibleLength: Int?
         var document: MarkdownDocument?
         weak var layout: MessageTextLayout?
         var spoilerChanged: (() -> Void)?
@@ -309,7 +322,9 @@ struct MessageTextContent {
                     // Keep the body font/baseline, including Markdown traits.
                     // Narrow no-break spaces scale with the font and stay with
                     // the mention, rather than leaving an empty pill at a line edge.
-                    append("\u{202F}@\(names[uid] ?? "User \(uid)")\u{202F}", attributes)
+                    append(
+                        "\u{202F}@\(MessageMentions.label(uid, name: names[uid]))\u{202F}",
+                        attributes)
                 case .mentionEveryone:
                     attributes[.foregroundColor] = interactiveForeground
                     attributes[.bubbleMentionTint] = interactiveForeground.withAlphaComponent(
@@ -348,7 +363,7 @@ struct MessageTextContent {
                         isOutgoing: isOutgoing)
                     attributes[.attachment] = attachment
                     attributes[.bubbleCodeBlock] = attachment
-                    // Attachment height is its own measured no-wrap TextKit height.
+                    // The attachment supplies its own fitted TextKit height.
                     style.minimumLineHeight = 0
                     style.maximumLineHeight = 0
                     append("\u{FFFC}", attributes)

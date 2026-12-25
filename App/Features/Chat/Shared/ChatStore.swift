@@ -85,12 +85,17 @@ final class ChatStore: ObservableObject {
         [String: [Int32: MemberSpeakingModeResponse]] = [:]
     @Published private(set) var sessionRevision = 0
     let displayPreferences: ConversationDisplayPreferences
+    private var blockListRequest: UUID?
+    private var pendingBlockChanges: [Int32: Bool] = [:]
+    @Published private(set) var blockListRefreshFailed = false
     @Published private(set) var messageUpdateError: String?
     private var groupInfoRevisions: [String: Int] = [:]
     private var groupInfoInvalidations = Set<String>()
     private var groupInfoReadSequences: [String: Int] = [:]
     private var groupSpeakingRevisions: [String: Int] = [:]
     private var memberSpeakingRevisions: [String: [Int32: Int]] = [:]
+    private var groupRoleRevisions: [String: Int] = [:]
+    let groupMemberChanges = PassthroughSubject<GroupMemberChange, Never>()
     private var fullSnapshotRecoveries = Set<String>()
     private var confirmedThreadRoots = Set<ConversationKey>()
     private var membershipPolicies: [String: MembershipMessagePolicy] = [:]
@@ -303,10 +308,19 @@ final class ChatStore: ObservableObject {
 
     @Published var currentUserProfile: MeResponse? {
         didSet {
+            let stickerAccountChanged = stickers.accountID != currentUserProfile?.uid
             stickers.setAccount(currentUserProfile?.uid)
             savedMessages.setAccount(currentUserProfile?.uid)
             friendRequestInbox.setAccount(currentUserProfile?.uid)
-            stickers.setPackOrder(currentUserProfile?.stickerPackOrder ?? [])
+            if currentUserProfile?.uid != oldValue?.uid {
+                resetInviteCards()
+                joinRequestInbox.setAccount(currentUserProfile?.uid)
+            }
+            if stickerAccountChanged
+                || currentUserProfile?.stickerPackOrder != oldValue?.stickerPackOrder
+            {
+                stickers.setPackOrder(currentUserProfile?.stickerPackOrder ?? [])
+            }
             guard currentUserProfile != oldValue else { return }
             if currentUserProfile?.uid != oldValue?.uid
                 || currentUserProfile?.groupChatWriteRestricted
@@ -373,6 +387,18 @@ final class ChatStore: ObservableObject {
     let drafts: ChatDraftStore
     let stickers: StickerLibrary
     let savedMessages: SavedMessageController
+    private let managedGroupPreferences: (defaults: UserDefaults, namespace: String)?
+    private var inviteCardTasks: [String: Task<GroupInviteCard, Error>] = [:]
+    let inviteMembershipChanges = PassthroughSubject<String, Never>()
+    lazy var joinRequestInbox = JoinRequestInbox(
+        defaults: managedGroupPreferences?.defaults,
+        namespace: managedGroupPreferences?.namespace ?? ""
+    ) { [weak self] in
+        guard let self else { throw CancellationError() }
+        return try await self.performGroupRequest(generation: self.generation) {
+            try await self.apiClient.pendingInviteChats()
+        }
+    }
     lazy var friendRequestInbox = FriendRequestInbox(
         listRequests: { [weak self] in
             guard let self, self.canFetchHistory else { throw APIError.unavailable }
@@ -412,6 +438,8 @@ final class ChatStore: ObservableObject {
     private var recoveryGeneration = 0
     private var timelines: [ObjectIdentifier: WeakTimeline] = [:]
     private var timelineRegistration: UInt64 = 0
+    private var activeThreadBrowser: String?
+    let threadDiscovery = ThreadDiscovery()
     private(set) var syncMode: MessageSyncMode = .disconnected
     private(set) var syncResumed = false
     private(set) var syncCoveredChats = Set<String>()
@@ -536,10 +564,12 @@ final class ChatStore: ObservableObject {
     }
 
     private func performGroupRequest<Result>(
-        generation requestGeneration: Int, operation: () async throws -> Result
+        generation requestGeneration: Int, managedChatID: String? = nil,
+        operation: () async throws -> Result
     ) async throws -> Result {
         try Task.checkCancellation()
         guard generation == requestGeneration else { throw CancellationError() }
+        let roleRevision = managedChatID.map { groupRoleRevisions[$0, default: 0] }
         do {
             let response = try await operation()
             try Task.checkCancellation()
@@ -547,6 +577,13 @@ final class ChatStore: ObservableObject {
             return response
         } catch {
             guard generation == requestGeneration else { throw CancellationError() }
+            if let managedChatID, let roleRevision, let failure = error as? APIError {
+                switch failure {
+                case .http(status: 403, body: _), .invalidResponse(statusCode: 403):
+                    denyGroupManagement(chatID: managedChatID, revision: roleRevision, role: nil)
+                default: break
+                }
+            }
             if case APIError.invalidToken = error { await onInvalidToken() }
             acceptGroupChatWriteRejection(error)
             throw error
@@ -611,9 +648,11 @@ final class ChatStore: ObservableObject {
         apiClient: any ChahuaAPIClient, outgoingQueue: OutgoingMessageQueue,
         displayPreferences: ConversationDisplayPreferences? = nil,
         historyCache: AccountHistoryCache? = nil,
+        managedGroupPreferences: (defaults: UserDefaults, namespace: String)? = nil,
         onInvalidToken: @escaping @MainActor @Sendable () async -> Void
     ) {
         self.apiClient = apiClient
+        self.managedGroupPreferences = managedGroupPreferences
         self.onInvalidToken = onInvalidToken
         self.outgoingQueue = outgoingQueue
         self.historyCache = historyCache
@@ -729,10 +768,15 @@ final class ChatStore: ObservableObject {
 
     private func applyMessageUpdate(_ message: MessageResponse) {
         let message = deletedContentProjection(message) ?? message
+        if message.replyRootId == nil, message.threadInfo == nil {
+            confirmedThreadRoots.remove(
+                .init(chatID: message.chatId, threadID: message.id.description))
+        }
         if message.isDeleted {
             applyMessageDeletion(message)
             return
         }
+        drafts.refreshReplyTarget(message)
         conversationMessages.apply(.messageUpdated(message))
         pins.applyRealtimeEvent(.messageUpdated(message))
         receivePreview(message, isNew: false)
@@ -748,6 +792,10 @@ final class ChatStore: ObservableObject {
 
     private func applyMessageDeletion(_ message: MessageResponse) {
         let redacted = message.redactedForDeletion()
+        if message.replyRootId == nil, message.threadInfo == nil {
+            confirmedThreadRoots.remove(
+                .init(chatID: message.chatId, threadID: message.id.description))
+        }
         discardDeletedReadTargets(chatID: message.chatId, ids: [message.id])
         drafts.redactReplyTargets([message.id], chatID: message.chatId)
         conversationMessages.apply(.messageDeleted(redacted))
@@ -871,6 +919,7 @@ final class ChatStore: ObservableObject {
         let allowed = networkAuthorized && pathUsable
         guard canFetchHistory != allowed else { return }
         canFetchHistory = allowed
+        if allowed { refreshBlockedGroupUsers() }
         readNetworkVersion += 1
         if !allowed {
             dispatchPermissionChecks.removeAll()
@@ -911,6 +960,8 @@ final class ChatStore: ObservableObject {
     }
 
     func refreshConversationListsAfterReconnect() async {
+        stickers.recoverAfterReconnect()
+        refreshBlockedGroupUsers()
         if listDifferenceSupported == false { listDifferenceSupported = nil }
         await requestAccountListSync(signal: true)
     }
@@ -2561,6 +2612,7 @@ final class ChatStore: ObservableObject {
     }
 
     private func receivePreview(_ message: MessageResponse, isNew: Bool) {
+        guard !message.isThreadNotice else { return }
         let key = ConversationKey(
             chatID: message.chatId, threadID: message.replyRootId?.description)
         if key.threadID == nil, message.systemKind?.isMembership == true,
@@ -2673,6 +2725,7 @@ final class ChatStore: ObservableObject {
     }
 
     func endMessageSyncAttempt() {
+        threadDiscovery.disconnect()
         historyCache?.setSocketAttempt(nil)
         syncConnection = nil
         syncMode = .disconnected
@@ -2716,7 +2769,9 @@ final class ChatStore: ObservableObject {
             let end = min(start + 128, manifest.count)
             try await connection.socket.sendMessageSyncResume(
                 chats: Array(manifest[start..<end]), last: end == manifest.count,
-                priorityChatID: start == 0 ? priority : nil)
+                priorityChatID: start == 0 ? priority : nil,
+                threadDiscoveryChatID: end == manifest.count
+                    ? threadDiscovery.prepareResume(cursors: installedSyncCursors) : nil)
             try requireMessageSyncAttempt(connection.attempt)
             start = end
         } while start < manifest.count
@@ -2763,6 +2818,8 @@ final class ChatStore: ObservableObject {
             installedSyncCursors.removeValue(forKey: chatID)
             syncCoveredChats.remove(chatID)
             removeGroupFromLists(chatID: chatID)
+        case .threadDiscoverySnapshot(let snapshot):
+            threadDiscovery.receive(snapshot, cursor: installedSyncCursors[snapshot.chatID])
         case .messageSyncPageResult(let result):
             guard let pending = pendingSyncPages[result.requestID] else { return }
             guard pending.chatID == result.chatID else {
@@ -2791,6 +2848,7 @@ final class ChatStore: ObservableObject {
             guard !syncResumed else { throw MessageSyncStreamError.unexpectedFrame }
             syncResumed = true
             unreadSync.resume()
+            if let socket = syncConnection?.socket { threadDiscovery.resumed(on: socket) }
             if syncPreviewGate == .waitingForReplay {
                 syncPreviewGate = .open
                 publishDeferredSyncPreviews()
@@ -2845,6 +2903,7 @@ final class ChatStore: ObservableObject {
         switch result {
         case .committed:
             installedSyncCursors[batch.chatID] = batch.to
+            threadDiscovery.apply(batch)
             syncPreviewBatchAttempt = nil
             publishDeferredSyncPreviews()
         case .mismatch: throw MessageSyncStreamError.checkpointMismatch
@@ -2864,7 +2923,9 @@ final class ChatStore: ObservableObject {
         case .noBaseline, .expired, .tooLarge: purge = false
         }
         syncCoveredChats.remove(chatID)
+        confirmedThreadRoots = confirmedThreadRoots.filter { $0.chatID != chatID }
         if syncResumed { unreadSync.invalidateChat(chatID) }
+        threadDiscovery.invalidate(chatID)
         conversationMessages.changes.send(.syncHistoryInvalidated(chatID: chatID, purge: purge))
         if purge {
             membershipPolicyRevisions[chatID, default: 0] += 1
@@ -3021,7 +3082,12 @@ final class ChatStore: ObservableObject {
             groupInfoRevisions[payload.chatId, default: 0] += 1
             groupInfoInvalidations.insert(payload.chatId)
             invalidateMembershipVisibility(chatID: payload.chatId)
+        case .inviteJoinRequestsChanged(let chatID):
+            if currentUserID == currentUserProfile?.uid {
+                joinRequestInbox.requestsChanged(chatID)
+            }
         case .chatMembershipChanged(let payload):
+            inviteMembershipChanges.send(payload.chatId)
             unreadSync.invalidateChat(payload.chatId, restore: true)
             invalidateSendPermissions(chatID: payload.chatId)
             historyCache?.invalidatePolicy(chatID: payload.chatId)
@@ -3032,6 +3098,7 @@ final class ChatStore: ObservableObject {
             membershipPolicyRevisions[payload.chatId, default: 0] += 1
             conversationMessages.invalidateMembershipSnapshots(chatID: payload.chatId)
             groupInfoRevisions[payload.chatId, default: 0] += 1
+            groupRoleRevisions[payload.chatId, default: 0] &+= 1
             groupInfoByChatID.removeValue(forKey: payload.chatId)
             memberSpeakingModesByChatID.removeValue(forKey: payload.chatId)
             groupInfoInvalidations.insert(payload.chatId)
@@ -3049,6 +3116,7 @@ final class ChatStore: ObservableObject {
                 conversationMessages.apply(event, persistent: false)
             }
             let key = ConversationKey(chatID: payload.chatId, threadID: payload.threadRootId)
+            if payload.replyCount == 0 { confirmedThreadRoots.remove(key) }
             unreadSync.threadActivity(unreadScope(key), empty: payload.replyCount == 0)
             rowRevisions[key, default: 0] += 1
             listStateRevision += 1
@@ -3097,6 +3165,20 @@ final class ChatStore: ObservableObject {
                 reconcileRow(key)
             }
         case .notification(let payload):
+            let display = displayPreferences.values
+            let blocked =
+                display.hideBlockedGroupMessages
+                && display.blockedGroupUsers?.contains(payload.actorUid) == true
+                && ((groupInfoByChatID[payload.chatId]?.kind ?? chat(id: payload.chatId)?.kind)
+                    == .group
+                    || unreadSync.value(.init(chatId: payload.chatId))?.category == .group)
+            for model in visibleTimelines()
+            where model.chatID == payload.chatId
+                && model.threadID == payload.threadRootId?.description
+            {
+                model.noteActivitySource(payload)
+            }
+            if blocked { break }
             unreadSync.notification(payload)
             if !conversationStateReady(
                 chatID: payload.chatId, threadID: payload.threadRootId?.description)
@@ -3126,7 +3208,9 @@ final class ChatStore: ObservableObject {
         case .friendRequestReceived:
             socialInvalidations.send(())
         case .stickerPackOrderUpdated(let payload):
-            stickers.setPackOrder(payload.order)
+            stickers.receive(payload)
+        case .stickerPackChanged(let payload):
+            stickers.receive(payload)
         case .conversationUnread(let payload):
             acceptUnread(payload)
         case .conversationUnreadError(let payload):
@@ -3153,7 +3237,8 @@ final class ChatStore: ObservableObject {
             .pinRemoved, .threadPinRemoved:
             break
         case .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
-            .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed, .unreadSyncHello,
+            .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed,
+            .threadDiscoverySnapshot, .unreadSyncHello,
             .unknown:
             break
         }
@@ -3197,7 +3282,11 @@ final class ChatStore: ObservableObject {
                         normalized, appeared: appeared, replay: !cache && !syncResumed,
                         memberVisible: !conversationMessages.hidesMembershipMessages(
                             chatID: chatID),
-                        uid: currentUserID)
+                        uid: currentUserID,
+                        suppressAttention: displayPreferences.values.hideBlockedGroupMessages
+                            && displayPreferences.values.blockedGroupUsers?.contains(
+                                normalized.sender.uid) == true
+                    )
                 }
             }
             let disposition =
@@ -3227,6 +3316,11 @@ final class ChatStore: ObservableObject {
             conversationMessages.apply(normalized)
         case .messagesBulkDeleted(let payload):
             let ids = Set(payload.messageIds)
+            if !confirmedThreadRoots.isEmpty {
+                for id in ids {
+                    confirmedThreadRoots.remove(.init(chatID: chatID, threadID: id.description))
+                }
+            }
             // Sync deletes carry exactly one scope. A nil root means main, not
             // an unscoped legacy bulk notification.
             if cache {
@@ -3310,6 +3404,12 @@ final class ChatStore: ObservableObject {
         // Refuse the edit rather than unlink attachments whose IDs are not loaded.
         guard !message.hasAttachments || !message.attachments.isEmpty else { return false }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf8.count <= MessageTextPolicy.maximumBytes else {
+            messageUpdateError = AppLanguage.localized("Message text exceeds the 64 KiB limit.")
+            return false
+        }
+        guard !conversationMessages.deletedMessageIDs(chatID: message.chatId).contains(message.id)
+        else { return false }
         let selectedAttachmentIDs = attachmentIDs ?? message.attachments.map(\.id)
         let attachments: [AttachmentResponse]
         if let attachmentIDs {
@@ -3331,7 +3431,9 @@ final class ChatStore: ObservableObject {
         do {
             try await requireSpeakingPermission(
                 chatID: message.chatId, threadID: message.replyRootId?.description)
-            guard generation == requestGeneration else { return false }
+            guard generation == requestGeneration,
+                !conversationMessages.deletedMessageIDs(chatID: message.chatId).contains(message.id)
+            else { return false }
             let mentionsEveryone =
                 message.messageType == .text
                 && (message.metadata?.mentionsEveryone == true
@@ -3347,7 +3449,10 @@ final class ChatStore: ObservableObject {
                 chatID: message.chatId, messageID: message.id,
                 body: .init(message: text, attachmentIds: selectedAttachmentIDs, metadata: metadata)
             )
-            guard generation == requestGeneration else { return false }
+            guard generation == requestGeneration,
+                !conversationMessages.deletedMessageIDs(chatID: message.chatId).contains(message.id)
+            else { return false }
+            drafts.refreshReplyTarget(updated)
             historyCache?.accept(.messageUpdated(updated), fromSocket: false)
             unreadSync.invalidate(
                 .init(chatId: updated.chatId, threadId: updated.replyRootId.flatMap(MessageID.init))
@@ -3366,11 +3471,15 @@ final class ChatStore: ObservableObject {
         } catch {
             guard generation == requestGeneration else { return false }
             acceptGroupChatWriteRejection(error)
-            if appliedOptimistically {
+            if appliedOptimistically,
+                !conversationMessages.deletedMessageIDs(chatID: message.chatId).contains(message.id)
+            {
                 conversationMessages.apply(.messageUpdated(message), persistent: false)
                 pins.applyRealtimeEvent(.messageUpdated(message))
             }
-            if (error as? APIError)?.isGroupChatWriteRestricted == true {
+            if (error as? APIError)?.isMessageTooLarge == true {
+                messageUpdateError = AppLanguage.localized("Message text exceeds the 64 KiB limit.")
+            } else if (error as? APIError)?.isGroupChatWriteRestricted == true {
                 messageUpdateError =
                     SpeakingWriteError.groupChatWriteRestricted.localizedDescription
             } else if let mode = (error as? APIError)?.speakingRestriction {
@@ -3448,6 +3557,7 @@ final class ChatStore: ObservableObject {
         guard state.realtimeStatus != status else { return }
         AppDiagnostics.shared.record(.realtime, "status=\(status)")
         state.realtimeStatus = status
+        joinRequestInbox.setConnected(status == .connected)
         if status != .connected {
             clearPresence()
             clearConversationWatches()
@@ -3686,9 +3796,53 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    func setHideBlockedGroupMessages(_ enabled: Bool, for uid: Int32) {
+        guard currentUserProfile?.uid == uid else { return }
+        displayPreferences.setHideBlockedGroupMessages(enabled, for: uid)
+        blockListRefreshFailed = false
+        if enabled { refreshBlockedGroupUsers() }
+    }
+
+    func refreshBlockedGroupUsers() {
+        guard displayPreferences.values.hideBlockedGroupMessages, canFetchHistory,
+            let uid = currentUserProfile?.uid, blockListRequest == nil
+        else { return }
+        Task { [weak self] in
+            guard let self, currentUserProfile?.uid == uid, blockListRequest == nil else { return }
+            _ = try? await blockedUsers()
+        }
+    }
+
     func blockedUsers() async throws -> BlockedUsersResponse {
-        try await performGroupRequest(generation: generation) {
-            try await apiClient.blockedUsers()
+        let request = UUID()
+        let uid = currentUserProfile?.uid
+        blockListRequest = request
+        pendingBlockChanges.removeAll()
+        defer {
+            if blockListRequest == request {
+                blockListRequest = nil
+                pendingBlockChanges.removeAll()
+            }
+        }
+        do {
+            let result = try await performGroupRequest(generation: generation) {
+                try await apiClient.blockedUsers()
+            }
+            if request == blockListRequest, let uid, currentUserProfile?.uid == uid {
+                var ids = Set(result.blocks.map(\.id))
+                // A block/unblock can be confirmed while this snapshot is in flight.
+                for (peer, blocked) in pendingBlockChanges {
+                    if blocked { ids.insert(peer) } else { ids.remove(peer) }
+                }
+                displayPreferences.installBlockedUsers(ids, for: uid)
+                blockListRefreshFailed = false
+            }
+            return result
+        } catch {
+            if request == blockListRequest, uid == currentUserProfile?.uid {
+                blockListRefreshFailed = true
+            }
+            throw error
         }
     }
 
@@ -3734,6 +3888,13 @@ final class ChatStore: ObservableObject {
                 try await apiClient.unblockUser(uid: peerUID)
             }
             guard generation == requestGeneration else { throw CancellationError() }
+            if blockListRequest != nil { pendingBlockChanges[peerUID] = blocked }
+            if let uid = currentUserProfile?.uid,
+                var ids = displayPreferences.values.blockedGroupUsers
+            {
+                if blocked { ids.insert(peerUID) } else { ids.remove(peerUID) }
+                displayPreferences.installBlockedUsers(ids, for: uid)
+            }
             invalidateSendPermissions(peerUID: peerUID)
             invalidateReadReceipts(peerUID: peerUID)
             invalidateIndividualPresence()
@@ -3792,6 +3953,7 @@ final class ChatStore: ObservableObject {
         timelineRegistration &+= 1
         timelines[ObjectIdentifier(model)] = WeakTimeline(
             value: model, registration: timelineRegistration)
+        updateThreadDiscoveryScope()
         model.setRealtimeStatus(state.realtimeStatus)
         updateReadState(for: model)
         updateConversationStateScope()
@@ -3799,7 +3961,32 @@ final class ChatStore: ObservableObject {
 
     func unregisterTimeline(_ model: ConversationTimelineModel) {
         timelines.removeValue(forKey: ObjectIdentifier(model))
+        updateThreadDiscoveryScope()
         updateConversationStateScope()
+    }
+
+    /// The live list is a second consumer of the same watch. Pushing one of its
+    /// threads must not replace the list by an empty scroll view underneath it.
+    func setThreadBrowserVisible(_ visible: Bool, chatID: String) {
+        guard visible || activeThreadBrowser == chatID else { return }
+        activeThreadBrowser = visible ? chatID : nil
+        updateThreadDiscoveryScope()
+    }
+
+    private func updateThreadDiscoveryScope() {
+        if let activeThreadBrowser, historyCache?.accessRevoked(activeThreadBrowser) != true {
+            threadDiscovery.watch(activeThreadBrowser)
+            return
+        }
+        let model = timelines.values.lazy.filter { $0.value != nil }
+            .max { $0.registration < $1.registration }?.value
+        guard let model, model.threadID == nil, model.isGroupChat,
+            historyCache?.accessRevoked(model.chatID) != true
+        else {
+            threadDiscovery.watch(nil)
+            return
+        }
+        threadDiscovery.watch(model.chatID)
     }
 
     /// A committed sharing-policy change revokes cached receipts before refetching.
@@ -4452,6 +4639,63 @@ final class ChatStore: ObservableObject {
         return chat
     }
 
+    private func resetInviteCards() {
+        for task in inviteCardTasks.values { task.cancel() }
+        inviteCardTasks.removeAll()
+    }
+
+    /// Share only simultaneous card reads; reopening must recheck revocation.
+    func groupInviteCard(code: String) async throws -> GroupInviteCard {
+        if let task = inviteCardTasks[code] { return try await task.value }
+        let task = Task { [generation] in
+            try await performGroupRequest(generation: generation) {
+                try await apiClient.groupInviteCard(code: code)
+            }
+        }
+        inviteCardTasks[code] = task
+        defer {
+            if inviteCardTasks[code] == task { inviteCardTasks.removeValue(forKey: code) }
+        }
+        return try await task.value
+    }
+
+    func inviteMedals(chatID: String) async throws -> [InviteMedal] {
+        try await performGroupRequest(generation: generation, managedChatID: chatID) {
+            try await apiClient.inviteMedals(chatID: chatID)
+        }
+    }
+
+    func inviteReadAccessGroups(chatID: String) async throws -> [InviteReadAccessGroup] {
+        try await performGroupRequest(generation: generation, managedChatID: chatID) {
+            try await apiClient.inviteReadAccessGroups(chatID: chatID)
+        }
+    }
+
+    func applyForGroupInvite(code: String, verificationMessage: String?) async throws
+        -> InviteJoinRequest
+    {
+        try await performGroupRequest(generation: generation) {
+            try await apiClient.applyForGroupInvite(
+                code: code, verificationMessage: verificationMessage)
+        }
+    }
+
+    func listInviteJoinRequests(chatID: String, after: String?) async throws
+        -> InviteJoinRequestsPage
+    {
+        try await performGroupRequest(generation: generation, managedChatID: chatID) {
+            try await apiClient.listInviteJoinRequests(chatID: chatID, after: after)
+        }
+    }
+
+    func decideInviteJoinRequest(id: String, decision: InviteJoinRequestDecision) async throws
+        -> InviteJoinRequest
+    {
+        try await performGroupRequest(generation: generation) {
+            try await apiClient.decideInviteJoinRequest(id: id, decision: decision)
+        }
+    }
+
     func previewGroupInvite(code: String) async throws -> GroupInvitePreview {
         try await performGroupRequest(generation: generation) {
             try await apiClient.previewGroupInvite(code: code)
@@ -4561,7 +4805,7 @@ final class ChatStore: ObservableObject {
                     let root = try await forwardSourceMessage(chatID: chatID, messageID: rootID)
                     guard generation == requestGeneration else { throw CancellationError() }
                     guard root.chatId == chatID, root.id == rootID, root.replyRootId == nil,
-                        !root.isDeleted
+                        !root.isDeleted || root.threadInfo != nil
                     else {
                         throw SpeakingWriteError.unavailable
                     }
@@ -4611,7 +4855,7 @@ final class ChatStore: ObservableObject {
         return sawRoot ? false : nil
     }
 
-    private func effectiveSpeakingMode(
+    func effectiveSpeakingMode(
         group: SpeakingMode?, personal: SpeakingMode?, role: GroupRole?
     ) -> SpeakingMode? {
         guard let role else { return nil }
@@ -4855,7 +5099,14 @@ final class ChatStore: ObservableObject {
     private func acceptMemberSpeakingMode(_ response: MemberSpeakingModeResponse) {
         memberSpeakingRevisions[response.chatId, default: [:]][response.uid, default: 0] += 1
         memberSpeakingModesByChatID[response.chatId, default: [:]][response.uid] = response
+        groupMemberChanges.send(
+            .init(
+                chatID: response.chatId, uid: response.uid,
+                member: .init(
+                    uid: response.uid, role: response.role, speakingMode: response.speakingMode)))
         guard response.uid == currentUserProfile?.uid else { return }
+        groupRoleRevisions[response.chatId, default: 0] &+= 1
+        joinRequestInbox.acceptRole(response.role, chatID: response.chatId, fromEvent: true)
         invalidateSendPermissions(chatID: response.chatId)
         groupInfoRevisions[response.chatId, default: 0] += 1
         if let info = groupInfoByChatID[response.chatId] {
@@ -4891,6 +5142,10 @@ final class ChatStore: ObservableObject {
     }
 
     private func acceptGroupInfo(_ info: GroupInfoResponse) {
+        groupRoleRevisions[info.id, default: 0] &+= 1
+        if info.kind == .group, let role = info.myRole {
+            joinRequestInbox.acceptRole(role, chatID: info.id)
+        }
         if info.myRole != nil { historyCache?.confirmAccess(info.id) }
         if let previous = groupInfoByChatID[info.id],
             previous.myRole != info.myRole
@@ -5060,7 +5315,9 @@ final class ChatStore: ObservableObject {
             self.groupInfoRevisions[chatID, default: 0] += 1
             self.groupSpeakingRevisions[chatID, default: 0] += 1
             let revision = self.groupSpeakingRevisions[chatID, default: 0]
-            let response = try await self.performGroupRequest(generation: requestGeneration) {
+            let response = try await self.performGroupRequest(
+                generation: requestGeneration, managedChatID: chatID
+            ) {
                 try await self.apiClient.updateGroupSpeakingMode(
                     chatID: chatID, speakingMode: speakingMode)
             }
@@ -5080,19 +5337,21 @@ final class ChatStore: ObservableObject {
         let requestGeneration = generation
         return try await serializeGroupMutation(chatID: chatID) {
             guard self.generation == requestGeneration else { throw CancellationError() }
-            if uid == self.currentUserProfile?.uid {
-                self.groupInfoRevisions[chatID, default: 0] += 1
+            try self.requireMemberManagement(chatID: chatID, uid: uid)
+            let revision = self.memberSpeakingRevisions[chatID]?[uid] ?? 0
+            guard self.memberSpeakingModesByChatID[chatID]?[uid]?.role != .admin else {
+                throw GroupMembersActionError.notAuthorized
             }
-            self.memberSpeakingRevisions[chatID, default: [:]][uid, default: 0] += 1
-            let revision = self.memberSpeakingRevisions[chatID]?[uid, default: 0] ?? 0
-            let response = try await self.performGroupRequest(generation: requestGeneration) {
+            let response = try await self.performGroupRequest(
+                generation: requestGeneration, managedChatID: chatID
+            ) {
                 try await self.apiClient.updateMemberSpeakingMode(
                     chatID: chatID, uid: uid, speakingMode: speakingMode)
             }
             guard response.chatId == chatID, response.uid == uid else {
                 throw APIError.unexpectedResponse
             }
-            if self.memberSpeakingRevisions[chatID]?[uid, default: 0] == revision {
+            if (self.memberSpeakingRevisions[chatID]?[uid] ?? 0) == revision {
                 let member = MemberResponse(
                     uid: uid, role: response.role, speakingMode: response.speakingMode)
                 self.acceptMemberSpeakingMode(
@@ -5111,7 +5370,7 @@ final class ChatStore: ObservableObject {
     }
 
     func listGroupInvites(chatID: String, after: String? = nil) async throws -> GroupInvitesPage {
-        try await performGroupRequest(generation: generation) {
+        try await performGroupRequest(generation: generation, managedChatID: chatID) {
             try await apiClient.listGroupInvites(chatID: chatID, activeOnly: true, after: after)
         }
     }
@@ -5122,13 +5381,23 @@ final class ChatStore: ObservableObject {
         guard source.kind == .group, source.myRole == .admin else {
             throw SpeakingWriteError.unavailable
         }
-        return try await performGroupRequest(generation: requestGeneration) {
-            try await apiClient.createGroupInvite(body: body)
+        do {
+            return try await performGroupRequest(generation: requestGeneration) {
+                try await apiClient.createGroupInvite(body: body)
+            }
+        } catch let error as APIError {
+            // Loss of prerequisite membership and loss of admin access both return 403.
+            switch error {
+            case .http(403, _), .invalidResponse(403):
+                _ = try? await groupInfo(chatID: body.chatId)
+            default: break
+            }
+            throw error
         }
     }
 
-    func revokeGroupInvite(id: String) async throws {
-        try await performGroupRequest(generation: generation) {
+    func revokeGroupInvite(id: String, chatID: String) async throws {
+        try await performGroupRequest(generation: generation, managedChatID: chatID) {
             try await apiClient.revokeGroupInvite(id: id)
         }
     }
@@ -5214,7 +5483,9 @@ final class ChatStore: ObservableObject {
             self.conversationMessages.invalidateMembershipSnapshots(chatID: chatID)
             let revision = self.groupInfoRevisions[chatID, default: 0]
             let policyRevision = self.membershipPolicyRevisions[chatID, default: 0]
-            var response = try await self.performGroupRequest(generation: requestGeneration) {
+            var response = try await self.performGroupRequest(
+                generation: requestGeneration, managedChatID: chatID
+            ) {
                 try await self.apiClient.updateGroup(chatID: chatID, body: body)
             }
             guard response.id == chatID else { throw APIError.unexpectedResponse }
@@ -5245,7 +5516,7 @@ final class ChatStore: ObservableObject {
         chatID: String, filename: String, contentType: String, size: Int64,
         width: Int, height: Int
     ) async throws -> GroupAvatarUpload {
-        try await performGroupRequest(generation: generation) {
+        try await performGroupRequest(generation: generation, managedChatID: chatID) {
             try await apiClient.groupAvatarUpload(
                 chatID: chatID, filename: filename,
                 contentType: contentType, size: size, width: width, height: height)
@@ -5288,25 +5559,95 @@ final class ChatStore: ObservableObject {
         return response
     }
 
+    /// A denied read is not proof of membership. Invalidate management without
+    /// making an older denial override a more recent promotion or rejoin.
+    private func denyGroupManagement(chatID: String, revision: Int, role: GroupRole?) {
+        guard groupRoleRevisions[chatID, default: 0] == revision else { return }
+        joinRequestInbox.remove(chatID)
+        guard let info = groupInfoByChatID[chatID], info.kind == .group else {
+            guard role == nil else { return }
+            groupInfoRevisions[chatID, default: 0] &+= 1
+            groupRoleRevisions[chatID, default: 0] &+= 1
+            return
+        }
+        guard info.myRole != role else { return }
+        let effective = effectiveSpeakingMode(
+            group: info.speakingMode, personal: info.mySpeakingMode, role: role)
+        var updated = info.withSpeakingState(
+            speakingMode: info.speakingMode, mySpeakingMode: info.mySpeakingMode,
+            effectiveSpeakingMode: effective, myRole: role)
+        if let policy = info.membershipMessagePolicy, policy.canView,
+            role == nil || policy.visibility != .members
+        {
+            updated = updated.withMembershipMessagePolicy(
+                .init(visibility: policy.visibility, canView: false))
+        }
+        conversationMessages.invalidateMembershipSnapshots(chatID: chatID)
+        acceptGroupInfo(updated)
+        groupInfoInvalidations.insert(chatID)
+    }
+
+    private func requireMemberManagement(chatID: String, uid: Int32) throws {
+        guard uid > 0, let account = currentUserProfile?.uid, account != uid,
+            let info = groupInfoByChatID[chatID], info.kind == .group, info.myRole == .admin
+        else { throw GroupMembersActionError.notAuthorized }
+    }
+
+    func profileMember(chatID: String, uid: Int32) async throws -> MemberResponse? {
+        try requireMemberManagement(chatID: chatID, uid: uid)
+        // The directory uses an exclusive ascending UID cursor, not a name search.
+        let page = try await groupMembers(chatID: chatID, query: .init(limit: 1, after: uid - 1))
+        guard page.canManageMembers, let member = page.members.first, member.uid == uid else {
+            return nil
+        }
+        if let snapshot = memberSpeakingSnapshot(member, chatID: chatID),
+            memberSpeakingModesByChatID[chatID]?[uid] != snapshot
+        {
+            acceptMemberSpeakingMode(snapshot)
+        }
+        return member
+    }
+
     func groupMembers(chatID: String, query: ListMembersQuery) async throws -> ListMembersResponse {
         let requestGeneration = generation
         let revisions = memberSpeakingRevisions[chatID, default: [:]]
-        let groupRevision = groupInfoRevisions[chatID, default: 0]
-        let response = try await performGroupRequest(generation: requestGeneration) {
-            try await apiClient.listMembers(chatID: chatID, query: query)
+        let roleRevision = groupRoleRevisions[chatID, default: 0]
+        let response: ListMembersResponse
+        do {
+            response = try await performGroupRequest(generation: requestGeneration) {
+                try await apiClient.listMembers(chatID: chatID, query: query)
+            }
+        } catch let error as APIError {
+            switch error {
+            case .http(status: 403, body: _), .http(status: 404, body: _),
+                .invalidResponse(statusCode: 403), .invalidResponse(statusCode: 404):
+                denyGroupManagement(chatID: chatID, revision: roleRevision, role: nil)
+            default: break
+            }
+            throw error
         }
-        guard groupInfoRevisions[chatID, default: 0] == groupRevision else { return response }
-        for member in response.members
-        where (memberSpeakingRevisions[chatID]?[member.uid, default: 0] ?? 0)
-            == revisions[member.uid, default: 0]
-        {
-            if let snapshot = memberSpeakingSnapshot(member, chatID: chatID),
-                memberSpeakingModesByChatID[chatID]?[member.uid] != snapshot
-            {
-                acceptMemberSpeakingMode(snapshot)
+        if !response.canManageMembers {
+            denyGroupManagement(chatID: chatID, revision: roleRevision, role: .member)
+        }
+        // A directory read never writes authoritative role state. Reconcile
+        // mutations and realtime changes that arrived while its page was in flight.
+        var members = response.members
+        for index in members.indices.reversed() {
+            let member = members[index]
+            guard
+                (memberSpeakingRevisions[chatID]?[member.uid] ?? 0)
+                    != revisions[member.uid, default: 0]
+            else { continue }
+            if let latest = memberSpeakingModesByChatID[chatID]?[member.uid] {
+                members[index] = member.applying(latest)
+            } else if member.uid != currentUserProfile?.uid {
+                members.remove(at: index)
             }
         }
-        return response
+        return .init(
+            members: members, nextCursor: response.nextCursor,
+            canManageMembers: response.canManageMembers
+                && groupInfoByChatID[chatID]?.myRole == .admin)
     }
 
     func updateGroupMemberRole(chatID: String, uid: Int32, role: GroupRole) async throws
@@ -5315,20 +5656,20 @@ final class ChatStore: ObservableObject {
         let requestGeneration = generation
         return try await serializeGroupMutation(chatID: chatID) {
             guard self.generation == requestGeneration else { throw CancellationError() }
-            if uid == self.currentUserProfile?.uid {
-                self.groupInfoRevisions[chatID, default: 0] += 1
-            }
-            self.memberSpeakingRevisions[chatID, default: [:]][uid, default: 0] += 1
-            let revision = self.memberSpeakingRevisions[chatID]?[uid, default: 0] ?? 0
-            let member = try await self.performGroupRequest(generation: requestGeneration) {
+            try self.requireMemberManagement(chatID: chatID, uid: uid)
+            let revision = self.memberSpeakingRevisions[chatID]?[uid] ?? 0
+            let member = try await self.performGroupRequest(
+                generation: requestGeneration, managedChatID: chatID
+            ) {
                 try await self.apiClient.updateGroupMemberRole(chatID: chatID, uid: uid, role: role)
             }
             guard member.uid == uid else { throw APIError.unexpectedResponse }
-            if self.memberSpeakingRevisions[chatID]?[uid, default: 0] == revision {
+            if (self.memberSpeakingRevisions[chatID]?[uid] ?? 0) == revision {
                 if let snapshot = self.memberSpeakingSnapshot(member, chatID: chatID) {
                     self.acceptMemberSpeakingMode(snapshot)
                 } else {
                     self.memberSpeakingModesByChatID[chatID]?.removeValue(forKey: uid)
+                    self.groupMemberChanges.send(.init(chatID: chatID, uid: uid, member: member))
                     self.groupInfoInvalidations.insert(chatID)
                     self.scheduleRecovery(chatID: chatID, membershipOnly: true)
                 }
@@ -5343,15 +5684,23 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    func removeGroupMember(chatID: String, uid: Int32) async throws {
+    func removeGroupMember(chatID: String, uid: Int32, deleteMessages: MemberMessageRecall?)
+        async throws
+    {
         let requestGeneration = generation
         try await serializeGroupMutation(chatID: chatID) {
             guard self.generation == requestGeneration else { throw CancellationError() }
-            try await self.performGroupRequest(generation: requestGeneration) {
-                try await self.apiClient.removeGroupMember(chatID: chatID, uid: uid)
+            try self.requireMemberManagement(chatID: chatID, uid: uid)
+            try await self.performGroupRequest(generation: requestGeneration, managedChatID: chatID)
+            {
+                try await self.apiClient.removeGroupMember(
+                    chatID: chatID, uid: uid, deleteMessages: deleteMessages)
             }
+            self.memberSpeakingRevisions[chatID, default: [:]][uid, default: 0] &+= 1
+            self.memberSpeakingModesByChatID[chatID]?.removeValue(forKey: uid)
+            self.groupMemberChanges.send(.init(chatID: chatID, uid: uid, member: nil))
+            self.invalidateChatList()
         }
-        invalidateChatList()
     }
 
     func leaveGroup(chatID: String, uid: Int32) async throws {
@@ -5359,7 +5708,8 @@ final class ChatStore: ObservableObject {
         try await serializeGroupMutation(chatID: chatID) {
             guard self.generation == requestGeneration else { throw CancellationError() }
             try await self.performGroupRequest(generation: requestGeneration) {
-                try await self.apiClient.removeGroupMember(chatID: chatID, uid: uid)
+                try await self.apiClient.removeGroupMember(
+                    chatID: chatID, uid: uid, deleteMessages: nil)
             }
         }
         guard generation == requestGeneration else { throw CancellationError() }
@@ -5571,6 +5921,9 @@ final class ChatStore: ObservableObject {
     }
 
     private func removeGroupFromLists(chatID: String) {
+        if activeThreadBrowser == chatID { activeThreadBrowser = nil }
+        if threadDiscovery.chatID == chatID { threadDiscovery.watch(nil) }
+        joinRequestInbox.remove(chatID)
         historyCache?.revoke(chatID)
         unreadSync.revoke(chatID)
         deferredSyncPreviews = deferredSyncPreviews.filter { $0.key.chatID != chatID }
@@ -5586,6 +5939,7 @@ final class ChatStore: ObservableObject {
         groupInfoRevisions[chatID, default: 0] += 1
         membershipPolicyRevisions[chatID, default: 0] += 1
         conversationMessages.invalidateMembershipSnapshots(chatID: chatID)
+        groupRoleRevisions[chatID, default: 0] &+= 1
         groupInfoByChatID.removeValue(forKey: chatID)
         memberSpeakingModesByChatID.removeValue(forKey: chatID)
         groupInfoInvalidations.remove(chatID)
@@ -5622,12 +5976,13 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    func browseChatThreads(chatID: String, cursor: MessageID?) async throws
+    func browseChatThreads(chatID: String, order: ThreadOrder, cursor: String?) async throws
         -> ListChatThreadsResponse
     {
         try await performGroupRequest(generation: generation) {
             try await apiClient.listChatThreads(
-                chatID: chatID, query: .init(limit: 20, cursor: cursor, order: .newest))
+                chatID: chatID,
+                query: .init(limit: 50, cursor: cursor, order: order, includeLastReply: true))
         }
     }
 
@@ -6379,9 +6734,14 @@ final class ChatStore: ObservableObject {
 
     func reset() {
         endMessageSyncAttempt()
+        activeThreadBrowser = nil
+        threadDiscovery.watch(nil)
         unreadSync.reset()
         unreadSyncConfirmedForAccount = false
         listDifferenceSupported = nil
+        blockListRequest = nil
+        pendingBlockChanges.removeAll()
+        blockListRefreshFailed = false
         displayPreferences.activate(uid: nil)
         generation += 1
         pendingReadTask?.cancel()
@@ -6404,6 +6764,7 @@ final class ChatStore: ObservableObject {
         groupInfoReadSequences.removeAll()
         groupSpeakingRevisions.removeAll()
         memberSpeakingRevisions.removeAll()
+        groupRoleRevisions.removeAll()
         membershipPolicies.removeAll()
         membershipPolicyRevisions.removeAll()
         membershipSettingsRevision += 1
@@ -6458,6 +6819,10 @@ final class ChatStore: ObservableObject {
         stickers.reset()
         savedMessages.reset()
         friendRequestInbox.reset()
+        resetInviteCards()
+        joinRequestInbox.setConnected(false)
+        joinRequestInbox.setAccount(nil)
+        joinRequestInbox.setAccount(currentUserProfile?.uid)
         // Local database recovery retains the profile and must allow a fresh inbox load.
         friendRequestInbox.setAccount(currentUserProfile?.uid)
         VoicePlaybackSession.shared.stop()

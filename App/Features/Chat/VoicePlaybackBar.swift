@@ -99,7 +99,8 @@ struct VoicePlaybackCapsule: View {
                     .frame(width: targetSize, height: targetSize)
                     .contentShape(Circle())
             }
-            .accessibilityLabel("Stop voice message")
+            .accessibilityLabel(
+                controller.fileID == nil ? Text("Stop voice message") : Text("Stop audio"))
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 4)
@@ -131,7 +132,15 @@ struct VoicePlaybackCapsule: View {
 
     private var playbackLabel: Text {
         if controller.wantsPlayback { return Text("Cancel audio loading") }
+        if controller.fileID != nil {
+            return controller.isPlaying ? Text("Pause audio") : Text("Play audio")
+        }
         return controller.isPlaying ? Text("Pause voice message") : Text("Play voice message")
+    }
+
+    private var sourceType: Text {
+        if let name = controller.fileName { return Text(verbatim: name) }
+        return Text("Voice message")
     }
 
     private var sender: Text {
@@ -159,7 +168,7 @@ struct VoicePlaybackCapsule: View {
             HStack(spacing: 4) {
                 sender.fontWeight(.semibold).lineLimit(1)
                 Text("·").foregroundStyle(.secondary)
-                Text("Voice message").foregroundStyle(.secondary).lineLimit(1)
+                sourceType.foregroundStyle(.secondary).lineLimit(1)
                 Text("·").foregroundStyle(.secondary)
                 chat.foregroundStyle(.secondary).lineLimit(1)
                 time.foregroundStyle(.secondary)
@@ -170,7 +179,7 @@ struct VoicePlaybackCapsule: View {
                 HStack(spacing: 4) {
                     sender.fontWeight(.semibold).lineLimit(1)
                     Text("·").foregroundStyle(.secondary)
-                    Text("Voice message").foregroundStyle(.secondary).lineLimit(1)
+                    sourceType.foregroundStyle(.secondary).lineLimit(1)
                 }
                 .font(.subheadline)
                 HStack(spacing: 4) {

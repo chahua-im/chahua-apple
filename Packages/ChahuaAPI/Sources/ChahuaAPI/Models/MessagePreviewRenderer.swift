@@ -1,6 +1,30 @@
+import ChahuaMarkdown
 import Foundation
 
 public enum MessagePreviewRenderer {
+    public enum AttachmentKind: Sendable {
+        case photo, video, voice, file
+
+        init(type: MessageType, mime: String) {
+            if type == .file {
+                self = .file
+                return
+            }
+            if type == .audio {
+                self = .voice
+                return
+            }
+            let mime = mime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if mime.hasPrefix("image/") {
+                self = .photo
+            } else if mime.hasPrefix("video/") {
+                self = .video
+            } else {
+                self = .file
+            }
+        }
+    }
+
     public struct Labels: Sendable {
         public let attachment: String
         public let deleted: String
@@ -14,6 +38,8 @@ public enum MessagePreviewRenderer {
         public let nestedForward: String
         public let unavailable: String
         public let share: String
+        let separator: String
+        let group: @Sendable (AttachmentKind, Int) -> String
 
         public init(
             attachment: String,
@@ -27,7 +53,16 @@ public enum MessagePreviewRenderer {
             pendingAudio: String = "[Pending voice message]",
             nestedForward: String = "[Forwarded Messages]",
             unavailable: String = "[Unavailable message]",
-            share: String = "[Share]"
+            share: String = "[Share]",
+            separator: String = ", ",
+            group: @escaping @Sendable (AttachmentKind, Int) -> String = { kind, count in
+                switch kind {
+                case .photo: count == 1 ? "1 photo" : "\(count) photos"
+                case .video: count == 1 ? "1 video" : "\(count) videos"
+                case .file: count == 1 ? "1 file" : "\(count) files"
+                case .voice: "\(count) voice messages"
+                }
+            }
         ) {
             self.attachment = attachment
             self.deleted = deleted
@@ -41,6 +76,8 @@ public enum MessagePreviewRenderer {
             self.nestedForward = nestedForward
             self.unavailable = unavailable
             self.share = share
+            self.separator = separator
+            self.group = group
         }
     }
 
@@ -60,17 +97,10 @@ public enum MessagePreviewRenderer {
         case .invite:
             return labels.invite
         case .sticker:
-            guard let emoji = preview.sticker?.emoji, !emoji.isEmpty else { return labels.sticker }
-            return "\(labels.sticker) \(emoji)"
-        case .audio:
-            return labels.voiceMessage
-        case .file:
-            return labels.attachment
+            return preview.sticker?.summary(label: labels.sticker) ?? labels.sticker
         default:
-            var prefix = ""
-            for attachment in preview.attachments {
-                prefix += label(for: attachment.kind, labels: labels)
-            }
+            let prefix = attachmentPrefix(
+                preview.attachments, type: preview.messageType, labels: labels)
 
             guard let message = preview.message,
                 !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -113,7 +143,6 @@ public enum MessagePreviewRenderer {
 
     private static let bareHTTPURLPattern = try! NSRegularExpression(
         pattern: #"^https?://\S+$"#, options: .caseInsensitive)
-    private static let mentionPattern = try! NSRegularExpression(pattern: #"@\[uid:(\d+)\]"#)
     private static let newlinePattern = try! NSRegularExpression(pattern: #"\R+"#)
 
     private static func singleLine(_ text: String) -> String {
@@ -122,20 +151,48 @@ public enum MessagePreviewRenderer {
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " ")
     }
 
-    private static func label(for kind: String, labels: Labels) -> String {
-        let mimeType = kind.split(separator: ";", maxSplits: 1)[0]
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if mimeType.hasPrefix("image/") { return labels.image }
-        if mimeType.hasPrefix("video/") { return labels.video }
-        if mimeType.hasPrefix("audio/") { return labels.voiceMessage }
-        return labels.attachment
+    /// Prefixes are literal text. Only the following caption participates in Markdown and mentions.
+    public static func attachmentPrefix(
+        _ attachments: some Collection<MessagePreviewAttachment>, type: MessageType, labels: Labels
+    ) -> String {
+        guard let first = attachments.first else {
+            if type == .file { return labels.attachment }
+            if type == .audio { return labels.voiceMessage }
+            return ""
+        }
+        let count = attachments.count
+        if count == 1 {
+            switch AttachmentKind(type: type, mime: first.kind) {
+            case .photo: return labels.image
+            case .video: return labels.video
+            case .voice: return labels.voiceMessage
+            case .file:
+                guard let name = first.fileName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !name.isEmpty
+                else { return labels.attachment }
+                return labels.attachment + " " + singleLine(name)
+            }
+        }
+        if type == .file || type == .audio {
+            return "[" + labels.group(type == .file ? .file : .voice, count) + "]"
+        }
+        // At most three kinds; keep the first-seen order even with interleaved albums.
+        var groups: [(kind: AttachmentKind, count: Int)] = []
+        for attachment in attachments {
+            let kind = AttachmentKind(type: type, mime: attachment.kind)
+            if let index = groups.firstIndex(where: { $0.kind == kind }) {
+                groups[index].count += 1
+            } else {
+                groups.append((kind, 1))
+            }
+        }
+        return "["
+            + groups.map { labels.group($0.kind, $0.count) }.joined(separator: labels.separator)
+            + "]"
     }
 
     private static func expandingMentions(in text: String, mentions: [MentionInfo]) -> String {
-        let source = text as NSString
-        let matches = mentionPattern.matches(
-            in: text, range: NSRange(location: 0, length: source.length))
+        let matches = PersonalMention.tokens(in: text)
         guard !matches.isEmpty else { return text }
 
         var names: [Int32: String] = [:]
@@ -145,8 +202,7 @@ public enum MessagePreviewRenderer {
 
         let result = NSMutableString(string: text)
         for match in matches.reversed() {
-            let rawID = source.substring(with: match.range(at: 1))
-            let name = Int32(rawID).flatMap { names[$0] } ?? "User \(rawID)"
+            let name = names[match.uid] ?? "User \(match.uid)"
             result.replaceCharacters(in: match.range, with: "@\(name)")
         }
         return result as String

@@ -14,6 +14,7 @@ struct MessageComposerView: View {
     let isEnabled: Bool
     let canSend: Bool
     let onSubmit: (String) async -> Bool
+    var onSubmitTextFile: ((String, String, String) async -> Bool)?
     var onCompositionChanged: ((Bool) -> Void)? = nil
     var replyToMessage: MessagePreview? = nil
     var replyFocusRequest = 0
@@ -23,7 +24,10 @@ struct MessageComposerView: View {
     var initialEditText = ""
     var hasEditChanges: ((String) -> Bool)? = nil
     var editIdentity: String? = nil
-    var editMentionNames: [Int32: String] = [:]
+    var mentionNames: [Int32: String] = [:]
+    var onCommitDraft: ((String, [Int32: String]) -> Void)? = nil
+    var mentionTimeline: ConversationTimelineModel?
+    var mentionRevision = 0
     var editMentionsEveryone = false
     var allowsEditingMedia = false
     var allowsCaption = true
@@ -85,9 +89,11 @@ struct MessageComposerView: View {
     @FocusState private var isInputFocused: Bool
     @State private var showsAttachmentDialog = false
     @State private var attachmentCaption = ""
+    @State private var attachmentMentionNames: [Int32: String] = [:]
     @State private var attachmentSubmitted = false
     @State private var attachmentDialogEditIdentity: String?
     @State private var isSubmitting = false
+    @State private var lengthPrompt: MessageTextPolicy.Prompt?
     @State private var showsStickerPicker = false
     @State private var stickerPickerStoleFocus = false
     @State private var acquisitionTask: Task<Void, Never>?
@@ -151,7 +157,7 @@ struct MessageComposerView: View {
     #if os(macOS)
         private var messageEditor: some View {
             ComposerTextInput(
-                input: input, draft: $text,
+                input: input, draft: input.committedDraft($text, onCommit: onCommitDraft),
                 isEnabled: isEnabled && !isAcquiring && !voiceRecorder.isActive
                     && !showsAttachmentDialog && !showsStickerPicker,
                 onCompositionChanged: onCompositionChanged, onSubmit: keyboardSubmit,
@@ -176,7 +182,8 @@ struct MessageComposerView: View {
                 isEnabled && !isAcquiring && !voiceRecorder.isActive && !showsAttachmentDialog
                 && !showsStickerPicker
             return ComposerInputBridge(
-                input: input, draft: $text, isFocused: isInputFocused, isEnabled: enabled,
+                input: input, draft: input.committedDraft($text, onCommit: onCommitDraft),
+                isFocused: isInputFocused, isEnabled: enabled,
                 onCompositionChanged: onCompositionChanged, onSubmit: keyboardSubmit,
                 onPasteImages: canAcquire ? { importProviders($0) } : nil
             )
@@ -225,15 +232,15 @@ struct MessageComposerView: View {
         #endif
     }
 
-    var body: some View {
-        let _ = ScrollPerformanceTrace.logChanges(Self.self)
-        let _ = ScrollPerformanceTrace.event("Composer.Body")
+    private var composerSurface: some View {
         VStack(spacing: 0) {
             ComposerMentionSuggestions(
-                input: input, wireText: text,
+                input: input,
                 isEnabled: isEnabled && isInputFocused && !isAcquiring && !isSubmitting
                     && !voiceRecorder.isActive && !showsAttachmentDialog && !showsStickerPicker,
-                canMentionEveryone: canMentionEveryone,
+                canMentionEveryone: canMentionEveryone, timeline: mentionTimeline,
+                revision: mentionRevision,
+                replySenderID: isEditing ? nil : replyToMessage?.sender.uid,
                 search: onSearchMembers
             )
             if !serverAttachments.isEmpty {
@@ -500,246 +507,289 @@ struct MessageComposerView: View {
             key: VoicePlaybackCoverPreference.self,
             value: showsLinkManagement || showsAttachmentDialog
         )
-        .sheet(
-            isPresented: $showsLinkManagement,
-            onDismiss: {
-                if linkManagementStoleFocus && isEnabled { isInputFocused = true }
-                linkManagementStoleFocus = false
-            }
-        ) {
-            DraftLinkPreviewManagement(state: linkPreviews)
-                .voicePlaybackCover { showsLinkManagement = false }
-        }
-        .sheet(
-            isPresented: $showsAttachmentDialog,
-            onDismiss: {
-                #if os(iOS)
-                    let shouldPresentCamera = presentsCameraAfterAttachmentDialog
-                    presentsCameraAfterAttachmentDialog = false
-                #endif
-                if !attachmentSubmitted, attachmentDialogEditIdentity == editIdentity {
-                    text = attachmentCaption
-                }
-                attachmentCaption = ""
-                input.receiveExternalText(text, everyoneName: everyoneName)
-                #if os(macOS)
-                    if isEnabled { isInputFocused = true }
-                #else
-                    isInputFocused = false
-                #endif
-                #if os(iOS)
-                    if shouldPresentCamera {
-                        // The attachment sheet has fully dismissed at this callback; schedule
-                        // full-screen camera for the next presentation transaction.
-                        DispatchQueue.main.async { showsCamera = true }
-                    }
-                #endif
-            }
-        ) {
-            ComposerAttachmentDialog(
-                text: $attachmentCaption, attachments: attachments, progress: attachmentProgress,
-                compressionEnabled: compressionEnabled, isEnabled: isEnabled,
-                canSend: canSend && (!isEditing || editHasChanges(attachmentCaption)),
-                isAcquiring: isAcquiring, attachmentError: imageError,
-                onCompositionChanged: onCompositionChanged,
-                onRemove: { id in performImageOperation { try await onRemoveAttachment?(id) } },
-                onRetry: { id in performImageOperation { try await onRetryAttachment?(id) } },
-                onCompressionChanged: { enabled in
-                    performImageOperation { try await onCompressionChanged?(enabled) }
-                },
-                onReorder: { ids in performImageOperation { try await onReorderAttachments?(ids) }
-                },
-                onImportProviders: importProviders,
-                onTakePhoto: takePhoto,
-                onSubmit: {
-                    guard attachmentDialogEditIdentity == editIdentity else { return false }
-                    let sent = await onSubmit(attachmentCaption)
-                    if sent { attachmentSubmitted = true }
-                    return sent
-                },
-                onCancel: {
-                    guard let onDiscardAttachments else {
-                        if attachments.isEmpty { return }
-                        throw APIError.unavailable
-                    }
-                    attachmentState.isAcquiring = true
-                    defer { attachmentState.isAcquiring = false }
-                    try await onDiscardAttachments()
-                },
-                onSearchMembers: onSearchMembers,
-                canMentionEveryone: canMentionEveryone, everyoneName: everyoneName,
-                isEditing: isEditing, allowsCaption: allowsCaption,
-                allowsPhotos: onImportImages != nil,
-                onEscapeEdit: { onEscapeEdit?(attachmentCaption) },
-                editExitGuard: editExitGuard, linkPreviews: linkPreviews
-            )
-            .voicePlaybackCover { showsAttachmentDialog = false }
-        }
-        #if os(iOS)
-            .fullScreenCover(
-                isPresented: $showsCamera,
+    }
+
+    private var composerWithSheets: some View {
+        composerSurface
+            .sheet(
+                isPresented: $showsLinkManagement,
                 onDismiss: {
-                    guard let capturedPhotoURL else { return }
-                    self.capturedPhotoURL = nil
-                    importCapturedPhoto(capturedPhotoURL)
+                    if linkManagementStoleFocus && isEnabled { isInputFocused = true }
+                    linkManagementStoleFocus = false
                 }
             ) {
-                ComposerCameraPicker(
-                    onCapture: { url in
-                        capturedPhotoURL = url
-                        showsCamera = false
+                DraftLinkPreviewManagement(state: linkPreviews)
+                    .voicePlaybackCover { showsLinkManagement = false }
+            }
+            .sheet(
+                isPresented: $showsAttachmentDialog,
+                onDismiss: {
+                    #if os(iOS)
+                        let shouldPresentCamera = presentsCameraAfterAttachmentDialog
+                        presentsCameraAfterAttachmentDialog = false
+                    #endif
+                    if !attachmentSubmitted, attachmentDialogEditIdentity == editIdentity {
+                        input.setMentionNames(attachmentMentionNames)
+                        input.committedDraft($text, onCommit: onCommitDraft).wrappedValue =
+                            attachmentCaption
+                    }
+                    attachmentCaption = ""
+                    attachmentMentionNames = [:]
+                    input.receiveExternalText(text, everyoneName: everyoneName)
+                    #if os(macOS)
+                        if isEnabled { isInputFocused = true }
+                    #else
+                        isInputFocused = false
+                    #endif
+                    #if os(iOS)
+                        if shouldPresentCamera {
+                            // The attachment sheet has fully dismissed at this callback; schedule
+                            // full-screen camera for the next presentation transaction.
+                            DispatchQueue.main.async { showsCamera = true }
+                        }
+                    #endif
+                }
+            ) {
+                ComposerAttachmentDialog(
+                    text: $attachmentCaption, attachments: attachments,
+                    progress: attachmentProgress,
+                    compressionEnabled: compressionEnabled, isEnabled: isEnabled,
+                    canSend: canSend && (!isEditing || editHasChanges(attachmentCaption)),
+                    isAcquiring: isAcquiring, attachmentError: imageError,
+                    onCompositionChanged: onCompositionChanged,
+                    onRemove: { id in performImageOperation { try await onRemoveAttachment?(id) } },
+                    onRetry: { id in performImageOperation { try await onRetryAttachment?(id) } },
+                    onCompressionChanged: { enabled in
+                        performImageOperation { try await onCompressionChanged?(enabled) }
                     },
-                    onCancel: { showsCamera = false },
-                    onError: { error in
-                        imageError = error.localizedDescription
-                        showsCamera = false
-                    }
+                    onReorder: { ids in
+                        performImageOperation { try await onReorderAttachments?(ids) }
+                    },
+                    onImportProviders: importProviders,
+                    onTakePhoto: takePhoto,
+                    onSubmit: {
+                        guard attachmentDialogEditIdentity == editIdentity else { return false }
+                        let sent = await onSubmit(attachmentCaption)
+                        if sent { attachmentSubmitted = true }
+                        return sent
+                    },
+                    onCancel: {
+                        guard let onDiscardAttachments else {
+                            if attachments.isEmpty { return }
+                            throw APIError.unavailable
+                        }
+                        attachmentState.isAcquiring = true
+                        defer { attachmentState.isAcquiring = false }
+                        try await onDiscardAttachments()
+                    },
+                    onSearchMembers: onSearchMembers,
+                    canMentionEveryone: canMentionEveryone, everyoneName: everyoneName,
+                    mentionNames: $attachmentMentionNames,
+                    mentionTimeline: mentionTimeline, mentionRevision: mentionRevision,
+                    replySenderID: isEditing ? nil : replyToMessage?.sender.uid,
+                    isEditing: isEditing, allowsCaption: allowsCaption,
+                    allowsPhotos: onImportImages != nil,
+                    onEscapeEdit: { onEscapeEdit?(attachmentCaption) },
+                    editExitGuard: editExitGuard, linkPreviews: linkPreviews
                 )
-                .ignoresSafeArea()
+                .voicePlaybackCover { showsAttachmentDialog = false }
             }
-        #endif
-        .photosPicker(
-            isPresented: $showsPhotos, selection: $selectedPhotos,
-            matching: .any(of: [.images, .videos])
-        )
-        .onChange(of: selectedPhotos) { _, photos in
-            guard !photos.isEmpty else { return }
-            performImageOperation(opensDialog: true) {
-                var urls: [URL] = []
-                defer {
-                    ComposerImageAcquisition.removeTemporary(urls)
-                    selectedPhotos = []
-                }
-                for photo in photos {
-                    guard
-                        let image = try await photo.loadTransferable(
-                            type: ComposerImportedImage.self)
-                    else {
-                        throw ComposerImageAcquisition.AcquisitionError.unavailable
-                    }
-                    urls.append(image.url)
-                }
-                try await onImportImages?(urls)
-            }
-        }
-        .fileImporter(
-            isPresented: $showsFiles, allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls):
-                performImageOperation(opensDialog: true) { try await onImportFiles?(urls) }
-            case .failure(let error): imageError = error.localizedDescription
-            }
-        }
-        .onDrop(of: [.item, .fileURL], isTargeted: nil) { providers in
-            guard canAcquire else { return false }
-            return attachmentState.acceptDrop(providers)
-        }
-        .alert(
-            "Couldn’t update attachments",
-            isPresented: Binding(
-                get: { imageError != nil && !showsAttachmentDialog },
-                set: { if !$0 { imageError = nil } })
-        ) {
-            Button("OK") { imageError = nil }
-        } message: {
-            Text(imageError ?? "")
-        }
-        .alert(
-            "Voice message",
-            isPresented: Binding(
-                get: { voiceRecorder.error != nil }, set: { if !$0 { voiceRecorder.error = nil } })
-        ) {
-            Button("OK") { voiceRecorder.error = nil }
-        } message: {
-            Text(voiceRecorder.error ?? "")
-        }
-        .onDisappear {
-            linkPreviews.suspend()
-            acquisitionTask?.cancel()
-            acquisitionGeneration = UUID()
-            attachmentState.prepareForEditing = nil
-            attachmentState.cancelEditingWork = nil
-            voiceRecorder.discard()
             #if os(iOS)
-                if let capturedPhotoURL {
-                    ComposerImageAcquisition.removeTemporary([capturedPhotoURL])
-                    self.capturedPhotoURL = nil
+                .fullScreenCover(
+                    isPresented: $showsCamera,
+                    onDismiss: {
+                        guard let capturedPhotoURL else { return }
+                        self.capturedPhotoURL = nil
+                        importCapturedPhoto(capturedPhotoURL)
+                    }
+                ) {
+                    ComposerCameraPicker(
+                        onCapture: { url in
+                            capturedPhotoURL = url
+                            showsCamera = false
+                        },
+                        onCancel: { showsCamera = false },
+                        onError: { error in
+                            imageError = error.localizedDescription
+                            showsCamera = false
+                        }
+                    )
+                    .ignoresSafeArea()
                 }
             #endif
-        }
-        .onChange(of: scenePhase) { _, phase in
-            voiceRecorder.setSceneActive(phase == .active)
-            // A permission alert can make the scene inactive; only backgrounding cancels it.
-            if phase == .background { voiceRecorder.suspend() }
-        }
-        .onAppear {
-            input.setMentionNames(editMentionNames)
-            input.receiveExternalText(text, everyoneName: everyoneName)
-            voiceRecorder.setSceneActive(scenePhase == .active)
-            attachmentState.prepareForEditing = prepareForEditing
-            attachmentState.cancelEditingWork = cancelEditingWork
-            refreshLinkPreviews()
-        }
-        .onChange(of: text) { _, text in
-            input.receiveExternalText(text, everyoneName: everyoneName)
-            if !text.isEmpty { voiceRecorder.discard() }
-            if !showsAttachmentDialog { refreshLinkPreviews() }
-        }
-        .onChange(of: everyoneName) { _, name in input.receiveExternalText(text, everyoneName: name)
-        }
-        .onChange(of: attachmentCaption) { _, _ in
-            if showsAttachmentDialog { refreshLinkPreviews() }
-            if showsAttachmentDialog && isEditing && attachmentDialogEditIdentity == editIdentity {
-                onEditDraftChanged?(attachmentCaption)
+            .messageLengthConfirmation($lengthPrompt, editing: isEditing) { prompt, name in
+                guard canSubmit, text == prompt.wireText, !input.isComposing else { return }
+                submitCommittedText(fileName: name)
             }
-        }
-        .onChange(of: showsAttachmentDialog) { _, _ in refreshLinkPreviews() }
-        .onChange(of: linkPreviewScope) { _, _ in
-            showsLinkManagement = false
-            refreshLinkPreviews()
-        }
-        .onChange(of: linkPreviewChoices.wrappedValue) { _, _ in refreshLinkPreviews() }
-        .onChange(of: isInputFocused) { _, focused in
-            if focused { dismissStickerPicker(restoreFocus: false) }
-        }
-        .onChange(of: editIdentity) { _, _ in
-            cancelEditingWork()
-            if showsAttachmentDialog {
-                attachmentSubmitted = true
-                showsAttachmentDialog = false
+            .onChange(of: text) { _, value in
+                if lengthPrompt?.wireText != value { lengthPrompt = nil }
             }
-            input.setMentionNames(editMentionNames)
-            dismissStickerPicker(restoreFocus: false)
-            voiceRecorder.discard()
-            input.receiveExternalText(text, everyoneName: everyoneName)
-            showsLinkManagement = false
-            refreshLinkPreviews()
-        }
-        .onChange(of: isEnabled) { _, enabled in
-            if !enabled {
+            .onChange(of: attachments.map(\.id)) { _, _ in lengthPrompt = nil }
+            .onChange(of: replyToMessage?.id) { _, _ in lengthPrompt = nil }
+    }
+
+    private var composerWithAcquisition: some View {
+        composerWithSheets
+            .photosPicker(
+                isPresented: $showsPhotos, selection: $selectedPhotos,
+                matching: .any(of: [.images, .videos])
+            )
+            .onChange(of: selectedPhotos) { _, photos in
+                guard !photos.isEmpty else { return }
+                performImageOperation(opensDialog: true) {
+                    var urls: [URL] = []
+                    defer {
+                        ComposerImageAcquisition.removeTemporary(urls)
+                        selectedPhotos = []
+                    }
+                    for photo in photos {
+                        guard
+                            let image = try await photo.loadTransferable(
+                                type: ComposerImportedImage.self)
+                        else {
+                            throw ComposerImageAcquisition.AcquisitionError.unavailable
+                        }
+                        urls.append(image.url)
+                    }
+                    try await onImportImages?(urls)
+                }
+            }
+            .fileImporter(
+                isPresented: $showsFiles, allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    performImageOperation(opensDialog: true) { try await onImportFiles?(urls) }
+                case .failure(let error): imageError = error.localizedDescription
+                }
+            }
+            .onDrop(of: [.item, .fileURL], isTargeted: nil) { providers in
+                guard canAcquire else { return false }
+                return attachmentState.acceptDrop(providers)
+            }
+            .alert(
+                "Couldn’t update attachments",
+                isPresented: Binding(
+                    get: { imageError != nil && !showsAttachmentDialog },
+                    set: { if !$0 { imageError = nil } })
+            ) {
+                Button("OK") { imageError = nil }
+            } message: {
+                Text(imageError ?? "")
+            }
+            .alert(
+                "Voice message",
+                isPresented: Binding(
+                    get: { voiceRecorder.error != nil },
+                    set: { if !$0 { voiceRecorder.error = nil } })
+            ) {
+                Button("OK") { voiceRecorder.error = nil }
+            } message: {
+                Text(voiceRecorder.error ?? "")
+            }
+    }
+
+    private var composerLifecycle: some View {
+        composerWithAcquisition
+            .onDisappear {
+                linkPreviews.suspend()
+                acquisitionTask?.cancel()
+                acquisitionGeneration = UUID()
+                attachmentState.settleInput = nil
+                attachmentState.prepareForEditing = nil
+                attachmentState.cancelEditingWork = nil
+                voiceRecorder.discard()
+                #if os(iOS)
+                    if let capturedPhotoURL {
+                        ComposerImageAcquisition.removeTemporary([capturedPhotoURL])
+                        self.capturedPhotoURL = nil
+                    }
+                #endif
+            }
+            .onChange(of: scenePhase) { _, phase in
+                voiceRecorder.setSceneActive(phase == .active)
+                // A permission alert can make the scene inactive; only backgrounding cancels it.
+                if phase == .background { voiceRecorder.suspend() }
+            }
+            .onAppear {
+                input.setMentionNames(mentionNames)
+                input.receiveExternalText(text, everyoneName: everyoneName)
+                voiceRecorder.setSceneActive(scenePhase == .active)
+                attachmentState.settleInput = input.settleNativeInput
+                attachmentState.prepareForEditing = prepareForEditing
+                attachmentState.cancelEditingWork = cancelEditingWork
+                refreshLinkPreviews()
+            }
+            .onChange(of: text) { _, text in
+                input.receiveExternalText(text, everyoneName: everyoneName)
+                if !text.isEmpty { voiceRecorder.discard() }
+                if !showsAttachmentDialog { refreshLinkPreviews() }
+            }
+            .onChange(of: mentionNames) { _, names in input.setMentionNames(names) }
+            .onChange(of: everyoneName) { _, name in
+                input.receiveExternalText(text, everyoneName: name)
+            }
+            .onChange(of: attachmentCaption) { _, _ in
+                if showsAttachmentDialog { refreshLinkPreviews() }
+                if showsAttachmentDialog && isEditing
+                    && attachmentDialogEditIdentity == editIdentity
+                {
+                    onEditDraftChanged?(attachmentCaption)
+                }
+            }
+            .onChange(of: showsAttachmentDialog) { _, _ in refreshLinkPreviews() }
+            .onChange(of: linkPreviewScope) { _, _ in
+                lengthPrompt = nil
                 showsLinkManagement = false
-                dismissStickerPicker(restoreFocus: false)
-                voiceRecorder.suspend()
+                refreshLinkPreviews()
             }
-            refreshLinkPreviews()
-        }
-        .onChange(of: attachmentState.dropRequest?.id) { _, id in
-            guard id != nil, let providers = attachmentState.takeDrop() else { return }
-            importProviders(providers)
-        }
-        .onChange(of: isEditing ? nil : attachments.map(\.id)) { previous, current in
-            // Returning from an edit reveals the existing draft, not a new import.
-            guard let previous, let current,
-                current.contains(where: { !previous.contains($0) })
-            else { return }
-            voiceRecorder.discard()
-            if !showsAttachmentDialog { presentAttachmentDialog() }
-        }
-        .onChange(of: replyFocusRequest) { _, _ in
-            if isEnabled && allowsCaption && !voiceRecorder.isActive { isInputFocused = true }
-        }
+            .onChange(of: linkPreviewChoices.wrappedValue) { _, _ in refreshLinkPreviews() }
+            .onChange(of: isInputFocused) { _, focused in
+                if focused { dismissStickerPicker(restoreFocus: false) }
+            }
+    }
+
+    var body: some View {
+        let _ = ScrollPerformanceTrace.logChanges(Self.self)
+        let _ = ScrollPerformanceTrace.event("Composer.Body")
+        composerLifecycle
+            .onChange(of: editIdentity) { _, _ in
+                cancelEditingWork()
+                if showsAttachmentDialog {
+                    attachmentSubmitted = true
+                    showsAttachmentDialog = false
+                }
+                dismissStickerPicker(restoreFocus: false)
+                voiceRecorder.discard()
+                input.receiveExternalText(
+                    text, everyoneName: everyoneName, restoringNames: mentionNames)
+                showsLinkManagement = false
+                refreshLinkPreviews()
+            }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled {
+                    showsLinkManagement = false
+                    dismissStickerPicker(restoreFocus: false)
+                    voiceRecorder.suspend()
+                }
+                refreshLinkPreviews()
+            }
+            .onChange(of: attachmentState.dropRequest?.id) { _, id in
+                guard id != nil, let providers = attachmentState.takeDrop() else { return }
+                importProviders(providers)
+            }
+            .onChange(of: isEditing ? nil : attachments.map(\.id)) { previous, current in
+                // Returning from an edit reveals the existing draft, not a new import.
+                guard let previous, let current,
+                    current.contains(where: { !previous.contains($0) })
+                else { return }
+                voiceRecorder.discard()
+                if !showsAttachmentDialog { presentAttachmentDialog() }
+            }
+            .onChange(of: replyFocusRequest) { _, _ in
+                if isEnabled && allowsCaption && !voiceRecorder.isActive { isInputFocused = true }
+            }
     }
 
     private func refreshLinkPreviews() {
@@ -797,7 +847,11 @@ struct MessageComposerView: View {
                 }
             } catch {
                 if generation == acquisitionGeneration, !Task.isCancelled {
-                    imageError = error.localizedDescription
+                    imageError =
+                        error as? MessageCompositionError == .mixedAttachments
+                        ? AppLanguage.localized(
+                            "Files must be sent separately from photos and videos.")
+                        : error.localizedDescription
                 }
             }
         }
@@ -874,18 +928,22 @@ struct MessageComposerView: View {
         performImageOperation(opensDialog: true) {
             var urls: [URL] = []
             defer { ComposerImageAcquisition.removeTemporary(urls) }
+            // Classify every original before importing anything: a rejected drop must
+            // not leave its first few items in the draft or start their uploads.
+            var asFiles = attachments.first?.isFile
             for provider in providers where ComposerPastePolicy.supports(provider) {
                 let url = try await ComposerImageAcquisition.materialize(provider)
                 urls.append(url)
                 try Task.checkCancellation()
-                if ComposerPastePolicy.isFile(provider, materializedURL: url) {
-                    guard let onImportFiles else { throw APIError.unavailable }
-                    try await onImportFiles([url])
-                } else {
-                    guard let onImportImages else { throw APIError.unavailable }
-                    try await onImportImages([url])
-                }
+                let file = ComposerPastePolicy.isFile(provider, materializedURL: url)
+                if let asFiles, asFiles != file { throw MessageCompositionError.mixedAttachments }
+                asFiles = file
             }
+            guard let asFiles, !urls.isEmpty else { return }
+            guard let importer = asFiles ? onImportFiles : onImportImages else {
+                throw APIError.unavailable
+            }
+            try await importer(urls)
         }
     }
 
@@ -1051,6 +1109,7 @@ struct MessageComposerView: View {
         guard !input.isComposing else { return }
         // The modal owns its edits until send or dismissal, not the compose bar.
         attachmentCaption = text
+        attachmentMentionNames = input.mentionNames
         attachmentDialogEditIdentity = editIdentity
         attachmentSubmitted = false
         dismissStickerPicker(restoreFocus: false)
@@ -1082,11 +1141,34 @@ struct MessageComposerView: View {
             presentAttachmentDialog()
             return
         }
-        isSubmitting = true
+        guard lengthPrompt == nil else { return }
+        if let prompt = MessageTextPolicy.Prompt(
+            text: text,
+            convertibleText: !isEditing && attachments.isEmpty && onSubmitTextFile != nil
+                ? input.editorText ?? text : nil, fallback: AppLanguage.localized("Message"))
+        {
+            lengthPrompt = prompt
+            return
+        }
+        submitCommittedText()
+    }
+
+    private func submitCommittedText(fileName: String? = nil) {
         let submittedText = text
-        Task {
-            _ = await onSubmit(submittedText)
-            isSubmitting = false
+        if let fileName {
+            guard !isEditing, attachments.isEmpty, let onSubmitTextFile else { return }
+            let visibleText = input.editorText ?? submittedText
+            isSubmitting = true
+            Task {
+                _ = await onSubmitTextFile(submittedText, visibleText, fileName)
+                isSubmitting = false
+            }
+        } else {
+            isSubmitting = true
+            Task {
+                _ = await onSubmit(submittedText)
+                isSubmitting = false
+            }
         }
     }
 

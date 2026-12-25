@@ -78,6 +78,12 @@ struct ForwardDestinationPicker: View {
         } message: {
             Text($0.prompt)
         }
+        .messageLengthConfirmation($model.lengthPrompt) { value, _ in
+            model.confirmLength(value) {
+                onPrepared()
+                dismiss()
+            }
+        }
         .onAppear { model.start() }
         .interactiveDismissDisabled(model.isSubmitting)
         .onDisappear { model.stop() }
@@ -105,6 +111,7 @@ final class ForwardDestinationPickerModel: ObservableObject {
     enum Failure: Error, LocalizedError, Equatable {
         case unavailable, stale, tooMany, topicUnavailable, threadNotDownloaded
         case loadFailed, sendFailed, networkError, busy, serviceUnavailable
+        case messageTooLarge
         case restricted(SpeakingMode)
         case groupChatWriteRestricted
 
@@ -129,6 +136,8 @@ final class ForwardDestinationPickerModel: ObservableObject {
                     "Could not reload the messages. Choose a destination to retry.")
             case .sendFailed:
                 AppLanguage.localized("Could not forward these messages. Try again.")
+            case .messageTooLarge:
+                AppLanguage.localized("Message text exceeds the 64 KiB limit.")
             case .networkError:
                 AppLanguage.localized(
                     "Could not confirm forwarding. Check your connection and try again.")
@@ -179,7 +188,10 @@ final class ForwardDestinationPickerModel: ObservableObject {
     @Published private(set) var chatsLoading = false
     @Published private(set) var threadsLoading = false
     @Published private(set) var isLoadingSavedPage = false
-    @Published var comment = ""
+    @Published var comment = "" {
+        didSet { if oldValue != comment { lengthPrompt = nil } }
+    }
+    @Published var lengthPrompt: MessageTextPolicy.Prompt?
     @Published private(set) var previewMessage: MessageResponse?
     @Published private(set) var previewRecords: [MessageResponse] = []
     @Published private var submission: Submission?
@@ -298,7 +310,7 @@ final class ForwardDestinationPickerModel: ObservableObject {
 
     var sendFailureDescription: String? {
         switch failure {
-        case .sendFailed, .networkError, .busy, .serviceUnavailable:
+        case .sendFailed, .networkError, .busy, .serviceUnavailable, .messageTooLarge:
             return failure?.localizedDescription
         default: return nil
         }
@@ -493,6 +505,7 @@ final class ForwardDestinationPickerModel: ObservableObject {
     func changeDestination() {
         guard !targetChangeBlocked else { return }
         selectedTarget = nil
+        lengthPrompt = nil
         confirmation = nil
         previewMessage = nil
         previewRecords = []
@@ -503,6 +516,26 @@ final class ForwardDestinationPickerModel: ObservableObject {
     }
 
     func send(onCompleted: @escaping () -> Void) {
+        guard !submitBlocked, lengthPrompt == nil else { return }
+        // The comment is sent separately after the forward succeeds. Validate it
+        // before either operation, except when retrying an already frozen pair.
+        if submission == nil, case .conversation = selectedTarget,
+            let prompt = MessageTextPolicy.Prompt(text: comment)
+        {
+            lengthPrompt = prompt
+            return
+        }
+        submitValidated(onCompleted: onCompleted)
+    }
+
+    func confirmLength(_ prompt: MessageTextPolicy.Prompt, onCompleted: @escaping () -> Void) {
+        guard !prompt.oversized, comment == prompt.wireText, case .conversation = selectedTarget
+        else { return }
+        lengthPrompt = nil
+        submitValidated(onCompleted: onCompleted)
+    }
+
+    private func submitValidated(onCompleted: @escaping () -> Void) {
         guard !submitBlocked, let target = selectedTarget else { return }
         self.onCompleted = onCompleted
         failure = nil
@@ -587,7 +620,8 @@ final class ForwardDestinationPickerModel: ObservableObject {
         let single = previewSources.count == 1
         var records = previewSources.map { sanitized($0, single: single) }
         if !single {
-            let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.replyPreview) })
+            let byID = Dictionary(
+                uniqueKeysWithValues: records.map { ($0.id, $0.compactForwardPreview) })
             records = records.map { record in
                 guard let quote = record.replyToMessage else { return record }
                 return copy(record, reply: byID[quote.id] ?? sanitizedQuote(quote))
@@ -779,6 +813,9 @@ final class ForwardDestinationPickerModel: ObservableObject {
             failure = nil
             replacements = required
             requestConfirmationOrPreview()
+        } else if api?.isMessageTooLarge == true {
+            submission = nil
+            failure = .messageTooLarge
         } else if gone {
             failure = .stale
             previewMessage = nil

@@ -59,11 +59,12 @@ struct SocialDirectoryView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 AvatarView(
-                                    url: invite.chat.avatar.flatMap(URL.init(string:)),
-                                    displayName: invite.chat.name ?? code, diameter: 40)
+                                    url: invite.avatar.flatMap(URL.init(string:)),
+                                    displayName: invite.name, diameter: 40)
                                 VStack(alignment: .leading) {
-                                    Text(invite.chat.name ?? code).foregroundStyle(.primary)
-                                    Text(code).font(.caption).foregroundStyle(.secondary)
+                                    Text(invite.name).foregroundStyle(.primary)
+                                    Text(invite.description ?? code).font(.caption).lineLimit(2)
+                                        .foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Image(systemName: "link").foregroundStyle(.secondary)

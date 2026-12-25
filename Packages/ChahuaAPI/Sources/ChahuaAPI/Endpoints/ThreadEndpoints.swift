@@ -1,27 +1,32 @@
 import Foundation
 
-/// Root-ID ordering for the chat-wide thread directory, independent of subscriptions.
+/// Ordering for the chat-wide thread directory, independent of subscriptions.
 public enum ThreadOrder: String, Codable, Sendable {
-    case newest
-    case oldest
+    case newest, oldest, recent, mostReplies
 }
 
 public struct ListChatThreadsQuery: Sendable, Equatable {
     public var limit: Int?
-    public var cursor: MessageID?
+    public var cursor: String?
     public var order: ThreadOrder?
+    public var includeLastReply: Bool?
 
-    public init(limit: Int? = nil, cursor: MessageID? = nil, order: ThreadOrder? = nil) {
+    public init(
+        limit: Int? = nil, cursor: String? = nil, order: ThreadOrder? = nil,
+        includeLastReply: Bool? = nil
+    ) {
         self.limit = limit
         self.cursor = cursor
         self.order = order
+        self.includeLastReply = includeLastReply
     }
 
     var queryItems: [URLQueryItem] {
         [
             limit.map { URLQueryItem(name: "limit", value: String($0)) },
-            cursor.map { URLQueryItem(name: "cursor", value: $0.description) },
+            cursor.map { URLQueryItem(name: "cursor", value: $0) },
             order.map { URLQueryItem(name: "order", value: $0.rawValue) },
+            includeLastReply.map { URLQueryItem(name: "includeLastReply", value: String($0)) },
         ].compactMap { $0 }
     }
 }
@@ -29,9 +34,9 @@ public struct ListChatThreadsQuery: Sendable, Equatable {
 /// A root-message page; retain the same order when passing the exclusive cursor.
 public struct ListChatThreadsResponse: Codable, Hashable, Sendable {
     public let threads: [MessageResponse]
-    public let nextCursor: MessageID?
+    public let nextCursor: String?
 
-    public init(threads: [MessageResponse], nextCursor: MessageID? = nil) {
+    public init(threads: [MessageResponse], nextCursor: String? = nil) {
         self.threads = threads
         self.nextCursor = nextCursor
     }
@@ -195,7 +200,8 @@ extension ChahuaClient {
         threadID: String,
         body: CreateMessageBody
     ) async throws -> MessageResponse {
-        try await send(
+        try MessageTextPolicy.validate(body.message)
+        return try await send(
             HTTPRequestSpec.json(
                 .post, ["chats", chatID, "threads", threadID, "messages"],
                 body: body, capturesRetryAfter: true),

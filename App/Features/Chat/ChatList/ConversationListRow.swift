@@ -4,6 +4,7 @@ import SwiftUI
 struct ConversationListRow: View, Equatable {
     let item: ConversationListItem
     let draft: String
+    private let draftMentionNames: [Int32: String]
     var pending: LocalOutgoingMessage? = nil
     // Presence and receipt changes are observed by their small child views.
     let store: ChatStore
@@ -15,6 +16,7 @@ struct ConversationListRow: View, Equatable {
     private let currentUserName: String?
     private let canMentionEveryone: Bool
     private let localization: ConversationListSwipeActionCache.Actions?
+    @Environment(\.conversationDisplayValues) private var display
     @Environment(\.isWideChatLayout) private var isWideChatLayout
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
@@ -37,6 +39,11 @@ struct ConversationListRow: View, Equatable {
     ) {
         self.item = item
         self.draft = draft
+        draftMentionNames =
+            draft.isEmpty
+            ? [:]
+            : store.drafts.draftMentionNames(
+                chatID: item.id.chatID, threadID: item.id.threadID)
         self.pending = pending
         self.store = store
         self.currentUserID = currentUserID
@@ -64,6 +71,7 @@ struct ConversationListRow: View, Equatable {
     // or system preferred languages change without a different Locale value.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store && lhs.item == rhs.item && lhs.draft == rhs.draft
+            && lhs.draftMentionNames == rhs.draftMentionNames
             && lhs.pending == rhs.pending && lhs.currentUserID == rhs.currentUserID
             && lhs.isSelected == rhs.isSelected && lhs.badgeColor == rhs.badgeColor
             && lhs.isMuted == rhs.isMuted && lhs.usesMutedBadges == rhs.usesMutedBadges
@@ -89,7 +97,11 @@ struct ConversationListRow: View, Equatable {
             ConversationAvatarView(
                 item: item, store: store, diameter: diameter, isSelected: isSelected)
         } title: {
-            if case .thread(let thread) = item {
+            if case .thread(let thread) = item, thread.chatKind == .group,
+                display.hidesGroupPreview(thread.threadRootMessage)
+            {
+                Text("[Blocked message]")
+            } else if case .thread(let thread) = item {
                 MessageSummaryText(
                     thread.threadRootMessage, fontSize: usesDesktopDensity ? 14 : 17,
                     color: isSelected ? .white : .primary, weight: .semibold,
@@ -119,7 +131,7 @@ struct ConversationListRow: View, Equatable {
                 MessageSummaryText(
                     source: draft, fontSize: previewFontSize, color: subtitleColor,
                     prefix: AppLanguage.localized("Draft") + ": ",
-                    mentionsEveryone: canMentionEveryone)
+                    mentionsEveryone: canMentionEveryone, mentionNames: draftMentionNames)
             } else if let pendingPreview {
                 MessageSummaryText(
                     pending: pendingPreview, fontSize: previewFontSize,
@@ -129,6 +141,10 @@ struct ConversationListRow: View, Equatable {
                         : (currentUserName
                             ?? AppLanguage.localized("User \(currentUserID)")) + ": ",
                     mentionsEveryone: canMentionEveryone)
+            } else if !item.isDirectMessage, let preview = item.previewMessage,
+                display.hidesGroupPreview(preview)
+            {
+                Text("[Blocked message]").foregroundStyle(subtitleColor)
             } else if let preview = item.previewMessage {
                 MessageSummaryText(
                     preview, fontSize: previewFontSize, color: subtitleColor,

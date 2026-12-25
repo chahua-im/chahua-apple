@@ -8,7 +8,6 @@ struct GroupEditingView: View {
     @ObservedObject var exitGuard: FormExitGuard
     let exitOwner: UUID
     let info: GroupInfoResponse
-    let onUpdated: (GroupInfoResponse) -> Void
     let onBack: () -> Void
     @State private var name: String
     @State private var description: String
@@ -22,27 +21,22 @@ struct GroupEditingView: View {
     @State private var uploadingAvatar = false
     @State private var task: Task<Void, Never>?
     @State private var directory: URL
-    @State private var speakingMode: SpeakingMode?
-    @State private var membershipVisibility: MembershipMessageVisibility?
     @State private var sessionRevision: Int
     @State private var accountUID: Int32?
     @State private var accessRevoked = false
 
     init(
         store: ChatStore, exitGuard: FormExitGuard, exitOwner: UUID,
-        info: GroupInfoResponse, onUpdated: @escaping (GroupInfoResponse) -> Void,
+        info: GroupInfoResponse,
         onBack: @escaping () -> Void
     ) {
         self.store = store
         self.exitGuard = exitGuard
         self.exitOwner = exitOwner
         self.info = info
-        self.onUpdated = onUpdated
         self.onBack = onBack
         _accountUID = State(initialValue: store.currentUserProfile?.uid)
         _sessionRevision = State(initialValue: store.sessionRevision)
-        _speakingMode = State(initialValue: info.speakingMode)
-        _membershipVisibility = State(initialValue: info.membershipMessagePolicy?.visibility)
         _directory = State(
             initialValue: FileManager.default.temporaryDirectory.appendingPathComponent(
                 "group-avatar-\(UUID().uuidString)", isDirectory: true))
@@ -75,69 +69,6 @@ struct GroupEditingView: View {
                 Text("An empty description clears the existing description.").font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            Section("Speaking permissions") {
-                if let currentMode = currentInfo.speakingMode {
-                    Picker(
-                        "Speaking permissions",
-                        selection: Binding(
-                            get: { speakingMode ?? currentMode },
-                            set: { speakingMode = $0 })
-                    ) {
-                        ForEach(SpeakingMode.allCases, id: \.self) { mode in
-                            Text(mode.localizedTitle).tag(mode)
-                        }
-                    }
-                    .accessibilityIdentifier("group-speaking-mode-picker")
-                    Button("Save speaking permissions") {
-                        task = Task { await saveSpeakingMode() }
-                    }
-                    .disabled(speakingMode == nil || speakingMode == currentMode)
-                    if let mode = speakingMode ?? currentInfo.speakingMode {
-                        Text(mode.restrictionExplanation)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(
-                        "Group and personal restrictions use the stricter setting. Admins are exempt."
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                } else {
-                    Text("Speaking permissions are unavailable.")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Section("Membership messages") {
-                if let currentVisibility = currentInfo.membershipMessagePolicy?.visibility {
-                    Picker(
-                        "Who can see membership messages",
-                        selection: Binding(
-                            get: { membershipVisibility ?? currentVisibility },
-                            set: { membershipVisibility = $0 })
-                    ) {
-                        ForEach(MembershipMessageVisibility.allCases, id: \.self) { visibility in
-                            Text(visibility.localizedTitle).tag(visibility)
-                        }
-                    }
-                    .accessibilityIdentifier("group-membership-visibility-picker")
-                    Button("Save membership message policy") {
-                        guard let membershipVisibility else { return }
-                        task = Task {
-                            await save(.init(membershipMessageVisibility: membershipVisibility))
-                        }
-                    }
-                    .disabled(
-                        membershipVisibility == nil || membershipVisibility == currentVisibility)
-                    Text(
-                        "Applies to past and new membership messages. Account preferences may hide them further."
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                } else {
-                    Text("Membership message policy is unavailable.")
-                        .foregroundStyle(.secondary)
-                }
-            }
             Section("Avatar") {
                 Button("Choose image…") { selectingAvatar = true }
                 if let avatar {
@@ -158,14 +89,6 @@ struct GroupEditingView: View {
             case .success(let url):
                 task = Task { await importAvatar(url) }
             case .failure(let error): self.error = error.localizedDescription
-            }
-        }
-        .onChange(of: currentInfo.speakingMode) { oldValue, newValue in
-            if speakingMode == nil || speakingMode == oldValue { speakingMode = newValue }
-        }
-        .onChange(of: currentInfo.membershipMessagePolicy?.visibility) { oldValue, newValue in
-            if membershipVisibility == nil || membershipVisibility == oldValue {
-                membershipVisibility = newValue
             }
         }
         .onChange(of: isDirty, initial: true) { _, _ in refreshExitProtection() }
@@ -190,33 +113,16 @@ struct GroupEditingView: View {
         }
     }
 
-    private var currentInfo: GroupInfoResponse {
-        // Separate lookup operands for the Swift 6.4 constraint solver.
-        let chatID = info.id
-        let groupInfoByChatID = store.groupInfoByChatID
-        return groupInfoByChatID[chatID] ?? info
-    }
-
     private var authorized: Bool {
-        !accessRevoked && accountUID != nil
+        guard let current = store.groupInfoByChatID[info.id] else { return false }
+        return !accessRevoked && accountUID != nil
             && accountUID == store.currentUserProfile?.uid
             && sessionRevision == store.sessionRevision
-            && currentInfo.kind == .group && currentInfo.myRole == .admin
+            && current.kind == .group && current.myRole == .admin
     }
 
     private var isDirty: Bool {
-        if name != savedName || description != savedDescription || avatar != nil { return true }
-        if let savedMode = currentInfo.speakingMode,
-            (speakingMode ?? savedMode) != savedMode
-        {
-            return true
-        }
-        if let savedVisibility = currentInfo.membershipMessagePolicy?.visibility,
-            (membershipVisibility ?? savedVisibility) != savedVisibility
-        {
-            return true
-        }
-        return false
+        name != savedName || description != savedDescription || avatar != nil
     }
 
     private func refreshExitProtection() {
@@ -227,29 +133,6 @@ struct GroupEditingView: View {
         exitGuard.update(
             owner: exitOwner, isDirty: isDirty, isSubmitting: busy,
             accountID: accountUID, sessionRevision: sessionRevision)
-    }
-
-    private func saveSpeakingMode() async {
-        guard !Task.isCancelled, !busy, authorized, let speakingMode else { return }
-        busy = true
-        refreshExitProtection()
-        error = nil
-        defer {
-            busy = false
-            if !Task.isCancelled { refreshExitProtection() }
-        }
-        do {
-            let updated = try await store.updateGroupSpeakingMode(
-                chatID: info.id, speakingMode: speakingMode)
-            guard authorized, !Task.isCancelled else { return }
-            self.speakingMode = updated.speakingMode
-            let chatID = info.id
-            let groupInfoByChatID = store.groupInfoByChatID
-            if let updatedInfo = groupInfoByChatID[chatID] { onUpdated(updatedInfo) }
-        } catch is CancellationError {} catch {
-            guard authorized, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
-        }
     }
 
     private func save(_ body: UpdateGroupBody) async {
@@ -272,10 +155,6 @@ struct GroupEditingView: View {
                 savedDescription = updated.description ?? ""
                 description = savedDescription
             }
-            if body.membershipMessageVisibility != nil {
-                membershipVisibility = updated.membershipMessagePolicy?.visibility
-            }
-            onUpdated(updated)
         } catch is CancellationError {} catch {
             guard authorized, !Task.isCancelled else { return }
             self.error = error.localizedDescription
@@ -338,11 +217,10 @@ struct GroupEditingView: View {
             }
             try Task.checkCancellation()
             guard authorized else { return }
-            let updated = try await store.updateGroup(
+            _ = try await store.updateGroup(
                 chatID: info.id, body: .init(avatarImageId: allocation.imageId))
             guard authorized, !Task.isCancelled else { return }
             self.avatar = nil
-            onUpdated(updated)
         } catch is CancellationError {} catch {
             guard authorized, !Task.isCancelled else { return }
             self.error = error.localizedDescription

@@ -41,8 +41,9 @@ enum MessageSummaryContent {
     }
     private static let newlinePattern = try! NSRegularExpression(pattern: #"\R+"#)
 
-    private static func names(in mentions: [MentionInfo]) -> [Int32: String] {
-        MessageMentions.names(in: mentions).mapValues { name in
+    private static func names(in mentions: [MentionInfo], draft: [Int32: String]) -> [Int32: String]
+    {
+        (draft.isEmpty ? MessageMentions.names(in: mentions) : draft).mapValues { name in
             newlinePattern.stringByReplacingMatches(
                 in: name, range: NSRange(name.startIndex..., in: name), withTemplate: " ")
         }
@@ -61,7 +62,24 @@ enum MessageSummaryContent {
             pendingAudio: AppLanguage.localized("[Pending voice message]"),
             nestedForward: forwardedMessagesLabel,
             unavailable: AppLanguage.localized("[Unavailable message]"),
-            share: AppLanguage.localized("[Share]"))
+            share: AppLanguage.localized("[Share]"),
+            separator: AppLanguage.localized(", "),
+            group: { kind, count in
+                switch kind {
+                case .photo:
+                    count == 1
+                        ? AppLanguage.localized("1 photo")
+                        : AppLanguage.localized("\(count) photos")
+                case .video:
+                    count == 1
+                        ? AppLanguage.localized("1 video")
+                        : AppLanguage.localized("\(count) videos")
+                case .file:
+                    count == 1
+                        ? AppLanguage.localized("1 file") : AppLanguage.localized("\(count) files")
+                case .voice: AppLanguage.localized("\(count) voice messages")
+                }
+            })
     }
 
     static func summary(_ preview: MessagePreview) -> [MarkdownInline] {
@@ -72,11 +90,12 @@ enum MessageSummaryContent {
             return [.text(shared)]
         }
         switch preview.messageType {
-        case .invite, .sticker, .audio, .file, .forwarded, .placeholder:
+        case .invite, .sticker, .forwarded, .placeholder:
             return [.text(MessagePreviewRenderer.render(preview, labels: labels))]
         default:
             return textSummary(
-                source: preview.message, attachmentKinds: preview.attachments.lazy.map(\.kind),
+                source: preview.message, type: preview.messageType,
+                attachments: preview.attachments,
                 mentionsEveryone: preview.metadata?.mentionsEveryone == true)
         }
     }
@@ -89,43 +108,34 @@ enum MessageSummaryContent {
                 ? summary(forward.sources[0].replyPreview) : [.text(labels.forwarded)]
         }
         if let sticker = pending.sticker {
-            return [
-                .text(sticker.emoji.isEmpty ? labels.sticker : labels.sticker + " " + sticker.emoji)
-            ]
+            return [.text(sticker.preview.summary(label: labels.sticker))]
         }
-        if pending.messageType == .audio { return [.text(labels.voiceMessage)] }
         return textSummary(
-            source: pending.text, attachmentKinds: pending.attachments.lazy.map(\.mimeType),
+            source: pending.text, type: pending.messageType,
+            attachments: pending.attachments.lazy.map {
+                MessagePreviewAttachment(kind: $0.mimeType, fileName: $0.fileName)
+            },
             mentionsEveryone: mentionsEveryone)
     }
 
     private static func textSummary(
-        source: String?, attachmentKinds: some Sequence<String>, mentionsEveryone: Bool
+        source: String?, type: MessageType, attachments: some Collection<MessagePreviewAttachment>,
+        mentionsEveryone: Bool
     ) -> [MarkdownInline] {
-        var prefix = ""
-        for kind in attachmentKinds {
-            let mime =
-                kind.split(separator: ";", maxSplits: 1)
-                .first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() ?? ""
-            if mime.hasPrefix("image/") {
-                prefix += labels.image
-            } else if mime.hasPrefix("video/") {
-                prefix += labels.video
-            } else if mime.hasPrefix("audio/") {
-                prefix += labels.voiceMessage
-            } else {
-                prefix += labels.attachment
-            }
-        }
+        let prefix =
+            attachments.isEmpty && type != .audio && type != .file
+            ? ""
+            : MessagePreviewRenderer.attachmentPrefix(attachments, type: type, labels: labels)
         guard let source, !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return prefix.isEmpty ? [] : [.text(prefix)] }
         let nodes = MarkdownDocument(parsing: source, mentionsEveryone: mentionsEveryone).summary
         return prefix.isEmpty ? nodes : [.text(prefix + " ")] + nodes
     }
 
-    static func plain(_ nodes: [MarkdownInline], mentions: [MentionInfo]) -> String {
-        let names = names(in: mentions)
+    static func plain(
+        _ nodes: [MarkdownInline], mentions: [MentionInfo], draftNames: [Int32: String] = [:]
+    ) -> String {
+        let names = names(in: mentions, draft: draftNames)
         func flatten(_ nodes: [MarkdownInline]) -> String {
             nodes.map { node in
                 switch node {
@@ -134,7 +144,7 @@ enum MessageSummaryContent {
                     .link(_, let children):
                     return flatten(children)
                 case .spoiler: return "••••"
-                case .mention(let uid): return "@\(names[uid] ?? "User \(uid)")"
+                case .mention(let uid): return "@" + MessageMentions.label(uid, name: names[uid])
                 case .mentionEveryone: return "@" + MessageMentions.everyoneName
                 }
             }.joined()
@@ -143,13 +153,13 @@ enum MessageSummaryContent {
     }
 
     static func attributedText(
-        _ nodes: [MarkdownInline], mentions: [MentionInfo], font: BubbleNativeFont,
-        color: BubbleNativeColor
+        _ nodes: [MarkdownInline], mentions: [MentionInfo], draftNames: [Int32: String] = [:],
+        font: BubbleNativeFont, color: BubbleNativeColor
     ) -> NSAttributedString {
         let trace = ScrollPerformanceTrace.begin("Summary.Attributes")
         defer { ScrollPerformanceTrace.end("Summary.Attributes", trace) }
         let output = NSMutableAttributedString(string: "")
-        let names = names(in: mentions)
+        let names = names(in: mentions, draft: draftNames)
         var spoilerID = 0
         func render(_ nodes: [MarkdownInline], attributes: [NSAttributedString.Key: Any]) {
             for node in nodes {
@@ -191,7 +201,8 @@ enum MessageSummaryContent {
                 case .mention(let uid):
                     output.append(
                         NSAttributedString(
-                            string: "@\(names[uid] ?? "User \(uid)")", attributes: attributes))
+                            string: "@" + MessageMentions.label(uid, name: names[uid]),
+                            attributes: attributes))
                 case .mentionEveryone:
                     output.append(
                         NSAttributedString(
@@ -306,6 +317,7 @@ final class MessageSummaryLayout {
 struct MessageSummaryText: View {
     let nodes: [MarkdownInline]
     let mentions: [MentionInfo]
+    private var draftNames: [Int32: String] = [:]
     var fontSize: CGFloat
     var color: Color
     var weight: BubbleNativeFont.Weight
@@ -348,8 +360,9 @@ struct MessageSummaryText: View {
 
     init(
         source: String, fontSize: CGFloat = 17, color: Color = .secondary, prefix: String = "",
-        mentionsEveryone: Bool = false
+        mentionsEveryone: Bool = false, mentionNames: [Int32: String] = [:]
     ) {
+        draftNames = mentionNames
         nodes =
             (prefix.isEmpty ? [] : [.text(prefix)])
             + MarkdownDocument(parsing: source, mentionsEveryone: mentionsEveryone).summary
@@ -362,10 +375,11 @@ struct MessageSummaryText: View {
 
     var body: some View {
         let text = MessageSummaryContent.attributedText(
-            nodes, mentions: mentions,
+            nodes, mentions: mentions, draftNames: draftNames,
             font: .systemFont(ofSize: fontSize * fontScale, weight: weight),
             color: BubbleNativeColor(color))
-        let accessibilityText = MessageSummaryContent.plain(nodes, mentions: mentions)
+        let accessibilityText = MessageSummaryContent.plain(
+            nodes, mentions: mentions, draftNames: draftNames)
         if MessageSummaryContent.containsSpoilers(nodes) {
             // Only spoilers need TextKit's glyph rectangles and native particle mask.
             MessageSummaryRepresentable(

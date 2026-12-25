@@ -23,7 +23,7 @@ final class DirectorySearchModel: ObservableObject {
 
     @Published private(set) var people: [MemberSummary] = []
     @Published private(set) var groups: [SocialGroupSummary] = []
-    @Published private(set) var invite: GroupInvitePreview?
+    @Published private(set) var invite: GroupInviteCard?
     @Published private(set) var inviteIssue: InviteIssue?
     @Published private(set) var peoplePhase: Phase = .idle
     @Published private(set) var groupsPhase: Phase = .idle
@@ -258,9 +258,8 @@ final class DirectorySearchModel: ObservableObject {
             guard let self else { return }
             defer { if current(token) { inviteTask = nil } }
             do {
-                let response = try await store.previewGroupInvite(code: code)
+                let response = try await store.groupInviteCard(code: code)
                 guard current(token) else { return }
-                guard response.invite.code == code else { throw APIError.unexpectedResponse }
                 invite = response
                 invitePhase = .loaded
             } catch {

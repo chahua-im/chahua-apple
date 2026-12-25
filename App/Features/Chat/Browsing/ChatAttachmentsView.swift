@@ -152,6 +152,11 @@ struct ChatAttachmentsView: View {
             MessageFileAttachmentView(
                 url: URL(string: item.url), fileName: item.fileName,
                 contentType: item.kind, byteCount: item.size)
+            if item.kind.lowercased().hasPrefix("audio/"), let url = URL(string: item.url),
+                ["https", "http"].contains(url.scheme?.lowercased() ?? "")
+            {
+                AudioFilePlayback(url: url, fileID: item.url, message: nil).id(url)
+            }
             Text(
                 "\(item.sender.name ?? "User \(item.sender.uid)") · \(item.size.formatted(.byteCount(style: .file)))"
             )

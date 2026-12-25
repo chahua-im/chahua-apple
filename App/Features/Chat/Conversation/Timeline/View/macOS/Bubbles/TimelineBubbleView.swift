@@ -141,13 +141,7 @@
                     sections.addSubview(view)
                 }
                 view.isHidden = false
-                view.configure(
-                    lines: p.forwardedCardLines, fontSize: e.bodySize,
-                    footerFontSize: e.caption2Size, layout: cardLayout,
-                    outgoing: row.isOutgoing,
-                    enabled: !binding.context.isInteractionPreview
-                        && !binding.actions.isSelectingMessages && row.entry.remoteMessage != nil
-                        && binding.actions.canOpenCard(row.entry.remoteMessage))
+                view.configureCard(binding, row: row, layout: cardLayout, visible: visible)
                 view.onActivate = { [weak self] in
                     guard let binding = self?.binding,
                         case .message(let row) = binding.presentation.row,
@@ -156,6 +150,7 @@
                     binding.actions.openCard(message)
                 }
             } else {
+                forwardedCardView?.inviteCard = nil
                 forwardedCardView?.isHidden = true
             }
             if localFrames[.reply] != nil, let reply = p.reply {
@@ -215,7 +210,8 @@
                         metadata: localFrames[.metadata] == nil ? p.metadata : nil,
                         failureAction: failureAction, geometry: geometry, fontSize: e.bodySize,
                         preparedText: p.preparedText,
-                        copyEnabled: !binding.context.isInteractionPreview && selectable
+                        copyEnabled: !binding.context.isInteractionPreview && selectable,
+                        toggleDisplayOption: binding.textDisplayAction
                     ), resetSelection: resetSelection)
                 view.setVisible(visible)
             } else {
@@ -256,7 +252,6 @@
                     label: label, outgoing: row.isOutgoing, fontSize: e.bodySize,
                     displayScale: e.displayScale, frames: binding.layout.threadContentFrames,
                     enabled: !binding.context.isInteractionPreview && row.entry.remoteMessage != nil
-                        && row.entry.remoteMessage?.isDeleted != true
                         && binding.actions.openThread != nil)
             } else {
                 threadView?.clear()
@@ -271,6 +266,7 @@
             originView?.isHidden = true
             originalReplyView?.clear()
             originalReplyView?.isHidden = true
+            forwardedCardView?.inviteCard = nil
             forwardedCardView?.isHidden = true
             localFrames.removeAll(keepingCapacity: true)
             linkPreviewFrames.removeAll(keepingCapacity: true)
@@ -301,6 +297,7 @@
         func setVisible(_ visible: Bool) {
             guard self.visible != visible else { return }
             self.visible = visible
+            forwardedCardView?.inviteCard?.setVisible(visible)
             mediaView?.setVisible(visible && mediaView?.isHidden == false)
             textView?.setVisible(visible && textView?.isHidden == false)
             metadataView?.setVisible(visible && metadataView?.isHidden == false)
@@ -372,7 +369,7 @@
             guard let binding, !binding.context.isInteractionPreview,
                 localFrames[.thread] != nil, binding.presentation.threadLabel != nil,
                 case .message(let row) = binding.presentation.row,
-                let message = row.entry.remoteMessage, !message.isDeleted,
+                let message = row.entry.remoteMessage,
                 let openThread = binding.actions.openThread
             else { return }
             openThread(message.id)
@@ -430,7 +427,7 @@
                 guard let binding = self?.binding, let reply = binding.presentation.reply,
                     !reply.isDeleted
                 else { return }
-                binding.actions.openReply?(reply.id)
+                binding.openQuote(reply.id)
             }
             sections.addSubview(view)
             replyView = view

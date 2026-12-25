@@ -492,7 +492,8 @@
         }
         override func layout() {
             super.layout()
-            layer?.cornerRadius = isDate ? bounds.height / 2 : 0
+            layer?.cornerRadius =
+                isDate ? bounds.height / 2 : binding?.presentation.isDiscussionCard == true ? 12 : 0
         }
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
@@ -538,6 +539,9 @@
                             color: color,
                             linksEnabled: binding.actions.canOpenSystemTargets(in: binding.context))
                         ?? NSAttributedString(string: text)
+                    if p.isDiscussionCard {
+                        layer?.backgroundColor = NSColor(ChahuaTheme.secondaryBackground).cgColor
+                    }
                     systemLayout.container.lineBreakMode = .byWordWrapping
                     systemLayout.update(attributed, lineLimit: 0)
                 }

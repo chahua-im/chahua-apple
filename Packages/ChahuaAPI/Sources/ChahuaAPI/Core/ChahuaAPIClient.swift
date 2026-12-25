@@ -186,7 +186,8 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
         -> MemberResponse
 
     /// Removes a member with `DELETE /group/{chatID}/members/{uid}`.
-    func removeGroupMember(chatID: String, uid: Int32) async throws
+    func removeGroupMember(chatID: String, uid: Int32, deleteMessages: MemberMessageRecall?)
+        async throws
 
     /// Fetches the server's DM authorization decision with `GET /friends/{peerUID}`.
     func friendRelationship(peerUID: Int32) async throws -> FriendRelationshipResponse
@@ -245,6 +246,12 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
         query: String?, sort: StickerPackSort, limit: Int, offset: Int
     ) async throws -> StickerPackDiscoveryResponse
 
+    func searchStickers(query: String, emojis: [String], limit: Int, offset: Int) async throws
+        -> StickerSearchResponse
+    func stickerSearchShortcuts() async throws -> StickerSearchShortcutsResponse
+    func updateSticker(id: String, emoji: String?, name: String?) async throws
+        -> MessageStickerResponse
+
     /// Sticker library snapshots and flat sticker/pack detail responses.
     func listOwnedStickerPacks() async throws -> [StickerPackSummary]
     func listSubscribedStickerPacks() async throws -> [StickerPackSummary]
@@ -260,7 +267,9 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
     func createStickerPack(name: String, description: String?) async throws -> StickerPackSummary
 
     /// Changes the supplied fields of an owned pack with `PATCH /stickers/packs/{id}`.
-    func updateStickerPack(id: String, name: String?, description: String?) async throws
+    func updateStickerPack(
+        id: String, name: String?, description: String?, visibility: StickerPackVisibility?
+    ) async throws
         -> StickerPackSummary
 
     /// Deletes an owned pack with `DELETE /stickers/packs/{id}`.
@@ -268,13 +277,13 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
 
     /// Uploads a new sticker as multipart form data to an owned pack.
     func uploadStickerToPack(
-        id: String, upload: StickerUpload, emoji: String, name: String?, description: String?
+        id: String, upload: StickerUpload, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse
 
     /// Copies and processes an authorized source image using `stickers.createFromMessage`.
     /// Not idempotent: never automatically retry an uncertain response.
     func createStickerFromMessage(
-        packID: String, chatID: String, messageID: MessageID, emoji: String, name: String?
+        packID: String, chatID: String, messageID: MessageID, emoji: String?, name: String?
     ) async throws -> MessageStickerResponse
 
     /// Removes a sticker from an owned pack with `DELETE /stickers/packs/{id}/stickers/{stickerID}`.
@@ -482,25 +491,40 @@ extension ChahuaAPIClient {
         throw APIError.unavailable
     }
 
+    public func searchStickers(query: String, emojis: [String], limit: Int, offset: Int)
+        async throws -> StickerSearchResponse
+    {
+        throw APIError.unavailable
+    }
+
+    public func stickerSearchShortcuts() async throws -> StickerSearchShortcutsResponse {
+        throw APIError.unavailable
+    }
+
+    public func updateSticker(id: String, emoji: String?, name: String?) async throws
+        -> MessageStickerResponse
+    {
+        throw APIError.unavailable
+    }
+
     public func createStickerPack(name: String) async throws -> StickerPackSummary {
         try await createStickerPack(name: name, description: nil)
     }
 
     public func updateStickerPack(id: String, name: String) async throws -> StickerPackSummary {
-        try await updateStickerPack(id: id, name: name, description: nil)
+        try await updateStickerPack(id: id, name: name, description: nil, visibility: nil)
     }
 
     public func updateStickerPack(id: String, description: String) async throws
         -> StickerPackSummary
     {
-        try await updateStickerPack(id: id, name: nil, description: description)
+        try await updateStickerPack(id: id, name: nil, description: description, visibility: nil)
     }
 
     public func uploadStickerToPack(id: String, upload: StickerUpload, emoji: String) async throws
         -> MessageStickerResponse
     {
-        try await uploadStickerToPack(
-            id: id, upload: upload, emoji: emoji, name: nil, description: nil)
+        try await uploadStickerToPack(id: id, upload: upload, emoji: emoji, name: nil)
     }
 
     public func updateMessage(chatID: String, messageID: MessageID, body: UpdateMessageBody)

@@ -1,4 +1,5 @@
 import ChahuaAPI
+import ChahuaMarkdown
 import SwiftUI
 
 struct TitleContent: Hashable {
@@ -24,6 +25,7 @@ enum RowSectionKey: Hashable {
     case thread(String)
     case standalone(String, author: String?)
     case system(TimelineSystemMessageContent)
+    case displayOptions(TimelineMessageDisplayOptions)
 }
 
 struct RowLayoutKey: Hashable {
@@ -103,6 +105,7 @@ struct TimelineRowPresentation {
         switch row {
         case .message(let message):
             let remote = message.entry.presentationMessage
+            if let options = message.displayOptions { sections.append(.displayOptions(options)) }
             let deleted = remote?.isDeleted == true
             let system = message.entry.messageType == .system
             let sticker = message.entry.messageType == .sticker
@@ -125,7 +128,15 @@ struct TimelineRowPresentation {
                 standaloneText =
                     deleted ? AppLanguage.localized("[Deleted]") : message.entry.text ?? ""
                 if let remote {
-                    systemContent = .init(message: remote, body: standaloneText!)
+                    if let run = message.discussions {
+                        systemContent = .init(discussions: run)
+                        standaloneText = systemContent?.text
+                    } else if let run = message.blockedGroup {
+                        systemContent = .init(blocked: run)
+                        standaloneText = systemContent?.text
+                    } else {
+                        systemContent = .init(message: remote, body: standaloneText!)
+                    }
                     sections.append(.system(systemContent!))
                 } else {
                     sections.append(.standalone(standaloneText!, author: nil))
@@ -201,15 +212,15 @@ struct TimelineRowPresentation {
                         ?? message.entry.mentionsEveryone
                     let hasBody =
                         !card && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    let dimensions: [CGSize]
-                    if audio || card || placeholder {
-                        dimensions = []
-                    } else {
-                        dimensions = message.entry.mediaAttachments.map(\.mediaDimensions)
-                    }
+                    let attachments =
+                        audio || card || placeholder ? [] : message.entry.mediaAttachments
+                    let dimensions =
+                        message.entry.messageType == .file
+                        ? attachments.map(\.fileSize) : attachments.map(\.mediaDimensions)
                     overlay =
                         sticker
-                        || (!audio && !dimensions.isEmpty && !hasBody && linkPreviews.isEmpty)
+                        || (message.entry.messageType == .text && !dimensions.isEmpty && !hasBody
+                            && linkPreviews.isEmpty)
                     if sticker {
                         sections.append(
                             .sticker(
@@ -237,14 +248,8 @@ struct TimelineRowPresentation {
                                 fontSize: environment.bodySize, mentionsEveryone: mentionsEveryone)
                         }
                         let names = MessageMentions.names(in: remote?.mentions ?? [])
-                        let source = text as NSString
-                        let labels = MessageMentions.pattern.matches(
-                            in: text, range: NSRange(location: 0, length: source.length)
-                        ).compactMap { match -> String? in
-                            guard let uid = Int32(source.substring(with: match.range(at: 1))) else {
-                                return nil
-                            }
-                            return names[uid] ?? "User \(uid)"
+                        let labels = PersonalMention.tokens(in: text).map {
+                            MessageMentions.label($0.uid, name: names[$0.uid])
                         }
                         sections.append(
                             .body(
@@ -252,7 +257,12 @@ struct TimelineRowPresentation {
                                 mentionsEveryone: mentionsEveryone))
                         sections.append(
                             .media(
-                                dimensions, category: dimensions.count > 1 ? "gallery" : "single"))
+                                dimensions,
+                                category: message.entry.messageType == .file
+                                    ? "files"
+                                    : dimensions.count > 1
+                                        ? "gallery"
+                                        : attachments.first?.isVideo == true ? "video" : "single"))
                     }
                     if !sticker && !card && !placeholder {
                         sections.append(.linkPreviews(linkPreviews))
@@ -283,13 +293,13 @@ struct TimelineRowPresentation {
                                 emoji: reaction.emoji, count: Int64(reaction.count),
                                 reactors: min(5, reaction.reactors?.count ?? 0)))
                     }
-                    if !isThreadTimeline, let count = remote?.threadInfo?.replyCount {
-                        threadLabel =
-                            count == 1
-                            ? AppLanguage.localized("1 reply")
-                            : AppLanguage.localized("\(count) replies")
-                        sections.append(.thread(threadLabel!))
-                    }
+                }
+                if !isThreadTimeline, let count = remote?.threadInfo?.replyCount, count > 0 {
+                    threadLabel =
+                        count == 1
+                        ? AppLanguage.localized("1 reply")
+                        : AppLanguage.localized("\(count) replies")
+                    sections.append(.thread(threadLabel!))
                 }
             }
         case .dateSeparator(let date):

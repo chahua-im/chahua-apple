@@ -6,6 +6,7 @@ enum TimelineInitialPosition: Equatable {
     case liveEdge
     case message(MessageID)
     case unread(after: MessageID?)
+    case resume(MessageID)
 }
 
 enum TimelineMessageJumpOutcome: Equatable {
@@ -47,6 +48,7 @@ final class ConversationTimelineModel: ObservableObject {
     @Published private(set) var rows: [TimelineRow] = []
     let viewport = TimelineViewportPresentation()
     let selectionRange = TimelineSelectionRange()
+    let targetChanges = PassthroughSubject<TimelineTargetChange, Never>()
     weak var selectionViewportSource: (any TimelineSelectionViewportSource)?
     private(set) var bottomVisibleMessageDate: Date? {
         didSet { synchronizeViewportPresentation() }
@@ -55,9 +57,46 @@ final class ConversationTimelineModel: ObservableObject {
     @Published private(set) var unreadReactionJumpCount = 0
     @Published private(set) var activityJumpInProgress = false
     var isAtLiveEdge: Bool { window.isAtLiveEdge }
-    var jumpUnreadCount: Int64 { window.isSaved ? 0 : state.live.unreadCount }
+    weak var readingPreferences: ConversationDisplayPreferences?
+    private var readingPosition: MessageID?
+    private var savePositionTask: Task<Void, Never>?
+
+    private func observePosition(_ id: MessageID) {
+        guard readingPreferences?.values.resumeLastPosition == true, readingPosition != id else {
+            return
+        }
+        readingPosition = id
+        guard savePositionTask == nil else { return }
+        savePositionTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            self?.savePosition()
+        }
+    }
+
+    private func savePosition() {
+        savePositionTask?.cancel()
+        savePositionTask = nil
+        guard let readingPosition, !accountWasReset else { return }
+        readingPreferences?.rememberPosition(readingPosition, for: key, uid: currentUserID)
+        self.readingPosition = nil
+    }
+
+    private var unreadProgress = TimelineUnreadProgress()
+    var jumpUnreadCount: Int64 {
+        window.isSaved
+            ? 0 : unreadProgress.remaining(state.live.unreadCount, after: lastReadMessageID)
+    }
+    private var localBoundary: MessageID? {
+        guard let lastReadMessageID, let through = unreadProgress.through else {
+            return lastReadMessageID
+        }
+        return max(lastReadMessageID, through)
+    }
     /// Selection survives pagination, but must discard messages deleted by realtime events.
     var knownDeletedMessageIDs: Set<MessageID> { deletedIDs }
+    var mentionHistory: ComposerMentionHistory {
+        ComposerMentionHistory(window.messages, deletedIDs: deletedIDs, display: builder.display)
+    }
     var showsJumpToLatest: Bool {
         state.content == .ready
             && ((window.isSaved ? state.newerSaved != nil : !isAtLiveEdge)
@@ -67,7 +106,7 @@ final class ConversationTimelineModel: ObservableObject {
     private func synchronizeViewportPresentation() {
         viewport.update(
             bottomVisibleMessageDate: bottomVisibleMessageDate,
-            showsJumpToLatest: showsJumpToLatest)
+            showsJumpToLatest: showsJumpToLatest, unreadCount: jumpUnreadCount)
     }
     let updates = CurrentValueSubject<TimelineHostSnapshot, Never>(
         .init(revision: 0, windowRevision: 0, rows: [], animateFollowing: false, pendingScroll: nil)
@@ -93,7 +132,40 @@ final class ConversationTimelineModel: ObservableObject {
     private var savedBounds: ClosedRange<MessageID>?
     private var savedHidesMembership = false
     private let messageStore: ConversationMessageStore
-    private let builder: TimelineRowsBuilder
+    private var builder: TimelineRowsBuilder
+    private var expandedBlockedIDs = Set<MessageID>()
+
+    func updateDisplay(_ display: ConversationDisplayValues) {
+        pauseFollowingOnBlur = display.pauseFollowingOnBlur
+        guard isGroupChat,
+            builder.display.hideBlockedGroupMessages != display.hideBlockedGroupMessages
+                || builder.display.blockedGroupUsers != display.blockedGroupUsers
+        else { return }
+        builder.display = display
+        expandedBlockedIDs.removeAll()
+        captureActivitySources()
+        publishActivityCounts()
+        if lastEntries != nil { publish(reset: true) }
+    }
+
+    func toggleBlockedGroup(_ run: BlockedMessageRun) {
+        if run.expanded {
+            expandedBlockedIDs.subtract(run.ids)
+        } else {
+            expandedBlockedIDs.formUnion(run.ids)
+        }
+        publish(reset: true)
+    }
+
+    func originalMessage(_ id: MessageID) -> MessageResponse? {
+        guard !deletedIDs.contains(id), let index = window.index(ofServerID: id),
+            !window.messages[index].isDeleted
+        else { return nil }
+        return window.messages[index]
+    }
+    // Scoped to this entry, not recycled views or the persisted message. The stable
+    // key survives confirmation of a pending send and paging away and back.
+    private var displayOptions: [ConversationMessageStableKey: TimelineMessageDisplayOptions]?
     private let markRead: (@MainActor (MessageID) async throws -> Void)?
     private let fetchReadReceipt: (@MainActor (String?) async throws -> MessageID?)?
     private var readReceiptID: MessageID?
@@ -153,6 +225,17 @@ final class ConversationTimelineModel: ObservableObject {
     private var readWatermarkRevision = 0
     private var readTrackingActive = false
     private var readPresentationAvailable = true
+    private var pauseFollowingOnBlur = false
+    private var windowVisible = true
+    private var windowFocused = true
+    private var canFollow: Bool {
+        readPresentationAvailable && windowVisible && (windowFocused || !pauseFollowingOnBlur)
+    }
+
+    func updateWindowVisibility(visible: Bool, focused: Bool) {
+        windowVisible = visible
+        windowFocused = focused
+    }
     private var pendingRead: MessageResponse?
     // Freeze the departure's progress if a previous write is still in flight.
     // Returning before that write completes does not promote new observations early.
@@ -172,6 +255,61 @@ final class ConversationTimelineModel: ObservableObject {
     private var mentionTargets: Set<MessageID> = []
     private var dismissedMentionTargets: Set<MessageID> = []
     private var reactionTargets: Set<MessageID> = []
+    private var mentionSenders: [MessageID: Int32] = [:]
+    private var reactionSources: [MessageID: ReactionSource] = [:]
+    private enum ReactionSource {
+        case actor(Int32)
+        case summary([ReactionSummary])
+    }
+
+    func noteActivitySource(_ payload: NotificationPayload) {
+        guard isGroupChat, builder.display.hideBlockedGroupMessages else { return }
+        let id = payload.messageId
+        if payload.notificationType == .reaction {
+            // A blocked notification cannot erase a visible or ambiguous earlier reaction.
+            if builder.display.hidesGroupSender(payload.actorUid),
+                reactionTargets.contains(id) || reactionSources[id] != nil
+            {
+                return
+            }
+            reactionSources[id] = .actor(payload.actorUid)
+        } else {
+            mentionSenders[id] = payload.actorUid
+        }
+        publishActivityCounts()
+    }
+
+    private func isHiddenActivity(_ id: MessageID, mention: Bool) -> Bool {
+        guard builder.display.hideBlockedGroupMessages,
+            let blocked = builder.display.blockedGroupUsers,
+            !blocked.isEmpty
+        else { return false }
+        if mention {
+            guard let uid = originalMessage(id)?.sender.uid ?? mentionSenders[id] else {
+                return false
+            }
+            return blocked.contains(uid)
+        }
+        switch reactionSources[id] {
+        case .actor(let uid): return blocked.contains(uid)
+        case .summary(let reactions):
+            return !reactions.isEmpty
+                && reactions.allSatisfy { $0.excludingReactors(blocked) == nil }
+        case nil: return false
+        }
+    }
+
+    private func captureActivitySources() {
+        guard builder.display.hideBlockedGroupMessages else { return }
+        for id in mentionTargets {
+            if let message = originalMessage(id) { mentionSenders[id] = message.sender.uid }
+        }
+        for id in reactionTargets {
+            if let message = originalMessage(id), !message.reactions.isEmpty {
+                reactionSources[id] = .summary(message.reactions)
+            }
+        }
+    }
     private var visitedReactionTargets: Set<MessageID> = []
     private var reactionReadThrough: String?
     private var reactionDwellTasks: [MessageID: Task<Void, Never>] = [:]
@@ -201,6 +339,7 @@ final class ConversationTimelineModel: ObservableObject {
         messageStore: ConversationMessageStore, threadID: String? = nil,
         calendar: Calendar = .autoupdatingCurrent,
         capturedReplyRedactedIDs: Set<MessageID> = [],
+        allowsMessageFolding: Bool = true,
         historyCache: AccountHistoryCache? = nil,
         canFetchHistory: @escaping @MainActor () -> Bool = { true },
         canRetryHistory: @escaping @MainActor () -> Bool = { true },
@@ -234,6 +373,7 @@ final class ConversationTimelineModel: ObservableObject {
         self.markRead = markRead
         self.fetchReadReceipt = fetchReadReceipt
         self.isGroupChat = isGroupChat
+        displayOptions = allowsMessageFolding ? [:] : nil
         self.fetchUnreadMentions = fetchUnreadMentions
         self.fetchUnreadReactions = fetchUnreadReactions
         self.acknowledgeReactions = acknowledgeReactions
@@ -394,6 +534,7 @@ final class ConversationTimelineModel: ObservableObject {
         let location =
             switch position {
             case .liveEdge: "latest"
+            case .resume: "resume"
             case .message(let id): "message target=\(AppDiagnostics.message(id))"
             case .unread(let after): "unread after=\(AppDiagnostics.message(after))"
             }
@@ -411,7 +552,7 @@ final class ConversationTimelineModel: ObservableObject {
             } else {
                 lastInitialPosition = position
                 switch position {
-                case .message(let id): await jumpToMessage(id)
+                case .message(let id), .resume(let id): await jumpToMessage(id)
                 case .unread(.some(let id)): await jumpToMessage(id, atReadBoundary: true)
                 case .liveEdge, .unread(nil): await jumpToLiveEdge(animated: false)
                 }
@@ -447,6 +588,12 @@ final class ConversationTimelineModel: ObservableObject {
     }
 
     func close(acknowledgingActivity: Bool = false) {
+        if displayOptions?.isEmpty == false {
+            displayOptions?.removeAll()
+            // Reopening can reuse the same history window; rebuild its projection
+            // once so no expansion from the previous visit survives.
+            lastEntries = nil
+        }
         let shouldAcknowledge =
             acknowledgingActivity && reactionSessionEntered
             && !accountWasReset && !window.isSaved && canFetchHistory()
@@ -506,7 +653,7 @@ final class ConversationTimelineModel: ObservableObject {
             do {
                 let origin: CachedHistoryPosition
                 switch position {
-                case .message(let id), .unread(.some(let id)): origin = .around(id)
+                case .message(let id), .resume(let id), .unread(.some(let id)): origin = .around(id)
                 case .liveEdge, .unread(nil): origin = .latest
                 }
                 let preferLatestWhenMissing: Bool
@@ -524,6 +671,11 @@ final class ConversationTimelineModel: ObservableObject {
                             ignoringPath || self.canFetchHistory(),
                             self.isUnverifiedLatestSeed(page),
                             after.map({ !self.savedPage(page, contains: $0) }) ?? true
+                        {
+                            return
+                        }
+                        if case .resume(let id) = position, ignoringPath || self.canFetchHistory(),
+                            !self.savedPage(page, contains: id)
                         {
                             return
                         }
@@ -545,6 +697,12 @@ final class ConversationTimelineModel: ObservableObject {
                 if case .unread(let after) = position {
                     try await loadUnreadEntry(
                         after: after, generation: requestGeneration, ignoringPath: ignoringPath)
+                    return
+                }
+                if case .resume(let id) = position {
+                    try await loadMessageEntry(
+                        id: id, generation: requestGeneration, ignoringPath: ignoringPath,
+                        restoring: true)
                     return
                 }
                 if case .message(let id) = position {
@@ -672,7 +830,7 @@ final class ConversationTimelineModel: ObservableObject {
         if page?.context?.verifiedEmpty == true { state.olderBoundaryIsKnownStart = true }
         // The disk-read journal uses the new section's position, not the old viewport.
         switch position {
-        case .message:
+        case .message, .resume:
             state.live.followsLatest = false
         case .unread(let after):
             state.live.followsLatest =
@@ -693,6 +851,10 @@ final class ConversationTimelineModel: ObservableObject {
         state.missingOfflineMessage = nil
         let scroll: TimelineScrollIntent?
         switch position {
+        case .resume(let id):
+            scroll =
+                readingAnchor(id).map { .reveal($0, animated: false, highlight: false) }
+                ?? .bottom(animated: false)
         case .message(let id):
             if let target = rowID(forServerID: id) {
                 scroll = .reveal(target, animated: false, highlight: true)
@@ -726,7 +888,7 @@ final class ConversationTimelineModel: ObservableObject {
             !window.messages[index].isDeleted, !deletedIDs.contains(id)
         else { return nil }
         return window.messages.dropFirst(index + 1).first {
-            !$0.isDeleted && !deletedIDs.contains($0.id)
+            !$0.isDeleted && !$0.isThreadNotice && !deletedIDs.contains($0.id)
         }?.id
     }
 
@@ -736,10 +898,13 @@ final class ConversationTimelineModel: ObservableObject {
     }
 
     private func savedPage(_ page: CachedHistoryPage, contains target: MessageID) -> Bool {
-        guard !page.targetMissing, !deletedIDs.contains(target) else { return false }
+        guard !page.targetMissing else { return false }
         let hidesMembership = savedPolicyHidesMembership(page)
         return page.messages.contains {
-            $0.id == target && !$0.isDeleted && acceptsSaved($0, hidingMembership: hidesMembership)
+            $0.id == target
+                && ((!$0.isDeleted && !deletedIDs.contains(target))
+                    || ($0.threadInfo?.replyCount ?? 0) > 0)
+                && acceptsSaved($0, hidingMembership: hidesMembership)
         }
     }
 
@@ -760,10 +925,20 @@ final class ConversationTimelineModel: ObservableObject {
         }
     }
 
+    private func readingAnchor(_ id: MessageID) -> TimelineRowID? {
+        func visible(_ message: MessageResponse) -> Bool {
+            !message.isDeleted && !message.isThreadNotice && !deletedIDs.contains(message.id)
+        }
+        let next = window.messages.first { $0.id >= id && visible($0) }
+        guard let target = next ?? window.messages.last(where: visible) else { return nil }
+        return .message(target.timelineStableKey)
+    }
+
     /// Notifications and links can outlive their target. An unavailable anchor is
     /// not an empty conversation: open latest history and retain the missing-target banner.
     private func loadMessageEntry(
-        id: MessageID, generation requestGeneration: Int, ignoringPath: Bool
+        id: MessageID, generation requestGeneration: Int, ignoringPath: Bool,
+        restoring: Bool = false
     ) async throws {
         var needsLatest = false
         do {
@@ -772,6 +947,12 @@ final class ConversationTimelineModel: ObservableObject {
                 generation: requestGeneration, ignoringPath: ignoringPath,
                 requiredMessageID: window.isSaved ? id : nil
             ) {}
+            if restoring, let target = readingAnchor(id) {
+                state.content = .ready
+                state.live.followsLatest = false
+                publish(position: .reveal(target, animated: false, highlight: false), reset: true)
+                return
+            }
             needsLatest = window.messages.isEmpty || isActivityTargetDeleted(id)
         } catch is MessageNotFound {
             needsLatest = true
@@ -794,7 +975,7 @@ final class ConversationTimelineModel: ObservableObject {
         if !needsLatest, let rowID = rowID(forServerID: id) {
             publish(position: .reveal(rowID, animated: false, highlight: true), reset: true)
         } else {
-            state.repositionFailure = .message(id)
+            if !restoring { state.repositionFailure = .message(id) }
             publish(position: .bottom(animated: false), reset: true)
         }
     }
@@ -844,15 +1025,18 @@ final class ConversationTimelineModel: ObservableObject {
             // Cursor presence affects seeking, not whether its read progress is known.
             var cursors: Set<MessageID> = []
             // An around page can end exactly at the read boundary.
-            while window.messages.last?.id == lastReadID, let cursor = window.newerCursor {
+            while window.messages.last(where: { !$0.isThreadNotice })?.id == lastReadID,
+                let cursor = window.newerCursor
+            {
                 guard cursors.insert(cursor).inserted else { throw UnreadEntryError.stalledCursor }
                 try await fetchSnapshot(
                     query: .init(after: cursor, max: Self.pageSize, threadID: threadID),
                     mode: .page(.newer), generation: requestGeneration, ignoringPath: ignoringPath
                 ) {}
             }
-            if let index = window.index(ofServerID: lastReadID), index + 1 < window.messages.count {
-                unreadBeforeMessageID = window.messages[index + 1].id
+            if let index = window.index(ofServerID: lastReadID) {
+                unreadBeforeMessageID =
+                    window.messages.dropFirst(index + 1).first { !$0.isThreadNotice }?.id
             }
         } else {
             // No oldest-query exists. Follow opaque older cursors rather than inventing a
@@ -865,7 +1049,7 @@ final class ConversationTimelineModel: ObservableObject {
                     mode: .seekOlder, generation: requestGeneration, ignoringPath: ignoringPath
                 ) {}
             }
-            unreadBeforeMessageID = window.messages.first?.id
+            unreadBeforeMessageID = window.messages.first { !$0.isThreadNotice }?.id
         }
         traceRead(
             "unread boundary=\(AppDiagnostics.message(unreadBeforeMessageID)) rows=\(window.messages.count)"
@@ -889,6 +1073,7 @@ final class ConversationTimelineModel: ObservableObject {
         self.lastReadMessageID = lastReadMessageID
         if state.live.unreadCount != count { state.live.unreadCount = count }
         if let lastReadMessageID { advanceReadWatermark(to: lastReadMessageID) }
+        synchronizeViewportPresentation()
         updateReadCandidate()
     }
 
@@ -898,6 +1083,8 @@ final class ConversationTimelineModel: ObservableObject {
         readWatermarkRevision &+= 1
         readWatermark = id
         lastReadMessageID = id
+        unreadProgress = .init()
+        synchronizeViewportPresentation()
         discardPendingRead()
         recordedReadTarget = nil
         suspendReadViewport()
@@ -945,17 +1132,24 @@ final class ConversationTimelineModel: ObservableObject {
         guard readPresentationAvailable != available else { return }
         readPresentationAvailable = available
         suspendReadViewport()
-        if available, readTrackingActive { requestReadViewportMeasurement() }
+        if available, readTrackingActive {
+            requestReadViewportMeasurement()
+            completeReactionViewing()
+        }
     }
 
     func suspendReadViewport() {
+        savePosition()
         lastViewport.allowsReadTracking = false
+        cancelReactionDwell()
         cancelReadDwell()
     }
 
     /// Returning to the list or replacing the current scope can flush a previously seen end.
     func leaveReadScope() {
+        savePosition()
         setReadTrackingActive(false)
+        dropInvalidPendingRead()
         if let pendingRead, isPendingReadEligible(pendingRead),
             leavingRead.map({ pendingRead.id > $0.id }) ?? true
         {
@@ -993,7 +1187,6 @@ final class ConversationTimelineModel: ObservableObject {
         reactionMessageID: MessageID? = nil
     ) {
         if let reactionMessageID {
-            visitedReactionTargets.remove(reactionMessageID)
             reactionDwellTasks.removeValue(forKey: reactionMessageID)?.cancel()
         }
         if mentions, isGroupChat, fetchUnreadMentions != nil {
@@ -1039,7 +1232,7 @@ final class ConversationTimelineModel: ObservableObject {
                     else {
                         return
                     }
-                    mentionTargets.formUnion(
+                    mentionTargets = Set(
                         response.messageIds.lazy.filter {
                             !self.dismissedMentionTargets.contains($0)
                                 && !self.isActivityTargetDeleted($0)
@@ -1082,6 +1275,11 @@ final class ConversationTimelineModel: ObservableObject {
                     else {
                         return
                     }
+                    if reactionReadThrough == nil {
+                        // Reconnect replaces the old snapshot only when its replacement is ready.
+                        reactionTargets.removeAll()
+                        cancelReactionDwell()
+                    }
                     // A delta can contain a newer reaction on an already visited message.
                     for id in response.messageIds {
                         visitedReactionTargets.remove(id)
@@ -1093,6 +1291,7 @@ final class ConversationTimelineModel: ObservableObject {
                         }
                     }
                     reactionReadThrough = response.readThrough
+                    captureActivitySources()
                     publishActivityCounts()
                     updateReactionDwell()
                     if !reactionsDirty { reactionsChanged = false }
@@ -1110,7 +1309,8 @@ final class ConversationTimelineModel: ObservableObject {
     private func completeReactionViewing() {
         guard canTrackServerActivity, reactionSessionEntered, !reactionsDirty, !reactionsChanged,
             reactionTask == nil, reactionAckTask == nil, leaveReactionTask == nil,
-            reactionTargets.isEmpty, !visitedReactionTargets.isEmpty,
+            readPresentationAvailable, unreadReactionJumpCount == 0,
+            !visitedReactionTargets.isEmpty,
             let boundary = reactionReadThrough, let acknowledgeReactions
         else { return }
         let revision = activityRevision
@@ -1148,7 +1348,9 @@ final class ConversationTimelineModel: ObservableObject {
     }
 
     private var visibleReactionTargets: Set<MessageID> {
-        guard canTrackServerActivity, state.content == .ready, pendingScroll == nil,
+        // Like the web client, time visible reactions independently of the message read cursor.
+        guard canTrackServerActivity, readPresentationAvailable, windowVisible,
+            state.content == .ready, pendingScroll == nil,
             viewportRevision == snapshotRevision, lastViewport.isValid(forRowCount: rows.count)
         else { return [] }
         return reactionTargets.intersection(lastViewport.visibleReactionMessageIDs)
@@ -1176,6 +1378,7 @@ final class ConversationTimelineModel: ObservableObject {
         reactionDwellTasks.removeValue(forKey: id)?.cancel()
         visitedReactionTargets.insert(id)
         reactionTargets.remove(id)
+        reactionSources[id] = nil
         publishActivityCounts()
         completeReactionViewing()
     }
@@ -1200,6 +1403,8 @@ final class ConversationTimelineModel: ObservableObject {
         reactionsChanged = false
         mentionTargets.removeAll()
         dismissedMentionTargets.removeAll()
+        mentionSenders.removeAll()
+        reactionSources.removeAll()
         reactionTargets.removeAll()
         visitedReactionTargets.removeAll()
         reactionReadThrough = nil
@@ -1214,8 +1419,15 @@ final class ConversationTimelineModel: ObservableObject {
     }
 
     private func publishActivityCounts() {
-        unreadMentionJumpCount = mentionTargets.count
-        unreadReactionJumpCount = reactionTargets.count
+        let mentions =
+            builder.display.hideBlockedGroupMessages
+            ? mentionTargets.count { !isHiddenActivity($0, mention: true) } : mentionTargets.count
+        let reactions =
+            builder.display.hideBlockedGroupMessages
+            ? reactionTargets.count { !isHiddenActivity($0, mention: false) }
+            : reactionTargets.count
+        if unreadMentionJumpCount != mentions { unreadMentionJumpCount = mentions }
+        if unreadReactionJumpCount != reactions { unreadReactionJumpCount = reactions }
     }
 
     private func removeActivityTargets(_ ids: Set<MessageID>) {
@@ -1224,8 +1436,8 @@ final class ConversationTimelineModel: ObservableObject {
         visitedReactionTargets.formUnion(reactionTargets.intersection(ids))
         reactionTargets.subtract(ids)
         for id in ids { reactionDwellTasks.removeValue(forKey: id)?.cancel() }
-        completeReactionViewing()
         publishActivityCounts()
+        completeReactionViewing()
     }
 
     /// Ordinary cursor reads dismiss mentions; reactions are independent viewport reads.
@@ -1249,7 +1461,9 @@ final class ConversationTimelineModel: ObservableObject {
         defer { activityJumpInProgress = false }
         let revision = activityRevision
         while canTrackServerActivity, revision == activityRevision,
-            let id = (mention ? mentionTargets : reactionTargets).min()
+            let id = (mention ? mentionTargets : reactionTargets).lazy.filter({
+                !self.isHiddenActivity($0, mention: mention)
+            }).min()
         {
             let outcome = await jumpToMessage(id, atReactions: !mention)
             guard canTrackServerActivity, revision == activityRevision else { return }
@@ -1263,6 +1477,7 @@ final class ConversationTimelineModel: ObservableObject {
                     dismissReactionTarget(id)
                 }
             case .reached:
+                if isHiddenActivity(id, mention: mention) { continue }
                 if mention {
                     dismissedMentionTargets.insert(id)
                     mentionTargets.remove(id)
@@ -1304,7 +1519,8 @@ final class ConversationTimelineModel: ObservableObject {
     }
 
     private func isEligibleReadTarget(_ message: MessageResponse) -> Bool {
-        message.id != threadRootID && !message.isDeleted && !deletedIDs.contains(message.id)
+        message.id != threadRootID && !message.isThreadNotice && !message.isDeleted
+            && !deletedIDs.contains(message.id)
             && !messageStore.deletedMessageIDs(chatID: chatID).contains(message.id)
             && acceptsServer(message) && source.isPublishedReadTarget(message)
     }
@@ -1330,7 +1546,13 @@ final class ConversationTimelineModel: ObservableObject {
     private func dropInvalidPendingRead() {
         if let pendingRead, !isPendingReadEligible(pendingRead) {
             self.pendingRead = nil
-            cancelReadDwell()
+            if deletedIDs.contains(pendingRead.id), let prior = unreadProgress.through,
+                let observed = originalMessage(prior), isPendingReadEligible(observed)
+            {
+                self.pendingRead = observed
+            } else {
+                cancelReadDwell()
+            }
         }
         if let leavingRead, !isPendingReadEligible(leavingRead) {
             self.leavingRead = nil
@@ -1346,23 +1568,33 @@ final class ConversationTimelineModel: ObservableObject {
         if !lastViewport.visibleMessageEndIDs.isEmpty,
             let first = lastViewport.firstVisibleIndex, let last = lastViewport.lastVisibleIndex
         {
-            var ends = lastViewport.visibleMessageEndIDs.reversed().makeIterator()
+            var ends = lastViewport.visibleMessageEndIDs.makeIterator()
             var nextEnd = ends.next()
-            for index in (first...last).reversed() {
+            for index in first...last {
                 guard let end = nextEnd else { break }
                 guard case .message(let row) = rows[index], let message = row.entry.remoteMessage,
                     message.id == end
                 else { continue }
                 nextEnd = ends.next()
-                if visibleEnd.map({ end > $0.id }) ?? true, isPendingReadEligible(message) {
+                if isPendingReadEligible(message) {
+                    unreadProgress.observe(end)
                     visibleEnd = message
                 }
             }
         }
         if let visibleEnd, pendingRead.map({ visibleEnd.id > $0.id }) ?? true {
             pendingRead = visibleEnd
+            unreadProgress.update(
+                window, revision: snapshotRevision, root: threadRootID, deleted: deletedIDs)
+            synchronizeViewportPresentation()
         }
         guard pendingRead != nil else { return }
+        if jumpUnreadCount >= 1000, unreadProgress.needsFlush(after: lastReadMessageID) {
+            cancelReadDwell()
+            readDwellComplete = true
+            sendPendingRead()
+            return
+        }
         // The newest message's end is the read edge, even if reactions, padding,
         // or unconfirmed outgoing rows extend the native scroll view further.
         if let visibleEnd, window.isAtLiveEdge, !membershipRefreshRequired,
@@ -1413,6 +1645,7 @@ final class ConversationTimelineModel: ObservableObject {
             }
             guard let target else { return }
             inFlightReadTarget = target.id
+            unreadProgress.submitted(target.id)
             dropInvalidPendingRead()
             let watermarkRevision = readWatermarkRevision
             do {
@@ -1628,8 +1861,9 @@ final class ConversationTimelineModel: ObservableObject {
                 }
             }
             let hidingMembership = savedPolicyHidesMembership(page)
-            window.replace(with: .init(messages: page.messages, olderCursor: page.syncOlderCursor))
-            {
+            let recovered = ListMessagesResponse(
+                messages: page.messages, olderCursor: page.syncOlderCursor)
+            window.replace(with: recovered) {
                 self.acceptsSaved($0, hidingMembership: hidingMembership)
             }
             savedBounds = nil
@@ -1640,6 +1874,7 @@ final class ConversationTimelineModel: ObservableObject {
             state.newerSaved = nil
             state.olderBoundaryIsKnownStart = page.syncOlderCursor == nil
             for event in journal { reduce(event, replay: true) }
+            targetChanges.send(.recovered(recovered, query: liveEdgeQuery, window: window))
             // Arrivals are now in the ordered cache or the journal, not the saved overlay.
             deferredCreates.removeAll()
             if needsServerUnreadSeek, case .unread(let after) = lastInitialPosition {
@@ -1730,8 +1965,11 @@ final class ConversationTimelineModel: ObservableObject {
 
     private func recoveryAnchor(saved: Bool) -> MessageID? {
         if (saved || window.isAtLiveEdge) && state.live.followsLatest { return nil }
-        if saved, pendingScroll != nil, case .message(let id) = lastInitialPosition {
-            return id
+        if saved, pendingScroll != nil {
+            switch lastInitialPosition {
+            case .message(let id), .resume(let id): return id
+            default: break
+            }
         }
         return visibleRemoteAnchor
     }
@@ -1808,6 +2046,20 @@ final class ConversationTimelineModel: ObservableObject {
         if initialTask != nil || recoveryTask != nil { invalidateRequests() }
     }
 
+    func toggleDisplayOption(
+        for key: ConversationMessageStableKey, _ option: TimelineMessageDisplayOption
+    ) {
+        guard displayOptions != nil, rows.contains(where: { $0.stableMessageKey == key }) else {
+            return
+        }
+        userScrollBegan()
+        displayOptions?[key, default: .init()].toggle(option)
+        if displayOptions?[key] == TimelineMessageDisplayOptions() {
+            displayOptions?.removeValue(forKey: key)
+        }
+        publish(reset: true)
+    }
+
     func userScrollBegan() {
         cancelReadDwell()
         if window.isSaved {
@@ -1840,6 +2092,8 @@ final class ConversationTimelineModel: ObservableObject {
     func canSelectMessage(_ message: MessageResponse) -> Bool {
         message.chatId == chatID && !message.isDeleted && message.messageType != .system
             && !deletedIDs.contains(message.id)
+            && (!builder.display.hidesGroupMessage(message)
+                || expandedBlockedIDs.contains(message.id))
     }
 
     func updateSelectionRange(
@@ -1983,6 +2237,7 @@ final class ConversationTimelineModel: ObservableObject {
         guard revision == snapshotRevision, viewport.isValid(forRowCount: rows.count) else {
             return
         }
+        if isGroupChat && threadID == nil && reason == .user { self.viewport.noteScroll() }
         canReuseLatestWindowAfterPendingChange = false
         let previousAnchorID = visibleAnchorID
         if !viewport.allowsReadTracking
@@ -2025,8 +2280,23 @@ final class ConversationTimelineModel: ObservableObject {
         }
         // A settled unread/reply reveal can reach the live bottom without a gesture.
         // Do not resume following while a pending navigation still owns the viewport.
-        if pinned, isAtLiveEdge, pendingScroll == nil { nextLive.followsLatest = true }
+        if viewport.distanceToBottom <= 1, isAtLiveEdge, pendingScroll == nil, canFollow {
+            nextLive.followsLatest = true
+        }
         if nextLive != state.live { state.live = nextLive }
+        if readingPreferences?.values.resumeLastPosition == true, readTrackingActive,
+            readPresentationAvailable, viewport.allowsReadTracking, pendingScroll == nil,
+            state.content == .ready
+        {
+            if nextLive.followsLatest, canObserveReadViewport,
+                let last = viewport.visibleMessageEndIDs.last,
+                let message = originalMessage(last), isEligibleReadTarget(message)
+            {
+                observePosition(last)
+            } else if reason == .user, let anchor = visibleAnchorID {
+                observePosition(anchor)
+            }
+        }
         updateReadCandidate()
         guard state.content == .ready, recoveryTask == nil else { return }
         if reason == .user {
@@ -2066,7 +2336,7 @@ final class ConversationTimelineModel: ObservableObject {
     func jumpTowardLatest() async {
         guard state.content == .ready else { return }
         if !window.isSaved, threadID == nil, jumpUnreadCount > 0,
-            let lastReadMessageID, !isAtOrBeyondReadBoundary
+            let lastReadMessageID = localBoundary, !isAtOrBeyondReadBoundary
         {
             await jumpToMessage(lastReadMessageID, atReadBoundary: true)
         } else {
@@ -2075,7 +2345,9 @@ final class ConversationTimelineModel: ObservableObject {
     }
 
     private var isAtOrBeyondReadBoundary: Bool {
-        guard let lastReadMessageID, let visibleID = lastViewport.visibleMessageIDs.last else {
+        guard let lastReadMessageID = localBoundary,
+            let visibleID = lastViewport.visibleMessageIDs.last
+        else {
             return false
         }
         return visibleID >= lastReadMessageID
@@ -2145,7 +2417,9 @@ final class ConversationTimelineModel: ObservableObject {
         state.repositionFailure = nil
         state.missingOfflineMessage = nil
         state.content = .ready
-        if isActivityTargetDeleted(id) {
+        if isActivityTargetDeleted(id)
+            && (atReadBoundary || atReactions || rowID(forServerID: id) == nil)
+        {
             if !canFetchHistory() {
                 state.missingOfflineMessage = id
             } else {
@@ -2155,8 +2429,8 @@ final class ConversationTimelineModel: ObservableObject {
         }
         if let rowID = rowID(forServerID: id) {
             state.live.followsLatest = false
-            requestScroll(
-                atReadBoundary
+            publish(
+                position: atReadBoundary
                     ? .readBoundary(rowID, animated: true)
                     : atReactions
                         ? .reaction(rowID, animated: true, highlight: true)
@@ -2474,6 +2748,11 @@ final class ConversationTimelineModel: ObservableObject {
             preHistoryAcknowledgementKeys.removeAll()
             for event in events { reduce(event, replay: true) }
             absorbDeferredCreates()
+            switch mode {
+            case .membershipRange: break
+            case .replace, .page, .seekOlder:
+                targetChanges.send(.recovered(page, query: query, window: window))
+            }
             historyCacheRevision = cacheRevision
             historyPrivacyStamp = historyCache?.privacyStamp(chatID: chatID)
             state.history = .server
@@ -2658,6 +2937,17 @@ final class ConversationTimelineModel: ObservableObject {
                 preHistoryAcknowledgementKeys.insert(message.timelineStableKey)
             }
             let appended = reduce(event, replay: false)
+            if case .message(let message) = event, !window.isAtLiveEdge,
+                unreadProgress.through != nil, isEligibleReadTarget(message)
+            {
+                unreadProgress.includeArrival(message.id)
+            }
+            if appended, !canFollow { state.live.followsLatest = false }
+            switch event {
+            case .message, .messageUpdated, .messageDeleted, .messagesBulkDeleted:
+                targetChanges.send(.live(event))
+            default: break
+            }
             publish(
                 animateFollowing: !isBeforeInitialHistory && appended && state.live.followsLatest)
         }
@@ -2715,6 +3005,7 @@ final class ConversationTimelineModel: ObservableObject {
                 return addedAtSavedTail
             }
             let content = deletedIDs.contains(message.id) ? message.redactedForDeletion() : message
+            if content.threadInfo != nil { reconcileDiscussions(root: content) }
             let message = content.redactingReplyPreview(messageIDs: deletedIDs)
             if !isBeforeInitialHistory, window.insertWithinRange(message) { return false }
             if window.isSaved, !showsSavedPeer,
@@ -2732,6 +3023,7 @@ final class ConversationTimelineModel: ObservableObject {
             return outcome == .appended || addedAtSavedTail
         case .messageUpdated(let message):
             guard accepts(message) else { return false }
+            reconcileDiscussions(root: message)
             mutateKnown(message) { existing in
                 let updated =
                     (existing.isDeleted || deletedIDs.contains(message.id))
@@ -2743,16 +3035,30 @@ final class ConversationTimelineModel: ObservableObject {
         case .messagesBulkDeleted(let payload):
             let ids = Set(payload.messageIds)
             deletedIDs.formUnion(ids)
+            unreadProgress.recall(ids)
             removeActivityTargets(ids)
             mutateRecords { message in
-                let redacted = ids.contains(message.id) ? message.redactedForDeletion() : message
+                if message.isThreadNotice, let root = message.systemLinks?.messageId,
+                    ids.contains(root)
+                {
+                    return message.updatingThreadTarget(nil)
+                }
+                let redacted =
+                    ids.contains(message.id)
+                    ? message.redactedForDeletion().replacingThreadReplyCount(0) : message
                 return redacted.redactingReplyPreview(messageIDs: ids)
             }
         case .reactionUpdated(let payload):
             mutateServerID(payload.messageId) { $0.replacingReactions(payload.reactions) }
+            if builder.display.hideBlockedGroupMessages, reactionTargets.contains(payload.messageId)
+            {
+                reactionSources[payload.messageId] = .summary(payload.reactions)
+                publishActivityCounts()
+            }
         case .threadUpdate(let payload):
             if let rootID = MessageID(payload.threadRootId) {
                 mutateServerID(rootID) { $0.replacingThreadReplyCount(payload.replyCount) }
+                if payload.replyCount == 0 { updateDiscussionTargets(rootID: rootID, preview: nil) }
             }
         case .pong, .chatArchiveStateChanged, .presenceUpdate, .presenceSnapshot,
             .threadMembershipChanged, .readReceiptChanged, .notification,
@@ -2763,17 +3069,48 @@ final class ConversationTimelineModel: ObservableObject {
             .conversationStatesError, .conversationReadStateChanged, .unreadSyncHello,
             .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
             .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed,
+            .threadDiscoverySnapshot,
             .pinAdded, .threadPinAdded, .pinRemoved, .threadPinRemoved, .stickerPackOrderUpdated,
+            .stickerPackChanged, .inviteJoinRequestsChanged,
             .friendRequestReceived, .friendRequestResolved, .friendshipRemoved, .unknown:
             break
         }
         return false
     }
 
+    private func reconcileDiscussions(root: MessageResponse) {
+        guard isGroupChat, threadID == nil, root.replyRootId == nil, root.messageType != .system
+        else { return }
+        let preview = root.threadInfo == nil ? nil : root.replyPreview
+        updateDiscussionTargets(
+            rootID: root.id,
+            preview: deletedIDs.contains(root.id) ? preview?.redactedForDeletion() : preview)
+    }
+
+    private func updateDiscussionTargets(rootID: MessageID, preview: MessagePreview?) {
+        guard isGroupChat, threadID == nil else { return }
+        for index in window.messages.indices {
+            let message = window.messages[index]
+            if message.isThreadNotice, message.systemLinks?.messageId == rootID,
+                message.threadTargetPreview != preview
+            {
+                window.upsert(message.updatingThreadTarget(preview))
+            }
+        }
+        for (key, message) in deferredCreates
+        where message.isThreadNotice
+            && message.systemLinks?.messageId == rootID && message.threadTargetPreview != preview
+        {
+            deferredCreates[key] = message.updatingThreadTarget(preview)
+        }
+    }
+
     private func recordDeletion(_ message: MessageResponse) {
         deletedIDs.insert(message.id)
+        unreadProgress.recall([message.id])
         removeActivityTargets([message.id])
         if accepts(message) { mutateKnown(message) { _ in message.redactedForDeletion() } }
+        reconcileDiscussions(root: message)
         redactDeletedPreviews([message.id])
     }
 
@@ -2916,10 +3253,28 @@ final class ConversationTimelineModel: ObservableObject {
         return liveEdgeQuery
     }
     private func rowID(forServerID id: MessageID) -> TimelineRowID? {
-        guard !deletedIDs.contains(id) else { return nil }
-        if let index = window.index(ofServerID: id), !window.messages[index].isDeleted {
-            return .message(window.messages[index].timelineStableKey)
+        if let index = window.index(ofServerID: id) {
+            let message = window.messages[index]
+            if (message.threadInfo?.replyCount ?? 0) > 0 {
+                return .message(message.timelineStableKey)
+            }
+            guard !deletedIDs.contains(id), !message.isDeleted else { return nil }
+            if message.isThreadNotice {
+                // A jump to any event in a card must address its displayed row,
+                // even before the replacement page has published its rows.
+                var first = index
+                while first > 0, unreadBeforeMessageID != window.messages[first].id,
+                    window.messages[first - 1].isThreadNotice,
+                    builder.calendar.isDate(
+                        message.createdAt, inSameDayAs: window.messages[first - 1].createdAt)
+                {
+                    first -= 1
+                }
+                return .message(window.messages[first].timelineStableKey)
+            }
+            return .message(message.timelineStableKey)
         }
+        guard !deletedIDs.contains(id) else { return nil }
         if window.isSaved, !savedPeerTailKeys.isEmpty,
             let message = deferredCreates.first(where: {
                 $0.value.id == id && !$0.value.isDeleted && savedPeerTailKeys.contains($0.key)
@@ -2934,27 +3289,49 @@ final class ConversationTimelineModel: ObservableObject {
         animateFollowing: Bool = false, position: TimelineScrollIntent? = nil, reset: Bool = false
     ) {
         defer { synchronizeViewportPresentation() }
-        let pendingLiveCount = window.isSaved ? 0 : deferredCreates.count
+        let pendingLiveCount =
+            window.isSaved
+            ? 0
+            : deferredCreates.values.reduce(0) {
+                $0 + ($1.isThreadNotice ? 0 : 1)
+            }
         if state.live.pendingLiveCount != pendingLiveCount {
             state.live.pendingLiveCount = pendingLiveCount
         }
         let entries = timelineEntries()
         scheduleLinkPreviewExpiry(in: entries)
-        let changed = entries != lastEntries || reset
+        var changed = entries != lastEntries || reset
+        if case .reveal(.message(let key), _, true) = position,
+            displayOptions != nil, displayOptions?[key]?.textExpanded != true
+        {
+            displayOptions?[key, default: .init()].textExpanded = true
+            changed = true
+        }
         if changed {
             // Keep tombstones in the window for pagination and acknowledgement
             // reconciliation, but exclude them before grouping and separators.
             let visibleEntries = entries.filter { entry in
                 guard let message = entry.remoteMessage else { return true }
+                if message.replyRootId == nil, (message.threadInfo?.replyCount ?? 0) > 0 {
+                    return true
+                }
                 return !message.isDeleted && !deletedIDs.contains(message.id)
             }
-            let newRows = builder.build(
+            let built = builder.build(
                 visibleEntries, unreadBeforeMessageID: unreadBeforeMessageID,
                 readReceiptID: readReceiptID, rootReadReceiptID: rootReadReceiptID,
-                threadID: threadID)
+                threadID: threadID, displayOptions: displayOptions)
+            let newRows = builder.projectingBlockedGroups(
+                built, expanded: expandedBlockedIDs, threadID: threadID)
             if newRows != rows { rows = newRows }
+            if builder.display.hideBlockedGroupMessages {
+                captureActivitySources()
+                publishActivityCounts()
+            }
             lastEntries = entries
             snapshotRevision &+= 1
+            unreadProgress.update(
+                window, revision: snapshotRevision, root: threadRootID, deleted: deletedIDs)
             viewportRevision = nil
             state.olderEdgeIsVisible = false
             if selectionRange.direction != nil {
@@ -3032,6 +3409,17 @@ final class ConversationTimelineModel: ObservableObject {
             var content =
                 !message.isDeleted && deletedIDs.contains(message.id)
                 ? message.redactedForDeletion() : message
+            if builder.display.hideBlockedGroupMessages, !content.reactions.isEmpty,
+                let blocked = builder.display.blockedGroupUsers, !blocked.isEmpty
+            {
+                content = content.replacingReactions(
+                    content.reactions.compactMap { $0.excludingReactors(blocked) })
+            }
+            if let preview = content.threadTargetPreview, deletedIDs.contains(preview.id),
+                !preview.isDeleted
+            {
+                content = content.updatingThreadTarget(preview.redactedForDeletion())
+            }
             if hidesMembership, content.replyToMessage?.systemKind?.isMembership == true {
                 content = content.removingReplyPreview()
             }
@@ -3052,6 +3440,30 @@ final class ConversationTimelineModel: ObservableObject {
         return entries
     }
 
+    private func projectedScroll(_ intent: TimelineScrollIntent) -> TimelineScrollIntent {
+        guard builder.display.hideBlockedGroupMessages else { return intent }
+        let target: TimelineRowID
+        switch intent {
+        case .bottom: return intent
+        case .reveal(let id, _, _), .reaction(let id, _, _), .readBoundary(let id, _): target = id
+        }
+        guard case .message(let key) = target, let index = window.index(of: key) else {
+            return intent
+        }
+        let id = window.messages[index].id
+        for case .message(let row) in rows {
+            guard let run = row.blockedGroup, !run.expanded, run.ids.contains(id) else { continue }
+            let prompt = TimelineRow.message(row).id
+            switch intent {
+            case .reveal(_, let animated, let highlight), .reaction(_, let animated, let highlight):
+                return .reveal(prompt, animated: animated, highlight: highlight)
+            case .readBoundary(_, let animated): return .readBoundary(prompt, animated: animated)
+            case .bottom: return intent
+            }
+        }
+        return intent
+    }
+
     private func requestScroll(_ intent: TimelineScrollIntent) {
         issueScroll(intent)
         updates.send(
@@ -3060,6 +3472,7 @@ final class ConversationTimelineModel: ObservableObject {
                 animateFollowing: false, pendingScroll: pendingScroll))
     }
     private func issueScroll(_ intent: TimelineScrollIntent) {
+        let intent = projectedScroll(intent)
         selectionRange.clearDirection()
         rangeScrollReference = nil
         cancelReadDwell()

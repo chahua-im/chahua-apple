@@ -821,6 +821,35 @@ final class LocalPersistenceTests: XCTestCase {
         XCTAssertNil(drafts.first?.draft.replyToMessage?.message)
     }
 
+    func testNoticeFollowsOffWindowRootEditsRecallAndLastReplyRemoval() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ChahuaLocalStore(directory: directory, userID: 17)
+        let epoch = try await store.cacheEpoch()
+        let key = ConversationKey(chatID: "chat")
+        let root = historyMessage(20, key: key).replacingThreadReplyCount(2)
+        let notice = MessageResponse(
+            id: MessageID(22), chatId: key.chatID, clientGeneratedId: "notice",
+            messageType: .system, sender: root.sender, createdAt: root.createdAt,
+            systemKind: .threadRevived,
+            systemLinks: .init(messageId: root.id, threadIntervalDays: 7),
+            threadTargetPreview: root.replyPreview)
+        try await store.cacheHistory(
+            key, query: .init(), response: .init(messages: [notice]), epoch: epoch)
+        try await store.cacheChange(
+            .update(root.replacingMessageText("changed"), key), epoch: epoch)
+        var page = try await store.cachedHistory(key)
+        XCTAssertEqual(page.messages.first?.threadTargetPreview?.message, "changed")
+        try await store.cacheChange(.update(root.redactedForDeletion(), key), epoch: epoch)
+        page = try await store.cachedHistory(key)
+        XCTAssertEqual(page.messages.first?.threadTargetPreview?.isDeleted, true)
+        XCTAssertNil(page.messages.first?.threadTargetPreview?.message)
+        try await store.cacheChange(.delete(chatID: key.chatID, ids: [root.id]), epoch: epoch)
+        page = try await store.cachedHistory(key)
+        XCTAssertEqual(page.messages.map(\.id), [notice.id])
+        XCTAssertNil(page.messages.first?.threadTargetPreview)
+    }
+
     func testSyncBatchWithWrongFromLeavesRowsAndCheckpointUnchanged() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

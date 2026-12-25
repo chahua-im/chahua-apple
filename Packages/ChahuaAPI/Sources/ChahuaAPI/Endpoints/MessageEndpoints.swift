@@ -221,7 +221,8 @@ extension ChahuaClient {
         chatID: String,
         body: CreateMessageBody
     ) async throws -> MessageResponse {
-        try await send(
+        try MessageTextPolicy.validate(body.message)
+        return try await send(
             HTTPRequestSpec.json(
                 .post, ["chats", chatID, "messages"], body: body, capturesRetryAfter: true),
             decoding: MessageResponse.self
@@ -256,7 +257,8 @@ extension ChahuaClient {
         messageID: MessageID,
         body: UpdateMessageBody
     ) async throws -> MessageResponse {
-        try await send(
+        try MessageTextPolicy.validate(body.message)
+        return try await send(
             HTTPRequestSpec.json(
                 .patch, ["chats", chatID, "messages", messageID.description], body: body),
             decoding: MessageResponse.self

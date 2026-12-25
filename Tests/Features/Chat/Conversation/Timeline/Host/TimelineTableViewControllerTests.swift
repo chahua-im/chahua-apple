@@ -830,11 +830,13 @@
                 - controller.composerInset
             XCTAssertGreaterThan(try frame(4).height, usableHeight * 2)
             XCTAssertEqual(
-                try frame(4).midY,
-                scroll.documentVisibleRect.minY + controller.headerInset + usableHeight / 2,
+                try frame(4).minY,
+                scroll.documentVisibleRect.minY + controller.headerInset,
                 accuracy: 1,
-                "Ordinary message reveals retain row centering, even for tall messages.")
+                "An explicit jump opens the long message at its beginning.")
             show(top: try frame(4).midY)
+            // This fixture mounts the table without the parent window observer.
+            model.updateWindowVisibility(visible: true, focused: false)
             model.setReadTrackingActive(true)
             try await Task.sleep(for: .milliseconds(650))
             XCTAssertEqual(model.unreadReactionJumpCount, 2, "A tall body is not a reaction.")

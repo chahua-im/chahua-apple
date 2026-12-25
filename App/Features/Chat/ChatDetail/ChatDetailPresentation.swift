@@ -1,6 +1,17 @@
 import ChahuaAPI
 import SwiftUI
 
+private struct OpenDiscussionKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (ChatListItem, MessageID, MessagePreview?) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var openDiscussion: (@MainActor (ChatListItem, MessageID, MessagePreview?) -> Void)? {
+        get { self[OpenDiscussionKey.self] }
+        set { self[OpenDiscussionKey.self] = newValue }
+    }
+}
+
 /// The shell also observes list state. Keep its row/read/presence publications from
 /// rebuilding the detail tree; the screen's scoped observers still update normally.
 struct ChatDetailPresentation: View {
@@ -52,6 +63,9 @@ struct ChatDetailPresentation: View {
                 hasher.combine(id)
             case .unread(let id)?:
                 hasher.combine(3)
+                hasher.combine(id)
+            case .resume(let id)?:
+                hasher.combine(4)
                 hasher.combine(id)
             }
         }

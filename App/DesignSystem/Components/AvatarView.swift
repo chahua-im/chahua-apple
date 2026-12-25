@@ -5,14 +5,19 @@ struct AvatarView: View {
     let displayName: String
     let diameter: CGFloat
     let isOnline: Bool
+    let onPreview: ((URL) -> Void)?
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
     @Environment(\.displayScale) private var displayScale
 
-    init(url: URL?, displayName: String, diameter: CGFloat = 40, isOnline: Bool = false) {
+    init(
+        url: URL?, displayName: String, diameter: CGFloat = 40, isOnline: Bool = false,
+        onPreview: ((URL) -> Void)? = nil
+    ) {
         self.url = url
         self.displayName = displayName
         self.diameter = diameter
         self.isOnline = isOnline
+        self.onPreview = onPreview
     }
 
     var body: some View {
@@ -26,7 +31,19 @@ struct AvatarView: View {
                     )
                 ) { phase in
                     if case .success(let image) = phase {
-                        image.resizable().scaledToFill()
+                        if let onPreview {
+                            Button {
+                                onPreview(url)
+                            } label: {
+                                image.resizable().scaledToFill()
+                                    .frame(width: scaledDiameter, height: scaledDiameter)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("View group avatar")
+                        } else {
+                            image.resizable().scaledToFill()
+                        }
                     } else {
                         AvatarPlaceholder(displayName: displayName, diameter: scaledDiameter)
                     }
