@@ -257,6 +257,7 @@ struct ChatFloatingHeader<Avatar: View>: View {
     var onBack: (() -> Void)?
     var onClose: (() -> Void)?
     var onOpenInfo: (() -> Void)?
+    var onThreadInfo: (() -> Void)?
     var onSearch: (() -> Void)?
     var isSearchPresented = false
     var notificationChat: ChatListItem?
@@ -305,7 +306,8 @@ struct ChatFloatingHeader<Avatar: View>: View {
                     .frame(minWidth: 0)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if onSearch != nil || (notificationChat != nil && onUpdateNotifications != nil)
-                    || onOpenInfo != nil || onForward != nil || trailingIsControl
+                    || onOpenInfo != nil || onThreadInfo != nil || onForward != nil
+                    || trailingIsControl
                 {
                     wideControls
                         .fixedSize(horizontal: usesDesktopChrome, vertical: false)
@@ -407,6 +409,10 @@ struct ChatFloatingHeader<Avatar: View>: View {
                 .accessibilityIdentifier("chat-inspector-toggle")
             }
             if usesDesktopChrome {
+                if let onThreadInfo {
+                    wideControl("Thread Info", systemImage: "info.circle", action: onThreadInfo)
+                        .accessibilityIdentifier("thread-info-button")
+                }
                 if let onForward {
                     wideControl(
                         "Forward Thread", systemImage: "arrowshape.turn.up.right", action: onForward
@@ -443,10 +449,12 @@ struct ChatFloatingHeader<Avatar: View>: View {
 
     @ViewBuilder
     private var identity: some View {
-        if let onOpenInfo {
-            Button(action: onOpenInfo) { identityLabel }
+        if let open = onOpenInfo ?? onThreadInfo {
+            Button(action: open) { identityLabel }
                 .buttonStyle(.plain)
-                .accessibilityHint("Open chat information")
+                .accessibilityHint(
+                    onOpenInfo == nil ? Text("Thread Info") : Text("Open chat information")
+                )
                 .accessibilityIdentifier("group-info-button")
         } else {
             identityLabel
@@ -493,7 +501,9 @@ struct ChatFloatingHeader<Avatar: View>: View {
         .frame(maxWidth: isWideChatLayout ? .infinity : nil, alignment: .leading)
         .contentShape(Capsule(style: .circular))
         .modifier(
-            ChatGlassSurface(shape: Capsule(style: .circular), isInteractive: onOpenInfo != nil))
+            ChatGlassSurface(
+                shape: Capsule(style: .circular),
+                isInteractive: onOpenInfo != nil || onThreadInfo != nil))
     }
 
     /// Built like `headerControl`: the glass wraps the button rather than sitting inside

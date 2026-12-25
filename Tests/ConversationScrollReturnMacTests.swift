@@ -9,6 +9,30 @@
 
     @MainActor
     final class ConversationScrollReturnMacTests: XCTestCase {
+        func testThreadInfoSharesHeaderWithoutOverlappingSubscription() async throws {
+            try await withShell(width: ChatSplitMetrics.splitThreshold) { shell in
+                _ = try await self.position(shell, page: .chat, messageID: 1050, inset: 12)
+                try self.openThread(in: shell)
+                _ = try await self.settledTable(in: shell, page: .thread)
+                @MainActor func frame(_ id: String) throws -> CGRect {
+                    let control = try XCTUnwrap(
+                        self.findControl(shell.window) {
+                            $0.accessibilityIdentifier?() == id
+                        }, "Missing header control: \(id)")
+                    return try XCTUnwrap(control.accessibilityFrame?())
+                }
+                let inspector = try frame("chat-inspector-toggle")
+                let info = try frame("thread-info-button")
+                let subscription = try frame("thread-subscription-control")
+                XCTAssertFalse(info.isEmpty)
+                XCTAssertFalse(subscription.isEmpty)
+                XCTAssertEqual(info.midY, subscription.midY, accuracy: 1)
+                XCTAssertEqual(info.midY, inspector.midY, accuracy: 1)
+                XCTAssertFalse(info.intersects(subscription))
+                XCTAssertFalse(info.intersects(inspector))
+            }
+        }
+
         func testChatToThreadBackRetainsScrollPosition() async throws {
             try await withShell { shell in
                 let chat = try await self.position(shell, page: .chat, messageID: 1050, inset: 12)
@@ -83,7 +107,9 @@
         // Launch the production shell through its public message-link entry point. In
         // particular, do not replace its conditional thread detail with a test router:
         // that would retain the chat controller and conceal the macOS regression.
-        private func withShell(_ body: (Shell) async throws -> Void) async throws {
+        private func withShell(width: CGFloat = 1000, _ body: (Shell) async throws -> Void)
+            async throws
+        {
             // A display link cannot finish row preparation for an offscreen table.
             let tickSource = TimelineDisplayScheduler.tickSource
             TimelineDisplayScheduler.tickSource = .runLoop
@@ -149,11 +175,11 @@
             // Give SwiftUI and its native tables a layout host without ordering a
             // window onscreen, activating the app or requiring a desktop session.
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720),
+                contentRect: NSRect(x: 0, y: 0, width: width, height: 720),
                 styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentViewController = host
-            host.view.frame = NSRect(x: 0, y: 0, width: 1000, height: 720)
+            host.view.frame = NSRect(x: 0, y: 0, width: width, height: 720)
             host.view.layoutSubtreeIfNeeded()
             let shell = Shell(window: window)
 
@@ -386,24 +412,25 @@
             card.performClick(nil)
         }
 
-        private func back(in shell: Shell) throws {
-            // SwiftUI exposes AppKit accessibility actions dynamically. Invoke
-            // the actual Back button independent of its badge, position or focus.
-            func findBack(_ element: AnyObject) -> AnyObject? {
-                if element.accessibilityLabel?() == AppLanguage.localized("Back"),
-                    element.responds(
-                        to: #selector(NSAccessibilityProtocol.accessibilityPerformPress))
-                {
-                    return element
-                }
-                let children =
-                    element.accessibilityChildren?() ?? (element as? NSView)?.subviews ?? []
-                for child in children {
-                    if let button = findBack(child as AnyObject) { return button }
-                }
-                return nil
+        private func findControl(_ element: AnyObject, matching matches: (AnyObject) -> Bool)
+            -> AnyObject?
+        {
+            if matches(element) { return element }
+            let children = element.accessibilityChildren?() ?? (element as? NSView)?.subviews ?? []
+            for child in children {
+                if let button = findControl(child as AnyObject, matching: matches) { return button }
             }
-            let button = try XCTUnwrap(findBack(shell.window), "Missing timeline Back button")
+            return nil
+        }
+
+        private func back(in shell: Shell) throws {
+            // Invoke the actual Back button independent of its badge, position or focus.
+            let button = try XCTUnwrap(
+                findControl(shell.window) {
+                    $0.accessibilityLabel?() == AppLanguage.localized("Back")
+                        && $0.responds(
+                            to: #selector(NSAccessibilityProtocol.accessibilityPerformPress))
+                }, "Missing timeline Back button")
             XCTAssertTrue(button.accessibilityPerformPress())
         }
     }

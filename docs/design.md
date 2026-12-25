@@ -67,7 +67,7 @@ Size these shapes from the actual content and padding, including localized text 
 
 Wide timelines cap bubbles at 620pt, use 24pt side padding, and retain the user's message text size.
 
-The macOS conversation header and pinned strip float over the native timeline. Their measured heights contribute scrollable top clearance, so messages can pass behind the controls without hiding the oldest accessible content. The floating composer likewise contributes a native bottom inset. Its 44pt attachment, editor/sticker field, and microphone surfaces use 10pt gaps, 16pt side/bottom margins, and separate columns; the attachment menu uses a plain button style with its native menu indicator hidden.
+The macOS conversation header and pinned strip float over the native timeline. In a split view, Thread Info shares the floating action capsule with the parent chat inspector, forwarding and subscription controls. Standalone thread pages keep their native toolbar item. Their measured heights contribute scrollable top clearance, so messages can pass behind the controls without hiding the oldest accessible content. The floating composer likewise contributes a native bottom inset. Its 44pt attachment, editor/sticker field, and microphone surfaces use 10pt gaps, 16pt side/bottom margins, and separate columns; the attachment menu uses a plain button style with its native menu indicator hidden.
 
 On iPadOS 26 and later, a compact timeline in a window uses UIKit’s corner-aware margins to clear the system window controls. Back and the trailing controls keep their full touch targets, and the title is centered between them. The inset applies only to the header; full-screen iPad, iPhone, and split timelines retain their normal layout.
 

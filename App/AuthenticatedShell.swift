@@ -683,13 +683,24 @@ struct AuthenticatedShell: View {
     }
 
     private func splitConversationSurface(thread: ConversationKey?, isSplit: Bool) -> some View {
-        Group {
+        // The Mac window toolbar occupies the same area as the floating header.
+        // Give the header both actions when a thread has a parent chat inspector.
+        #if os(macOS)
+            let usesThreadHeader = isSplit && headerThreadKey != nil
+        #else
+            let usesThreadHeader = false
+        #endif
+        let inspectorAction: (() -> Void)? =
+            isSplit && selectedInfoChat != nil
+            ? { setInspectorPresented(!showsInspector) } : nil
+        return Group {
             if let thread {
                 threadDestination(thread)
             } else {
                 detailContent
             }
         }
+        .environment(\.threadInfoInHeader, usesThreadHeader)
         .modifier(
             ChatHeaderOverlay(isVisible: selectedConversationID != nil) {
                 ChatPresenceContent(presence: chatStore.presence) { presence in
@@ -703,11 +714,9 @@ struct AuthenticatedShell: View {
                         onBack: thread != nil
                             ? popThread : isSplit ? nil : { selectConversation(nil) },
                         onClose: nil,
-                        onOpenInfo: isSplit && selectedInfoChat != nil
-                            ? {
-                                setInspectorPresented(!showsInspector)
-                            }
-                            : infoAction,
+                        onOpenInfo: usesThreadHeader
+                            ? inspectorAction : inspectorAction ?? infoAction,
+                        onThreadInfo: usesThreadHeader ? infoAction : nil,
                         onSearch: searchAction,
                         isSearchPresented: showsMessageSearch,
                         notificationChat: headerNotificationChat,

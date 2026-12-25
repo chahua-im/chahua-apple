@@ -1,6 +1,11 @@
 import ChahuaAPI
 import SwiftUI
 
+extension EnvironmentValues {
+    // Standalone thread destinations still need their native toolbar item.
+    @Entry var threadInfoInHeader = false
+}
+
 // Concrete modifier bodies keep independent presentation trees out of the screen's
 // generic body type. Inputs are the routing state each boundary actually needs, not
 // a copy of ChatDetailView (which would carry every observed object and composer state).
@@ -10,6 +15,7 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
     let store: ChatStore
     let model: ConversationTimelineModel
     let canManagePins: () -> Bool
+    @Environment(\.threadInfoInHeader) private var threadInfoInHeader
     @Binding var showsThreadInfo: Bool
     @Binding var infoMessageTarget: MessageResponse?
     @Binding var infoProfile: UserProfileRoute?
@@ -19,7 +25,7 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if threadID != nil {
+                if threadID != nil && !threadInfoInHeader {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Thread Info", systemImage: "info.circle") {
                             showsThreadInfo = true
@@ -60,6 +66,7 @@ struct ChatDetailAttachmentPresentation: ViewModifier {
                                 chat: target, currentUserID: model.currentUserID, store: store)
                         }
                     }
+                    .environment(\.threadInfoInHeader, false)
                     .environment(\.pushSplitDetail, nil)
                     .voicePlaybackCover { showsThreadInfo = false }
                     .environment(\.chatHeaderInset, 0)
