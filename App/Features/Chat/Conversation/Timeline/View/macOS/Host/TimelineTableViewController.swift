@@ -983,6 +983,15 @@
             guard activeRequest?.id == id, installedRevision == model.updates.value.revision else {
                 return
             }
+            if case .reveal(.unreadSeparator, _, _) = activeRequest?.intent {
+                let scope = AppDiagnostics.scope(chatID: model.chatID, threadID: model.threadID)
+                let divider = rows.firstIndex { $0.id == .unreadSeparator } ?? -1
+                let visible = tableView.rows(in: unobscuredDocumentRect)
+                AppDiagnostics.shared.record(
+                    .timeline,
+                    "\(scope) unread scroll divider=\(divider) first=\(visible.location) count=\(visible.length)"
+                )
+            }
             activeRequest = nil
             enqueueModelChange { host in host.model.scrollRequestDidFinish(id: id) }
         }

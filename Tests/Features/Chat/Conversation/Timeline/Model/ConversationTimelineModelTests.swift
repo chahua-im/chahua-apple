@@ -2329,6 +2329,38 @@ final class ConversationTimelineModelTests: XCTestCase {
         XCTAssertEqual(model.rows.firstIndex { $0.id == .unreadSeparator }, boundary)
     }
 
+    func testUnreadEntryUsesGapWhenReadCursorIsMissing() async throws {
+        let messages = try (1...34).filter { $0 != 30 }.map {
+            try TimelineTestFixtures.message(id: UInt64($0), at: $0)
+        }
+        let (model, source, _) = try makeModel(pages: [
+            .success(
+                try TimelineTestFixtures.page(messages, olderCursor: MessageID(1), newerCursor: nil)
+            )
+        ])
+        await model.open(position: .unread(after: MessageID(30)))
+
+        XCTAssertEqual(source.queries.count, 1)
+        let boundary = try XCTUnwrap(model.rows.firstIndex { $0.id == .unreadSeparator })
+        XCTAssertEqual(model.rows[boundary + 1].messageID, MessageID(31))
+        XCTAssertEqual(
+            model.updates.value.pendingScroll?.intent,
+            .reveal(.unreadSeparator, animated: false, highlight: false))
+    }
+
+    func testUnreadEntrySkipsDeletedMessageAfterCursor() async throws {
+        let messages = try (1...3).map {
+            try TimelineTestFixtures.message(id: UInt64($0), at: $0, isDeleted: $0 == 2)
+        }
+        let (model, _, _) = try makeModel(pages: [
+            .success(try TimelineTestFixtures.page(messages))
+        ])
+        await model.open(position: .unread(after: MessageID(1)))
+
+        let boundary = try XCTUnwrap(model.rows.firstIndex { $0.id == .unreadSeparator })
+        XCTAssertEqual(model.rows[boundary + 1].messageID, MessageID(3))
+    }
+
     func testMissingUnreadTargetUsesAccessibleBeginningWithoutAcknowledgingKnownReadMessages()
         async throws
     {

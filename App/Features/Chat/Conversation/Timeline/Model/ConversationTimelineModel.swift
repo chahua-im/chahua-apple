@@ -1020,39 +1020,47 @@ final class ConversationTimelineModel: ObservableObject {
             ) {}
         }
 
-        unreadBeforeMessageID = nil
-        if let lastReadID, window.index(ofServerID: lastReadID) != nil {
-            // Cursor presence affects seeking, not whether its read progress is known.
-            var cursors: Set<MessageID> = []
-            // An around page can end exactly at the read boundary.
-            while window.messages.last(where: { !$0.isThreadNotice })?.id == lastReadID,
-                let cursor = window.newerCursor
+        // A deleted or filtered cursor can leave a gap in an otherwise ordered page.
+        // Stop as soon as we straddle that gap, even if the cursor itself never appears.
+        let seekByID =
+            lastReadID.map { id in
+                window.messages.last.map { $0.id >= id } ?? false
+            } ?? false
+        var older: Set<MessageID> = []
+        while let cursor = window.olderCursor {
+            if seekByID, let lastReadID, let first = window.messages.first,
+                first.id <= lastReadID
             {
-                guard cursors.insert(cursor).inserted else { throw UnreadEntryError.stalledCursor }
-                try await fetchSnapshot(
-                    query: .init(after: cursor, max: Self.pageSize, threadID: threadID),
-                    mode: .page(.newer), generation: requestGeneration, ignoringPath: ignoringPath
-                ) {}
+                break
             }
-            if let index = window.index(ofServerID: lastReadID) {
-                unreadBeforeMessageID =
-                    window.messages.dropFirst(index + 1).first { !$0.isThreadNotice }?.id
-            }
-        } else {
-            // No oldest-query exists. Follow opaque older cursors rather than inventing a
-            // sentinel or treating the latest page as the beginning of unread history.
-            var cursors: Set<MessageID> = []
-            while let cursor = window.olderCursor {
-                guard cursors.insert(cursor).inserted else { throw UnreadEntryError.stalledCursor }
-                try await fetchSnapshot(
-                    query: .init(before: cursor, max: Self.pageSize, threadID: threadID),
-                    mode: .seekOlder, generation: requestGeneration, ignoringPath: ignoringPath
-                ) {}
-            }
-            unreadBeforeMessageID = window.messages.first { !$0.isThreadNotice }?.id
+            guard older.insert(cursor).inserted else { throw UnreadEntryError.stalledCursor }
+            try await fetchSnapshot(
+                query: .init(before: cursor, max: Self.pageSize, threadID: threadID),
+                mode: .seekOlder, generation: requestGeneration, ignoringPath: ignoringPath
+            ) {}
         }
+
+        // Preserve the accessible-beginning fallback for absent or out-of-range cursors.
+        let boundary = seekByID ? lastReadID : nil
+        func firstUnread() -> MessageID? {
+            window.messages.first { message in
+                (boundary.map { message.id > $0 } ?? true)
+                    && !message.isThreadNotice && !message.isDeleted
+                    && !deletedIDs.contains(message.id)
+            }?.id
+        }
+        var newer: Set<MessageID> = []
+        while firstUnread() == nil, let cursor = window.newerCursor {
+            guard newer.insert(cursor).inserted else { throw UnreadEntryError.stalledCursor }
+            try await fetchSnapshot(
+                query: .init(after: cursor, max: Self.pageSize, threadID: threadID),
+                mode: .page(.newer), generation: requestGeneration, ignoringPath: ignoringPath
+            ) {}
+        }
+        unreadBeforeMessageID = firstUnread()
         traceRead(
             "unread boundary=\(AppDiagnostics.message(unreadBeforeMessageID)) rows=\(window.messages.count)"
+                + " seekByID=\(seekByID) older=\(older.count) newer=\(newer.count)"
         )
         state.content = .ready
         state.live.followsLatest = unreadBeforeMessageID == nil && window.isAtLiveEdge
