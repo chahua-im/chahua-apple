@@ -6,15 +6,22 @@ import SwiftUI
     import UIKit
 #endif
 
+extension ChatAttachmentResponse {
+    // Forwarded copies can reuse the attachment ID in another message.
+    fileprivate var rowID: String { "\(messageId):\(id)" }
+}
+
 /// Each mounted browser owns its cursor; media kinds never share a page.
 struct ChatAttachmentsView: View {
     @ObservedObject var store: ChatStore
     let chatID: String
     let kind: ChatAttachmentKind
     let onOpenMessage: (MessageResponse) -> Void
+    var threadID: String?
     var embedded = false
     var isActive = true
     @Environment(\.imageDetailPresenter) private var imagePresenter
+    @Environment(\.calendar) private var calendar
     @Environment(\.colorScheme) private var colorScheme
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -96,19 +103,36 @@ struct ChatAttachmentsView: View {
 
     @ViewBuilder
     private var rows: some View {
-        Text("Attachments from the whole chat, including its threads.")
-            .font(usesInfoDesign ? .caption : .footnote)
-            .foregroundStyle(.secondary)
+        Group {
+            if threadID == nil {
+                Text("Attachments from the whole chat, including its threads.")
+            } else {
+                Text("Attachments from the original message and its replies.")
+            }
+        }
+        .font(usesInfoDesign ? .caption : .footnote)
+        .foregroundStyle(.secondary)
         if kind == .other {
-            ForEach(items, id: \.id) { item in
-                fileRow(item)
+            let months = Dictionary(grouping: items) { item in
+                calendar.dateInterval(of: .month, for: item.messageCreatedAt)?.start
+                    ?? item.messageCreatedAt
+            }
+            ForEach(months.keys.sorted(by: >), id: \.self) { month in
+                Section {
+                    ForEach(months[month] ?? [], id: \.rowID) { item in
+                        fileRow(item)
+                    }
+                } header: {
+                    Text(month, format: .dateTime.year().month(.wide))
+                        .font(.headline)
+                }
             }
         } else {
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: 104, maximum: 180), spacing: 3)],
                 spacing: 3
             ) {
-                ForEach(items, id: \.id) { item in
+                ForEach(items, id: \.rowID) { item in
                     ChatAttachmentMediaTile(
                         item: item, isVideo: kind == .video, isActive: isActive,
                         isLocating: locating != nil,
@@ -195,11 +219,12 @@ struct ChatAttachmentsView: View {
             }
         }
         do {
-            let page = try await store.chatAttachments(chatID: chatID, kind: kind, before: cursor)
+            let page = try await store.chatAttachments(
+                chatID: chatID, kind: kind, before: cursor, threadID: threadID)
             try Task.checkCancellation()
             guard requestGeneration == pageGeneration else { return }
-            let known = Set(items.map(\.id))
-            items.append(contentsOf: page.attachments.filter { !known.contains($0.id) })
+            var known = Set(items.map(\.rowID))
+            items.append(contentsOf: page.attachments.filter { known.insert($0.rowID).inserted })
             cursor = page.olderCursor
             loaded = true
             for event in store.conversationMessages.eventsDuringSnapshot(snapshot) {
@@ -269,23 +294,24 @@ struct ChatAttachmentsView: View {
                 chatID: chatID, messageID: item.messageId)
             try Task.checkCancellation()
             guard selectionGeneration == pageGeneration,
-                items.contains(where: { $0.id == item.id })
+                items.contains(where: { $0.rowID == item.rowID })
             else { return }
             guard !message.isDeleted,
                 let attachment = message.attachments.first(where: { $0.id == item.id }),
                 attachment.state == .available
             else {
-                items.removeAll { $0.id == item.id }
+                items.removeAll { $0.rowID == item.rowID }
                 return
             }
-            let media = MessageImageItem(
-                id: attachment.id, url: URL(string: attachment.url),
-                contentType: attachment.kind, fileName: attachment.fileName,
-                width: attachment.width.map(Int.init), height: attachment.height.map(Int.init),
-                state: attachment.state)
+            let media = message.attachments.filter { $0.state == .available }.map { sibling in
+                MessageImageItem(
+                    id: sibling.id, url: URL(string: sibling.url),
+                    contentType: sibling.kind, fileName: sibling.fileName,
+                    width: sibling.width.map(Int.init), height: sibling.height.map(Int.init))
+            }
             guard
                 var gallery = MessageImageGallery(
-                    messageID: message.id.description, items: [media], selectedID: attachment.id,
+                    messageID: message.id.description, items: media, selectedID: attachment.id,
                     sentAt: message.createdAt)
             else { return }
             gallery.liveChatID = chatID
@@ -302,6 +328,10 @@ struct ChatAttachmentsView: View {
             let message = try await store.forwardSourceMessage(
                 chatID: chatID, messageID: item.messageId)
             try Task.checkCancellation()
+            guard !message.isDeleted, items.contains(where: { $0.rowID == item.rowID }) else {
+                sourceError = true
+                return
+            }
             onOpenMessage(message)
         } catch is CancellationError {
         } catch { sourceError = true }
@@ -333,6 +363,16 @@ private struct ChatAttachmentMediaTile: View {
                             .clipped()
                     }
                     if isVideo {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: item.fileName).lineLimit(2).truncationMode(.middle)
+                            Text(item.size, format: .byteCount(style: .file))
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.black.opacity(0.55))
+                        .frame(maxHeight: .infinity, alignment: .bottom)
                         Image(systemName: "play.fill")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(.white)
@@ -340,7 +380,7 @@ private struct ChatAttachmentMediaTile: View {
                             .background(.black.opacity(0.55), in: Circle())
                             .frame(
                                 maxWidth: .infinity, maxHeight: .infinity,
-                                alignment: .bottomTrailing
+                                alignment: .topTrailing
                             )
                             .padding(8)
                     }

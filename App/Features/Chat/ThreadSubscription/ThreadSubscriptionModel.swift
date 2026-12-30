@@ -4,12 +4,13 @@ import Foundation
 
 enum ThreadSubscriptionChange: Equatable {
     case subscribe
+    case mute(Bool)
     case archive
     case unarchive
 }
 
 extension ThreadListItem {
-    func withArchived(_ archived: Bool) -> ThreadListItem {
+    func withArchived(_ archived: Bool, muted: Bool? = nil) -> ThreadListItem {
         ThreadListItem(
             chatId: chatId, chatName: chatName, chatAvatar: chatAvatar,
             threadRootMessage: threadRootMessage, peer: peer,
@@ -19,7 +20,7 @@ extension ThreadListItem {
             peerLastReadMessageId: peerLastReadMessageId,
             chatKind: chatKind,
             subscribedAt: subscribedAt, archived: archived, reactionsReadAt: reactionsReadAt,
-            isMuted: isMuted)
+            isMuted: muted ?? isMuted)
     }
 }
 
@@ -103,6 +104,7 @@ final class ThreadSubscriptionModel: ObservableObject {
         let requestRevision = revision
         loadTask?.cancel()
         isLoading = false
+        failureMessage = nil
         isMutating = true
         defer { isMutating = false }
         do {

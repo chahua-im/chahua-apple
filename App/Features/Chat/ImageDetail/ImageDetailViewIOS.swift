@@ -622,6 +622,21 @@
                     var actions: [UIMenuElement] = []
                     if let videoPage = self.pages[self.selectedIndex] as? ImageDetailVideoPageIOS {
                         actions.append(videoPage.makeLoopAction())
+                        if let lease = videoPage.fileLease {
+                            actions.append(
+                                UIAction(
+                                    title: AppLanguage.localized("Share"),
+                                    image: UIImage(systemName: "square.and.arrow.up")
+                                ) { [weak self] _ in
+                                    guard let self, self.gallery.items[self.selectedIndex] == item,
+                                        let provider = NSItemProvider(contentsOf: lease.url)
+                                    else { return }
+                                    provider.suggestedName =
+                                        (item.fileName as NSString).lastPathComponent
+                                    self.presentImageShare(
+                                        UIActivityItemsConfiguration(itemProviders: [provider]))
+                                })
+                        }
                     }
                     actions.append(
                         UIAction(
@@ -1021,7 +1036,9 @@
             updatePageStates()
             updateVideoChrome(reveal: true)
             if let error {
-                presentSaveResult(.failed(error.localizedDescription, isVideo: false))
+                presentSaveResult(
+                    .failed(
+                        error.localizedDescription, isVideo: gallery.items[selectedIndex].isVideo))
             }
             presentDeferredSaveResultIfNeeded()
         }

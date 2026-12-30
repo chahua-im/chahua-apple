@@ -19,7 +19,8 @@ struct UserProfileView: View {
     let sourceGroupID: String?
     let onOpenChat: (ChatListItem) -> Void
 
-    @State private var user: MemberSummary?
+    @State private var details: ProfileDetails?
+    private var user: MemberSummary? { details?.member }
     @State private var relationship: FriendRelationshipResponse?
     @State private var policy: FriendVerificationSettings?
     @State private var verificationMessage = ""
@@ -45,6 +46,7 @@ struct UserProfileView: View {
         onOpenChat: @escaping (ChatListItem) -> Void
     ) {
         self.uid = uid
+        _details = State(initialValue: store.cachedProfiles[uid])
         self.currentUserID = currentUserID
         self.store = store
         self.onClose = onClose
@@ -94,6 +96,12 @@ struct UserProfileView: View {
                 .toolbar(.hidden, for: .windowToolbar)
             #endif
             .task(id: uid) { await load() }
+            .onReceive(store.groupMemberChanges) { change in
+                if change.uid == uid || change.uid == currentUserID {
+                    if change.member == nil { details = store.cachedProfiles[uid] }
+                    invalidateProfile()
+                }
+            }
             .onReceive(store.socialInvalidations) { _ in invalidateProfile() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { invalidateProfile() }
@@ -191,6 +199,16 @@ struct UserProfileView: View {
                 }
             }
             actionCards
+            if let details {
+                ForumProfileView(details: details)
+                if uid != currentUserID, let count = details.commonGroupCount, count > 0 {
+                    CommonGroupsView(store: store, uid: uid, count: count) { id in
+                        Task { await openChat(id) }
+                    }
+                    .id(loadRevision)
+                    .disabled(busy)
+                }
+            }
             if uid != currentUserID {
                 if let context = visibleRequestContext,
                     !context.needsDecision || (canDecide && relationship?.isFriend != true)
@@ -199,6 +217,19 @@ struct UserProfileView: View {
                 }
                 if relationship?.isFriend == true {
                     friendSettings
+                }
+                if let chatID = relationship?.dmChatId {
+                    VStack(spacing: 0) {
+                        attachmentLink("Images", symbol: "photo", kind: .image, chatID: chatID)
+                        Divider().padding(.leading, 42)
+                        attachmentLink("Videos", symbol: "video", kind: .video, chatID: chatID)
+                        Divider().padding(.leading, 42)
+                        attachmentLink("Files", symbol: "doc", kind: .other, chatID: chatID)
+                    }
+                    .buttonStyle(.plain)
+                    .background(
+                        usesCompactProfileCard ? actionBackground : cardBackground,
+                        in: RoundedRectangle(cornerRadius: 14))
                 }
                 if let sourceGroupID {
                     ProfileMemberManagementLink(
@@ -213,8 +244,14 @@ struct UserProfileView: View {
                 if let policy { requestSection(policy) }
             }
         } else if loading {
-            ProgressView("Loading profile…")
-                .frame(maxWidth: .infinity)
+            VStack(spacing: 14) {
+                Circle().frame(width: profileAvatarDiameter, height: profileAvatarDiameter)
+                RoundedRectangle(cornerRadius: 5).frame(width: 160, height: 18)
+                RoundedRectangle(cornerRadius: 5).frame(width: 110, height: 14)
+                ProgressView("Loading profile…").foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.quaternary)
+            .frame(maxWidth: .infinity)
         }
         if busy {
             ProgressView()
@@ -250,6 +287,22 @@ struct UserProfileView: View {
         .background(
             usesCompactProfileCard ? actionBackground : cardBackground,
             in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func attachmentLink(
+        _ title: LocalizedStringKey, symbol: String, kind: ChatAttachmentKind, chatID: String
+    ) -> some View {
+        NavigationLink {
+            ProfileAttachmentBrowser(
+                store: store, currentUserID: currentUserID, chatID: chatID, kind: kind
+            )
+            .modifier(GroupPanelNavigation(title: title))
+            .environment(\.closeGroupPanel, onClose)
+            .voicePlaybackHeader()
+            .id(chatID)
+        } label: {
+            settingLabel(title, symbol: symbol)
+        }
     }
 
     private var friendSettings: some View {
@@ -522,11 +575,18 @@ struct UserProfileView: View {
         .disabled(busy || loading || relationship?.dmChatId == nil)
     }
 
+    @ViewBuilder
     private var forumProfileCard: some View {
-        Link(destination: forumProfileURL) {
-            actionCard("Forum Profile", symbol: "globe")
+        if let base = store.currentUserProfile?.forumSpaceUrl,
+            let destination = URL(string: base + String(uid)),
+            ["http", "https"].contains(destination.scheme?.lowercased() ?? ""),
+            destination.host != nil
+        {
+            Link(destination: destination) {
+                actionCard("Forum Profile", symbol: "globe")
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -563,10 +623,6 @@ struct UserProfileView: View {
             && relationship?.hasPendingOutgoingRequest == false
             && relationship?.blocking == false
             && relationship?.blockedBy == false
-    }
-
-    private var forumProfileURL: URL {
-        URL(string: "https://www.shireyishunjian.com/main/home.php?mod=space&uid=\(uid)")!
     }
 
     private var profileTint: Color {
@@ -669,7 +725,7 @@ struct UserProfileView: View {
             reloadPending = false
             let requestRevision = loadRevision
             do {
-                let profile = try await store.userProfile(uid: uid)
+                let profile = try await store.profileDetails(uid: uid, groupID: sourceGroupID)
                 try Task.checkCancellation()
                 guard currentSession else { return }
                 guard requestRevision == loadRevision else { continue }
@@ -693,7 +749,7 @@ struct UserProfileView: View {
                     guard requestRevision == loadRevision else { continue }
                     actionable = context.stillActionable(in: snapshot.requests, for: currentUserID)
                 }
-                user = profile
+                details = profile
                 canDecide = actionable
                 relationship = relation
                 if relation?.isFriend == true || relation?.hasPendingOutgoingRequest == true
@@ -705,7 +761,7 @@ struct UserProfileView: View {
                 guard currentSession else { return }
                 if requestRevision == loadRevision {
                     loadFailed = true
-                    user = nil
+                    details = nil
                     relationship = nil
                     canDecide = false
                 }

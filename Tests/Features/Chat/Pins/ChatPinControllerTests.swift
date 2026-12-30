@@ -7,6 +7,21 @@ import XCTest
 @MainActor
 final class ChatPinControllerTests: XCTestCase {
     private let mainScope = ConversationKey(chatID: "chat")
+    func testOrderSurvivesDelayedListAndAdd() async throws {
+        let api = HeldPinAPI()
+        let controller = ChatPinController(apiClient: api, onInvalidToken: {})
+        let first = try pin("first", second: 1)
+        let second = try pin("second", second: 2)
+        let load = Task { await controller.load(chatID: "chat") }
+        await api.waitForRequests(1)
+        controller.applyRealtimeEvent(
+            .pinsReordered(.init(chatId: "chat", pinIds: [first.id, second.id])))
+        await api.finishList(0, with: .success(.init(pins: [second])))
+        await load.value
+        controller.applyRealtimeEvent(addedEvent(first))
+        XCTAssertEqual(controller.pinsByScope[mainScope]?.map(\.id), [first.id, second.id])
+    }
+
     func testLateEchoForOldPinCannotRemoveRepinnedMessage() throws {
         let controller = ChatPinController(apiClient: HeldPinAPI(), onInvalidToken: {})
         let old = try pin("message", second: 1)

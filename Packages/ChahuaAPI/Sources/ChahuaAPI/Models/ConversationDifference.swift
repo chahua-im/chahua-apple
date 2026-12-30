@@ -260,7 +260,9 @@ public struct ThreadEntry: Codable, Sendable {
             lastReadMessageId: state.lastReadMessageId,
             peerLastReadMessageId: read.peerLastReadMessageId, chatKind: chatKind,
             subscribedAt: subscribedAt, archived: state.archived,
-            reactionsReadAt: state.reactionsReadAt, isMuted: state.muted)
+            reactionsReadAt: state.reactionsReadAt,
+            // Archived list summaries report effective silence, not the saved setting.
+            isMuted: state.archived ? nil : state.muted)
     }
 }
 

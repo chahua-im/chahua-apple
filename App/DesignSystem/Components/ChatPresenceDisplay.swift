@@ -21,7 +21,7 @@ enum ChatPresenceDisplay {
 
     static func subtitle(
         for chat: ChatListItem?, in state: ChatPresenceSnapshot, now: Date = Date(),
-        language: AppLanguage = .selected
+        isChatHeader: Bool = false, language: AppLanguage = .selected
     )
         -> String?
     {
@@ -34,6 +34,21 @@ enum ChatPresenceDisplay {
             return UserPresenceDisplay.subtitle(presence, now: now)
         case .group:
             guard let presence = state.groupPresence[chat.id] else { return nil }
+            if isChatHeader {
+                let minimum: UInt32 =
+                    switch presence.memberCount {
+                    case ...10: 2
+                    case ...100: 3
+                    case ...1000: 4
+                    default: 5
+                    }
+                if presence.onlineCount < minimum {
+                    return presence.memberCount == 1
+                        ? AppLanguage.localized("1 member", language: language)
+                        : AppLanguage.localized(
+                            "\(Int(presence.memberCount)) members", language: language)
+                }
+            }
             if presence.memberCount == 1 {
                 return AppLanguage.localized(
                     "1 member · \(Int(presence.onlineCount)) online", language: language)

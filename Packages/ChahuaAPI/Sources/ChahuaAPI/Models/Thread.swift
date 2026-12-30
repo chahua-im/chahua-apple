@@ -59,7 +59,8 @@ public struct ThreadListItem: Codable, Hashable, Sendable {
     public let subscribedAt: Date
     public let archived: Bool
     public let reactionsReadAt: Date?
-    public let isMuted: Bool?
+    private let muted: Bool?
+    public var isMuted: Bool? { muted }
 
     public init(
         chatId: String,
@@ -98,7 +99,7 @@ public struct ThreadListItem: Codable, Hashable, Sendable {
         self.subscribedAt = subscribedAt
         self.archived = archived
         self.reactionsReadAt = reactionsReadAt
-        self.isMuted = isMuted
+        self.muted = isMuted
     }
 
     public init(from decoder: any Decoder) throws {
@@ -122,7 +123,7 @@ public struct ThreadListItem: Codable, Hashable, Sendable {
         subscribedAt = try container.decode(Date.self, forKey: .subscribedAt)
         archived = try container.decode(Bool.self, forKey: .archived)
         reactionsReadAt = try container.decodeIfPresent(Date.self, forKey: .reactionsReadAt)
-        isMuted = try container.decodeIfPresent(Bool.self, forKey: .isMuted)
+        muted = try container.decodeIfPresent(Bool.self, forKey: .muted)
     }
 }
 

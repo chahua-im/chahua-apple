@@ -107,7 +107,7 @@ struct ConversationTabBadges: Equatable {
 }
 
 enum ConversationListAction: String, Equatable {
-    case archive, unarchive, notificationSettings, markRead, markUnread
+    case archive, unarchive, muteThread, unmuteThread, notificationSettings, markRead, markUnread
 }
 
 enum ConversationListItem: Hashable, Identifiable {
@@ -163,7 +163,7 @@ enum ConversationListItem: Hashable, Identifiable {
     func hasMutedBadges(defaults: NotificationSettingsResponse? = nil, now: Date = .now) -> Bool {
         switch self {
         case .chat(let chat): chat.archived || chat.notificationMuted(defaults: defaults, now: now)
-        case .thread(let thread): thread.archived
+        case .thread(let thread): thread.archived || thread.isMuted == true
         }
     }
 

@@ -51,7 +51,7 @@ private struct ThreadInfoContent: View {
     @State private var showsPinnedMessages = false
     @State private var selectedPin: MessageResponse?
     @State private var selectedProfile: UserProfileRoute?
-    @State private var pinMessageTarget: MessageResponse?
+    @State private var threadMessageTarget: MessageResponse?
 
     private var isCurrentAccount: Bool {
         ObjectIdentifier(store) == scope.storeID
@@ -84,8 +84,27 @@ private struct ThreadInfoContent: View {
                 } else {
                     ProgressView("Loading thread…")
                 }
+                if let count = cached?.replyCount ?? root?.threadInfo?.replyCount {
+                    LabeledContent("Replies") { Text(count, format: .number) }
+                    if count > 0,
+                        let date = cached?.lastReplyAt ?? root?.threadInfo?.activity?.lastReplyAt
+                            ?? root?.threadInfo?.lastReply?.createdAt
+                    {
+                        LabeledContent("Latest reply") {
+                            Text(date, format: .dateTime.year().month().day().hour().minute())
+                        }
+                    }
+                }
+                if let root {
+                    Button("Show original in chat", systemImage: "arrow.up.left") {
+                        onOpenMessage(root)
+                    }
+                } else if rootFailed && cached != nil {
+                    Button("Couldn’t load thread root. Retry") { rootRequest += 1 }
+                }
             }
             Section {
+                ThreadNotificationControl(store: store, chatID: chat.id, threadID: threadID)
                 Button("Pinned Messages", systemImage: "pin") { showsPinnedMessages = true }
             }
             Section {
@@ -95,9 +114,7 @@ private struct ThreadInfoContent: View {
                     Label("Participants", systemImage: "person.2")
                 }
             }
-            Section("Parent Chat Attachments") {
-                Text("These sections include the whole parent chat, not only this thread.")
-                    .font(.footnote).foregroundStyle(.secondary)
+            Section("Thread attachments") {
                 attachmentLink("Images", kind: .image)
                 attachmentLink("Videos", kind: .video)
                 attachmentLink("Files", kind: .other)
@@ -109,7 +126,7 @@ private struct ThreadInfoContent: View {
             isPresented: $showsPinnedMessages,
             onDismiss: {
                 // Finish dismissing the list before pushing its selected message.
-                pinMessageTarget = selectedPin
+                threadMessageTarget = selectedPin
                 selectedPin = nil
                 if let selectedProfile {
                     self.selectedProfile = nil
@@ -127,7 +144,7 @@ private struct ThreadInfoContent: View {
             )
             .voicePlaybackCover { showsPinnedMessages = false }
         }
-        .navigationDestination(item: $pinMessageTarget) { message in
+        .navigationDestination(item: $threadMessageTarget) { message in
             // The root has no replyRootId, but a thread pin still jumps inside
             // this thread rather than returning to the parent-chat timeline.
             ChatDetailPresentation(
@@ -181,7 +198,8 @@ private struct ThreadInfoContent: View {
     {
         NavigationLink {
             ChatAttachmentsView(
-                store: store, chatID: chat.id, kind: kind, onOpenMessage: onOpenMessage)
+                store: store, chatID: chat.id, kind: kind,
+                onOpenMessage: { threadMessageTarget = $0 }, threadID: threadID)
         } label: {
             Text(title)
         }
@@ -236,5 +254,44 @@ private struct ThreadInfoContent: View {
                 participantFailure = AppLanguage.localized("Couldn’t load participants.")
             }
         }
+    }
+}
+
+private struct ThreadNotificationControl: View {
+    @StateObject private var model: ThreadSubscriptionModel
+
+    init(store: ChatStore, chatID: String, threadID: String) {
+        _model = StateObject(
+            wrappedValue: ThreadSubscriptionModel(chatID: chatID, threadID: threadID, store: store))
+    }
+
+    var body: some View {
+        Group {
+            if let status = model.status {
+                if !status.subscribed {
+                    Button("Subscribe", systemImage: "bell") {
+                        Task { await model.perform(.subscribe) }
+                    }
+                } else if status.archived {
+                    Button("Unarchive", systemImage: "tray") {
+                        Task { await model.perform(.unarchive) }
+                    }
+                } else {
+                    Toggle(
+                        "Notifications",
+                        isOn: Binding(
+                            get: { !status.muted },
+                            set: { enabled in Task { await model.perform(.mute(!enabled)) } }))
+                }
+            } else if model.loadFailed {
+                Button("Retry") { model.reload() }
+            } else {
+                ProgressView("Loading subscription")
+            }
+            if let failure = model.failureMessage {
+                Text(failure).foregroundStyle(.red)
+            }
+        }
+        .disabled(model.isMutating)
     }
 }

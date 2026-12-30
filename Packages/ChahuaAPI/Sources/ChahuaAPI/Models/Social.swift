@@ -2,6 +2,8 @@ import Foundation
 
 /// Profile, directory and friendship contracts used by the PWA. Group IDs and cursors stay opaque.
 public protocol SocialAPIClient: Sendable {
+    func profileDetails(uid: Int32, groupID: String?) async throws -> ProfileDetails
+    func commonGroups(uid: Int32, after: String?) async throws -> SocialGroupsResponse
     func userProfile(uid: Int32) async throws -> MemberSummary
     func searchUsers(query: String) async throws -> SearchUsersResponse
     func searchJoinedGroups(query: String, after: String?) async throws -> SocialGroupsResponse
@@ -16,6 +18,14 @@ public protocol SocialAPIClient: Sendable {
 }
 
 extension SocialAPIClient {
+    public func profileDetails(uid: Int32, groupID: String?) async throws -> ProfileDetails {
+        ProfileDetails(member: try await userProfile(uid: uid), forum: nil)
+    }
+
+    public func commonGroups(uid: Int32, after: String?) async throws -> SocialGroupsResponse {
+        throw APIError.unavailable
+    }
+
     public func userProfile(uid: Int32) async throws -> MemberSummary {
         throw APIError.unavailable
     }
@@ -44,6 +54,46 @@ extension SocialAPIClient {
         throw APIError.unavailable
     }
     public func blockedUsers() async throws -> BlockedUsersResponse { throw APIError.unavailable }
+}
+
+/// Only users.get carries these fields. Keep them out of timeline member snapshots.
+public struct ProfileDetails: Decodable, Sendable {
+    public struct Medal: Decodable, Identifiable, Sendable {
+        public let id: Int
+        public let name: String
+        public let imageUrl: String?
+    }
+    public struct Membership: Decodable, Sendable {
+        public let name: String
+        public let joinedAt: Date
+    }
+    public struct Forum: Decodable, Sendable {
+        public let signature: String?
+        public let customStatus: String?
+        public let registeredAt: Date?
+        public let medals: [Medal]?
+    }
+    public let member: MemberSummary
+    public let forum: Forum?
+    public let groupMembership: Membership?
+    public let commonGroupCount: Int?
+
+    private enum CodingKeys: CodingKey { case groupMembership, commonGroupCount }
+
+    public init(from decoder: any Decoder) throws {
+        member = try MemberSummary(from: decoder)
+        forum = try Forum(from: decoder)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        groupMembership = try values.decodeIfPresent(Membership.self, forKey: .groupMembership)
+        commonGroupCount = try values.decodeIfPresent(Int.self, forKey: .commonGroupCount)
+    }
+
+    public init(member: MemberSummary, forum: Forum?) {
+        self.member = member
+        self.forum = forum
+        groupMembership = nil
+        commonGroupCount = nil
+    }
 }
 
 public struct SearchUsersResponse: Codable, Sendable {

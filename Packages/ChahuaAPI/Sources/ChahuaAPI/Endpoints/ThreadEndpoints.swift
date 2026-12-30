@@ -109,7 +109,18 @@ public struct ThreadSubscriptionStatus: Codable, Hashable, Sendable {
     public let subscribed: Bool
     public let archived: Bool
 
-    public init(subscribed: Bool, archived: Bool) {
+    /// Saved independently of archive state. Archived threads always silence ordinary replies.
+    public let muted: Bool
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        subscribed = try values.decode(Bool.self, forKey: .subscribed)
+        archived = try values.decode(Bool.self, forKey: .archived)
+        muted = try values.decodeIfPresent(Bool.self, forKey: .muted) ?? false
+    }
+
+    public init(subscribed: Bool, archived: Bool, muted: Bool = false) {
+        self.muted = muted
         self.subscribed = subscribed
         self.archived = archived
     }

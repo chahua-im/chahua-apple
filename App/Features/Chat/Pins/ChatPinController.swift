@@ -11,6 +11,9 @@ final class ChatPinController: ObservableObject {
     @Published private(set) var pendingByScope: [ConversationKey: Set<MessageID>] = [:]
     @Published private(set) var errorsByScope: [ConversationKey: String] = [:]
 
+    @Published private(set) var savingOrder: [ConversationKey: UUID] = [:]
+    // A broadcast can precede a delayed pinAdded or arrive during a list read.
+    private var orders: [ConversationKey: (id: UUID, ranks: [String: Int])] = [:]
     private let apiClient: any ChahuaAPIClient
     private let onInvalidToken: @MainActor @Sendable () async -> Void
     private var generation = 0
@@ -161,8 +164,46 @@ final class ChatPinController: ObservableObject {
         }
     }
 
+    func reorder(_ ids: [String], in scope: ConversationKey) async {
+        guard savingOrder[scope] == nil, let pins = pinsByScope[scope],
+            pins.count == ids.count, Set(ids) == Set(pins.map(\.id)), ids != pins.map(\.id)
+        else { return }
+        let token = UUID()
+        let previous = orders[scope]?.id
+        let requestGeneration = generation
+        savingOrder[scope] = token
+        defer { if savingOrder[scope] == token { savingOrder[scope] = nil } }
+        do {
+            let result = try await apiClient.reorderPins(
+                .init(chatId: scope.chatID, threadRootId: scope.threadID, pinIds: ids))
+            guard savingOrder[scope] == token, orders[scope]?.id == previous else { return }
+            guard result.chatId == scope.chatID, result.threadRootId == scope.threadID,
+                result.pinIds == ids
+            else { throw APIError.unexpectedResponse }
+            applyRealtimeEvent(.pinsReordered(result))
+        } catch {
+            guard savingOrder[scope] == token else { return }
+            await report(
+                error, scope: scope, generation: requestGeneration,
+                message: AppLanguage.localized("Couldn’t reorder pinned messages. Try again."))
+        }
+    }
+
     func applyRealtimeEvent(_ event: RealtimeServerEvent) {
         switch event {
+        case .pinsReordered(let order):
+            let scope = ConversationKey(chatID: order.chatId, threadID: order.threadRootId)
+            guard knownScopes.contains(scope), Set(order.pinIds).count == order.pinIds.count else {
+                return
+            }
+            orders[scope] = (
+                UUID(),
+                Dictionary(
+                    uniqueKeysWithValues: order.pinIds.enumerated().map {
+                        ($0.element, $0.offset + 1)
+                    })
+            )
+            pinsByScope[scope] = normalized(pinsByScope[scope] ?? [], scope: scope)
         case .pinAdded(let payload), .threadPinAdded(let payload):
             let scope = ConversationKey(chatID: payload.chatId, threadID: payload.threadRootId)
             guard matchesEventScope(event, threadID: scope.threadID), let pin = payload.pin,
@@ -224,6 +265,8 @@ final class ChatPinController: ObservableObject {
             refreshDirty.remove(scope)
             loadedScopes.remove(scope)
             failedScopes.remove(scope)
+            orders[scope] = nil
+            savingOrder[scope] = nil
             pinsByScope.removeValue(forKey: scope)
             pendingByScope.removeValue(forKey: scope)
             errorsByScope.removeValue(forKey: scope)
@@ -246,6 +289,8 @@ final class ChatPinController: ObservableObject {
         cancelLoads()
         expiryTask?.cancel()
         expiryTask = nil
+        orders.removeAll()
+        savingOrder.removeAll()
         snapshots.removeAll()
         knownScopes.removeAll()
         loadedScopes.removeAll()
@@ -264,6 +309,7 @@ final class ChatPinController: ObservableObject {
         defer { snapshots.removeValue(forKey: token) }
         do {
             try checkSession(requestGeneration)
+            let initialOrder = orders[scope]?.id
             let response = try await apiClient.listPins(
                 chatID: scope.chatID, threadID: scope.threadID)
             try checkSession(requestGeneration)
@@ -271,6 +317,7 @@ final class ChatPinController: ObservableObject {
             guard response.pins.allSatisfy({ validScope($0, scope: scope) }) else {
                 throw APIError.unexpectedResponse
             }
+            if orders[scope]?.id == initialOrder { orders[scope] = nil }
             var pins = response.pins
             for change in snapshots[token]?.changes ?? [] { reduce(change, into: &pins) }
             pinsByScope[scope] = normalized(pins, scope: scope)
@@ -333,7 +380,7 @@ final class ChatPinController: ObservableObject {
                 pins[index] = PinResponse(
                     id: pin.id, chatId: pin.chatId, threadRootId: pin.threadRootId,
                     message: message, pinnedBy: pin.pinnedBy, pinnedAt: pin.pinnedAt,
-                    expiresAt: pin.expiresAt)
+                    expiresAt: pin.expiresAt, sortOrder: pin.sortOrder)
             }
         case .delete(let ids):
             pins.removeAll { ids.contains($0.message.id) }
@@ -375,9 +422,10 @@ final class ChatPinController: ObservableObject {
         return pins.filter {
             isLive($0, scope: scope, now: now)
         }.sorted {
-            if $0.message.createdAt != $1.message.createdAt {
-                return $0.message.createdAt > $1.message.createdAt
-            }
+            let left = orders[scope]?.ranks[$0.id] ?? $0.sortOrder ?? 0
+            let right = orders[scope]?.ranks[$1.id] ?? $1.sortOrder ?? 0
+            if left != right { return left < right }
+            if $0.pinnedAt != $1.pinnedAt { return $0.pinnedAt > $1.pinnedAt }
             return $0.id > $1.id
         }.filter {
             seenPinIDs.insert($0.id).inserted && seenMessageIDs.insert($0.message.id).inserted

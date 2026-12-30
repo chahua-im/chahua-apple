@@ -250,6 +250,16 @@ final class RealtimeConnectionTests: XCTestCase {
         let request = try XCTUnwrap(frames.last)
         XCTAssertEqual(request["method"] as? String, "users.get")
         XCTAssertEqual(request["params"] as? [String: Int], ["uid": 42])
+        let profile = try await client.profileDetails(uid: 42, groupID: "9007199254740993")
+        XCTAssertEqual(profile.member, user)
+        XCTAssertNil(profile.groupMembership)
+        XCTAssertNil(profile.commonGroupCount)
+        let membershipFrame = await server.rpcFrames.last
+        let membershipRequest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: XCTUnwrap(membershipFrame)) as? [String: Any])
+        let params = try XCTUnwrap(membershipRequest["params"] as? [String: Any])
+        XCTAssertEqual(params["uid"] as? Int, 42)
+        XCTAssertEqual(params["groupId"] as? String, "9007199254740993")
         await server.setPreviewReply(#""error":{"code":1004,"message":"Not found"}"#)
         do {
             _ = try await client.userProfile(uid: -1)

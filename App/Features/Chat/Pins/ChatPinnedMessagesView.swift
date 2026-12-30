@@ -235,6 +235,74 @@ struct ChatPinnedMessagesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pinToUnpin: PinResponse?
 
+    private func pinRow(_ pin: PinResponse) -> some View {
+        HStack(spacing: 12) {
+            let sender = pin.message.sender
+            let name = sender.name ?? AppLanguage.localized("User \(sender.uid)")
+            Button {
+                onProfile(sender.uid)
+                dismiss()
+            } label: {
+                AvatarView(
+                    url: sender.avatarUrl.flatMap(URL.init(string:)),
+                    displayName: name, diameter: 36)
+            }
+            .accessibilityLabel("View Profile")
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Button {
+                        onProfile(sender.uid)
+                        dismiss()
+                    } label: {
+                        Text(name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    }
+                    Spacer()
+                    Text(pin.pinnedAt, format: .dateTime.month().day())
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button {
+                    dismiss()
+                    onSelect(pin.message)
+                } label: {
+                    MessageSummaryText(
+                        pin.message.replyPreview, color: .secondary, lineLimit: 2
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            if pin.message.threadInfo != nil, let onOpenThread {
+                Button {
+                    dismiss()
+                    onOpenThread(pin.message)
+                } label: {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                }
+                .accessibilityLabel("Open thread")
+            }
+            if canManage() {
+                Button("Unpin", role: .destructive) { pinToUnpin = pin }
+                    .disabled(
+                        controller.pendingByScope[scope, default: []]
+                            .contains(pin.message.id))
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private var canReorder: Bool {
+        canManage() && pins.count > 1 && controller.savingOrder[scope] == nil
+            && !controller.loadingScopes.contains(scope) && !controller.failedScopes.contains(scope)
+    }
+
+    private func movePins(from offsets: IndexSet, to destination: Int) {
+        guard canReorder else { return }
+        var ids = pins.map(\.id)
+        ids.move(fromOffsets: offsets, toOffset: destination)
+        Task { await controller.reorder(ids, in: scope) }
+    }
+
     private var pins: [PinResponse] { controller.pinsByScope[scope] ?? [] }
 
     var body: some View {
@@ -256,55 +324,9 @@ struct ChatPinnedMessagesSheet: View {
                     }
                 }
                 ForEach(pins, id: \.id) { pin in
-                    HStack(spacing: 12) {
-                        let sender = pin.message.sender
-                        let name = sender.name ?? AppLanguage.localized("User \(sender.uid)")
-                        Button {
-                            onProfile(sender.uid)
-                            dismiss()
-                        } label: {
-                            AvatarView(
-                                url: sender.avatarUrl.flatMap(URL.init(string:)),
-                                displayName: name, diameter: 36)
-                        }
-                        .accessibilityLabel("View Profile")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Button {
-                                onProfile(sender.uid)
-                                dismiss()
-                            } label: {
-                                Text(name).font(.subheadline.weight(.semibold))
-                            }
-                            Button {
-                                dismiss()
-                                onSelect(pin.message)
-                            } label: {
-                                MessageSummaryText(
-                                    pin.message.replyPreview, color: .secondary, lineLimit: 2
-                                )
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        if pin.message.threadInfo != nil, let onOpenThread {
-                            Button {
-                                dismiss()
-                                onOpenThread(pin.message)
-                            } label: {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                            }
-                            .accessibilityLabel("Open thread")
-                        }
-                        if canManage() {
-                            Button("Unpin", role: .destructive) { pinToUnpin = pin }
-                                .disabled(
-                                    controller.pendingByScope[scope, default: []]
-                                        .contains(pin.message.id))
-                        }
-                    }
-                    .buttonStyle(.borderless)
+                    pinRow(pin).moveDisabled(!canReorder)
                 }
+                .onMove(perform: movePins)
             }
             .navigationTitle("Pinned Messages")
             .voicePlaybackHeader(enabled: showsVoiceHeader)
@@ -312,6 +334,11 @@ struct ChatPinnedMessagesSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                #if os(iOS)
+                    if canManage() && pins.count > 1 {
+                        ToolbarItem(placement: .cancellationAction) { EditButton() }
+                    }
+                #endif
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }

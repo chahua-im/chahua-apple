@@ -1142,12 +1142,14 @@ final class ChahuaAPITests: XCTestCase {
                 as? [String: Any])
         currentThread["unreadMentions"] = 1
         currentThread["unreadReactions"] = 4
+        currentThread["muted"] = true
         currentThread["chatKind"] = "group"
         currentThread["peer"] = NSNull()
         let withActivity = try JSONCoding.decoder.decode(
             ThreadListItem.self, from: JSONSerialization.data(withJSONObject: currentThread))
         XCTAssertEqual(withActivity.unreadMentions, 1)
         XCTAssertEqual(withActivity.unreadReactions, 4)
+        XCTAssertEqual(withActivity.isMuted, true)
         XCTAssertEqual(withActivity.chatKind, .group)
         XCTAssertNil(withActivity.peer)
         XCTAssertEqual(

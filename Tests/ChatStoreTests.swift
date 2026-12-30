@@ -6123,11 +6123,17 @@ final class ChatStoreTests: XCTestCase {
         defer { store.cancelRealtimeRecovery() }
         await store.loadActiveThreads()
 
+        let muted = try await store.changeThreadSubscription(
+            .mute(true), chatID: "chat", threadID: "1")
+        XCTAssertEqual(muted, .init(subscribed: true, archived: false, muted: true))
+        XCTAssertTrue(store.state.archivedThreads.isEmpty)
+        XCTAssertEqual(store.state.threads.first?.isMuted, true)
         let archived = try await store.changeThreadSubscription(
             .archive, chatID: "chat", threadID: "1")
-        XCTAssertEqual(archived, ThreadSubscriptionStatus(subscribed: true, archived: true))
+        XCTAssertEqual(
+            archived, ThreadSubscriptionStatus(subscribed: true, archived: true, muted: true))
         XCTAssertTrue(store.state.threads.isEmpty)
-        XCTAssertEqual(store.state.archivedThreads, [thread.withArchived(true)])
+        XCTAssertEqual(store.state.archivedThreads, [thread.withArchived(true, muted: true)])
         XCTAssertEqual(store.state.archivedThreads.first?.peer, peer)
 
         do {
@@ -6136,13 +6142,21 @@ final class ChatStoreTests: XCTestCase {
             XCTFail("A rejected unarchive must surface its failure")
         } catch {
             XCTAssertTrue(store.state.threads.isEmpty)
-            XCTAssertEqual(store.state.archivedThreads, [thread.withArchived(true)])
+            XCTAssertEqual(store.state.archivedThreads, [thread.withArchived(true, muted: true)])
         }
 
         let restored = try await store.changeThreadSubscription(
             .unarchive, chatID: "chat", threadID: "1")
-        XCTAssertEqual(restored, ThreadSubscriptionStatus(subscribed: true, archived: false))
-        XCTAssertEqual(store.state.threads, [thread])
+        XCTAssertEqual(
+            restored, ThreadSubscriptionStatus(subscribed: true, archived: false, muted: true))
+        XCTAssertEqual(store.state.threads, [thread.withArchived(false, muted: true)])
+        await store.applyRealtimeEvent(
+            .threadMembershipChanged(
+                .init(
+                    threadRootId: "1", chatId: "chat",
+                    status: .init(subscribed: true, archived: false, muted: false))),
+            currentUserID: 1)
+        XCTAssertEqual(store.state.threads.first?.isMuted, false)
         XCTAssertTrue(store.state.archivedThreads.isEmpty)
     }
 
@@ -8333,6 +8347,9 @@ actor FakeChatAPI: ChahuaAPIClient, SessionAuthenticating, RealtimeConnectionPro
     func archiveChat(chatID: String) async throws {
         guard !archiveResults.isEmpty else { throw APIError.unavailable }
         try archiveResults.removeFirst().get()
+    }
+    func setThreadMuted(chatID: String, threadID: String, muted: Bool) async throws {
+        guard chatID == "chat", threadID == "1", muted else { throw APIError.unavailable }
     }
     func archiveThread(chatID: String, threadID: String) async throws {
         guard !archiveResults.isEmpty else { throw APIError.unavailable }

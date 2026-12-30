@@ -87,7 +87,9 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
     func attachmentConfig() async throws -> AttachmentConfigResponse
 
     /// Pages chat-wide attachments, including thread replies, by message cursor.
-    func listChatAttachments(chatID: String, kind: ChatAttachmentKind, before: MessageID?)
+    func listChatAttachments(
+        chatID: String, kind: ChatAttachmentKind, before: MessageID?, threadID: String?
+    )
         async throws -> ListChatAttachmentsResponse
 
     /// Allocates an attachment ID and presigned PUT URL; allocation is not upload completion.
@@ -157,6 +159,8 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
         -> ThreadSubscriptionStatus
 
     /// Subscribes to a thread (204); the server also subscribes repliers and mentioned members.
+    func setThreadMuted(chatID: String, threadID: String, muted: Bool) async throws
+
     func subscribeThread(chatID: String, threadID: String) async throws
 
     func notificationSettings() async throws -> NotificationSettingsResponse
@@ -236,6 +240,7 @@ public protocol ChahuaAPIClient: SocialAPIClient, GroupAPIClient {
         -> ReactionDetailResponse
 
     /// Independent main-chat and thread pin collections.
+    func reorderPins(_ order: PinOrderPayload) async throws -> PinOrderPayload
     func listPins(chatID: String, threadID: String?) async throws -> ListPinsResponse
     func createPin(chatID: String, threadID: String?, messageID: MessageID) async throws
         -> PinResponse
@@ -386,7 +391,9 @@ extension ChahuaAPIClient {
         throw APIError.unavailable
     }
 
-    public func listChatAttachments(chatID: String, kind: ChatAttachmentKind, before: MessageID?)
+    public func listChatAttachments(
+        chatID: String, kind: ChatAttachmentKind, before: MessageID?, threadID: String?
+    )
         async throws -> ListChatAttachmentsResponse
     {
         throw APIError.unavailable
@@ -561,7 +568,15 @@ extension ChahuaAPIClient {
         throw APIError.unavailable
     }
 
+    public func setThreadMuted(chatID: String, threadID: String, muted: Bool) async throws {
+        throw APIError.unavailable
+    }
+
     public func subscribeThread(chatID: String, threadID: String) async throws {
+        throw APIError.unavailable
+    }
+
+    public func reorderPins(_ order: PinOrderPayload) async throws -> PinOrderPayload {
         throw APIError.unavailable
     }
 

@@ -54,7 +54,7 @@ struct ConversationListRow: View, Equatable {
         if case .chat(let chat) = item {
             isMuted = chat.notificationMuted(defaults: store.state.notificationDefaults, now: now)
         } else {
-            isMuted = false
+            isMuted = item.hasMutedBadges(defaults: store.state.notificationDefaults, now: now)
         }
         usesMutedBadges = item.hasMutedBadges(defaults: store.state.notificationDefaults, now: now)
         currentUserName = store.currentUserProfile?.username
@@ -296,6 +296,7 @@ final class ConversationListSwipeActionCache {
         private let markUnread: SwipeRowAction
         private let activeChat: [SwipeRowAction]
         private let archivedChat: [SwipeRowAction]
+        private let mutedThread: [SwipeRowAction]
         private let activeThread: [SwipeRowAction]
         private let archivedThread: [SwipeRowAction]
 
@@ -322,7 +323,20 @@ final class ConversationListSwipeActionCache {
                 symbol: "bell", tint: .orange)
             activeChat = [archive, notifications]
             archivedChat = [unarchive, notifications]
-            activeThread = [archive]
+            activeThread = [
+                archive,
+                SwipeRowAction(
+                    action: ConversationListAction.muteThread.rawValue,
+                    title: AppLanguage.localized("Mute thread", language: language),
+                    symbol: "bell.slash", tint: .orange),
+            ]
+            mutedThread = [
+                archive,
+                SwipeRowAction(
+                    action: ConversationListAction.unmuteThread.rawValue,
+                    title: AppLanguage.localized("Unmute thread", language: language),
+                    symbol: "bell", tint: .orange),
+            ]
             archivedThread = [unarchive]
         }
 
@@ -336,7 +350,9 @@ final class ConversationListSwipeActionCache {
 
         func trailing(for item: ConversationListItem, archived: Bool) -> [SwipeRowAction] {
             if case .chat = item { return archived ? archivedChat : activeChat }
-            return archived ? archivedThread : activeThread
+            if archived { return archivedThread }
+            if case .thread(let thread) = item, thread.isMuted == true { return mutedThread }
+            return activeThread
         }
     }
 

@@ -41,6 +41,11 @@ struct AuthenticatedShell: View {
         nonmutating set { detailNavigation.path = newValue }
     }
     @State private var showsInspector = false
+    #if os(macOS)
+        private var inspectorPreferenceKey: String {
+            "chatInspector.\(AppConfiguration.applicationURL.absoluteString).\(me.uid)"
+        }
+    #endif
     @State private var newlyCreatedGroupID: String?
     @State private var isUpdatingHeaderMute = false
     @State private var forwardThreadAction: ForwardThreadAction?
@@ -626,7 +631,16 @@ struct AuthenticatedShell: View {
                     if isSearchPresented { closeSidebarSearch() }
                 }
             )
-            .onChange(of: selectedConversationID) { _, _ in showsInspector = false }
+            .onChange(of: selectedConversationID) { _, selection in
+                #if os(macOS)
+                    showsInspector =
+                        selection != nil && selectedInfoChat != nil && threadPath.isEmpty
+                        && !showsMessageSearch
+                        && UserDefaults.standard.bool(forKey: inspectorPreferenceKey)
+                #else
+                    showsInspector = false
+                #endif
+            }
             .onChange(of: threadPath) { _, path in
                 if !path.isEmpty { showsInspector = false }
             }
@@ -708,9 +722,10 @@ struct AuthenticatedShell: View {
                         title: thread == nil
                             ? selectedTitle
                             : openedThread.map(threadTitle) ?? AppLanguage.localized("Thread"),
-                        subtitle: thread == nil
-                            ? ChatPresenceDisplay.subtitle(for: selectedInfoChat, in: presence)
-                            : nil,
+                        subtitle: headerThreadKey == nil
+                            ? ChatPresenceDisplay.subtitle(
+                                for: selectedInfoChat, in: presence, isChatHeader: true)
+                            : threadParentTitle,
                         onBack: thread != nil
                             ? popThread : isSplit ? nil : { selectConversation(nil) },
                         onClose: nil,
@@ -806,7 +821,8 @@ struct AuthenticatedShell: View {
                                                 : selectedTitle,
                                             subtitle: key.threadID == nil
                                                 ? ChatPresenceDisplay.subtitle(
-                                                    for: selectedInfoChat, in: presence) : nil,
+                                                    for: selectedInfoChat, in: presence,
+                                                    isChatHeader: true) : threadParentTitle,
                                             onBack: { popPhoneConversation(key) },
                                             onOpenInfo: infoAction,
                                             onSearch: searchAction,
@@ -1370,6 +1386,9 @@ struct AuthenticatedShell: View {
     private func setInspectorPresented(_ presented: Bool) {
         if presented { showsMessageSearch = false }
         let apply = {
+            #if os(macOS)
+                UserDefaults.standard.set(presented, forKey: inspectorPreferenceKey)
+            #endif
             withAnimation(.easeInOut(duration: 0.2)) { showsInspector = presented }
         }
         if presented {
@@ -1976,6 +1995,15 @@ struct AuthenticatedShell: View {
     private var headerThreadKey: ConversationKey? {
         if let key = threadPath.last { return key }
         return selectedConversationID?.threadID == nil ? nil : selectedConversationID
+    }
+
+    private var threadParentTitle: String? {
+        guard let key = headerThreadKey else { return nil }
+        if let parent = chatStore.chat(id: key.chatID) { return parent.chatDisplayName }
+        if let openedThread, openedThread.key == key { return openedThread.chat.chatDisplayName }
+        if let chat = messageNavigation?.chat, chat.id == key.chatID { return chat.chatDisplayName }
+        if case .thread(let thread) = selectedConversation { return thread.chatName }
+        return nil
     }
 
     /// Threads keep their composite identity beside the title, separate from subscription controls.

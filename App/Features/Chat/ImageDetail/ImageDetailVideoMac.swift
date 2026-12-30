@@ -40,7 +40,7 @@
         private let progressView = VideoDownloadProgressView()
         private var downloadTask: Task<Void, Never>?
         private var loadID = UUID()
-        private var fileLease: VideoFileLease?
+        private(set) var fileLease: VideoFileLease?
         private var player: AVPlayer?
         private var itemSubscriptions: Set<AnyCancellable> = []
         private var presentationSize = CGSize.zero

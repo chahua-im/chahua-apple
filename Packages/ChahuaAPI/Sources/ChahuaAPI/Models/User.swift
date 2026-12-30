@@ -105,6 +105,7 @@ public struct ListMembersResponse: Codable, Hashable, Sendable {
 }
 
 public struct MeResponse: Codable, Hashable, Sendable {
+    public let forumSpaceUrl: String?
     public let uid: Int32
     public let username: String
     public let gender: Int32

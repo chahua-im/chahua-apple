@@ -27,9 +27,15 @@ struct ChatThreadsView: View {
     var body: some View {
         Group {
             if embedded {
-                LazyVStack(alignment: .leading, spacing: 12) { rows }
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    sortControl
+                    rows
+                }
             } else {
-                List { rows }.navigationTitle("Threads")
+                VStack(spacing: 0) {
+                    sortControl.padding()
+                    List { rows }
+                }.navigationTitle("Threads")
             }
         }
         .onChange(of: isActive, initial: true) { _, active in
@@ -46,7 +52,7 @@ struct ChatThreadsView: View {
     }
 
     @ViewBuilder
-    private var rows: some View {
+    private var sortControl: some View {
         if !denied {
             Picker(
                 "Sort Threads",
@@ -64,6 +70,10 @@ struct ChatThreadsView: View {
             }
             .labelsHidden().pickerStyle(.segmented)
         }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
         if let failed, failed.cursor == nil {
             Button("Couldn’t load threads. Retry") { request = failed }
         }

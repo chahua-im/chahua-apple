@@ -603,7 +603,7 @@ final class AccountUnreadStore {
             patch(key) {
                 $0.subscribed = status.subscribed
                 $0.archived = status.archived
-                $0.muted = status.archived
+                $0.muted = status.archived || status.muted
             }
         }
         invalidate(key)

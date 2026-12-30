@@ -102,6 +102,11 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         }
     }
 
+    public func reorderPins(_ order: PinOrderPayload) async throws -> PinOrderPayload {
+        try await sessionRPC(
+            order.threadRootId == nil ? "pins.reorder" : "pins.reorderForThread", params: order)
+    }
+
     public func previewLinks(chatID: String, urls: [String]) async throws -> [MessageLinkPreview] {
         let generation = sessionGeneration
         guard sessionAuthorized else { throw CancellationError() }
@@ -149,8 +154,20 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         try await sessionRPC("privacy.listExceptions", params: PrivacyKindParams(kind: kind))
     }
 
+    private struct ThreadMuteParams: Encodable, Sendable {
+        let chatId: String
+        let threadRootId: String
+        let muted: Bool
+    }
+
+    public func setThreadMuted(chatID: String, threadID: String, muted: Bool) async throws {
+        let _: EmptyRPCResult = try await sessionRPC(
+            "threads.setMuted",
+            params: ThreadMuteParams(chatId: chatID, threadRootId: threadID, muted: muted))
+    }
+
     public func clearPrivacyExceptions(kind: PrivacyExceptionKind) async throws {
-        let _: PrivacyEmptyResult = try await sessionRPC(
+        let _: EmptyRPCResult = try await sessionRPC(
             "privacy.clearExceptions", params: PrivacyKindParams(kind: kind))
     }
 
@@ -189,11 +206,29 @@ public actor ChahuaClient: ChahuaAPIClient, SessionAuthenticating, RealtimeConne
         try await sessionRPC("invites.getCard", params: InviteCardParams(inviteCode: code))
     }
 
-    private struct UserProfileParams: Encodable, Sendable { let uid: Int32 }
+    private struct UserProfileParams: Encodable, Sendable {
+        let uid: Int32
+        var groupId: String?
+    }
+
+    public func profileDetails(uid: Int32, groupID: String?) async throws -> ProfileDetails {
+        try await sessionRPC("users.get", params: UserProfileParams(uid: uid, groupId: groupID))
+    }
+
+    private struct CommonGroupsParams: Encodable, Sendable {
+        let uid: Int32
+        let after: String?
+        let limit = 50
+    }
+
+    public func commonGroups(uid: Int32, after: String?) async throws -> SocialGroupsResponse {
+        try await sessionRPC(
+            "users.listCommonGroups", params: CommonGroupsParams(uid: uid, after: after))
+    }
     private struct PrivacyKindParams: Encodable, Sendable { let kind: PrivacyExceptionKind }
     private struct PrivacyEmptyParams: Encodable, Sendable {}
     // JSON-RPC encodes Rust's unit result as null, not an empty response object.
-    private struct PrivacyEmptyResult: Decodable, Sendable {
+    private struct EmptyRPCResult: Decodable, Sendable {
         init(from decoder: any Decoder) throws {
             let container = try decoder.singleValueContainer()
             guard container.decodeNil() else {

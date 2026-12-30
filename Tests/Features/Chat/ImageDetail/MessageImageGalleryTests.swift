@@ -12,6 +12,22 @@ import XCTest
 
 @MainActor
 final class MessageImageGalleryTests: XCTestCase {
+    func testTextPreviewUsesNormalizedMIMEAndLeavesVisualMediaToViewer() {
+        for type in [
+            " Text/HTML; charset=utf-8", "application/x-shellscript", "application/x-python",
+            "application/yaml", "application/ld+json", "application/atom+xml",
+            "application/x-httpd-php", "application/typescript",
+        ] {
+            XCTAssertTrue(AttachmentTextPreview.supports(type), type)
+        }
+        for type in [
+            "image/svg+xml", "video/mp4", "audio/wav", "application/pdf",
+            "application/octet-stream", "application/zip",
+        ] {
+            XCTAssertFalse(AttachmentTextPreview.supports(type), type)
+        }
+    }
+
     func testMixedAttachmentsKeepMediaInMessageOrderAndSkipFiles() throws {
         let attachments = [
             item("first", "image/jpeg"), item("video", "Video/MP4"),

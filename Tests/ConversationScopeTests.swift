@@ -429,7 +429,10 @@ final class ConversationScopeTests: XCTestCase {
                 unreadCount > 0 ? ConversationListAction.markRead.rawValue : nil)
             XCTAssertEqual(
                 actions.trailing(for: thread, archived: false).map(\.action),
-                [ConversationListAction.archive.rawValue])
+                [
+                    ConversationListAction.archive.rawValue,
+                    ConversationListAction.muteThread.rawValue,
+                ])
             XCTAssertEqual(
                 actions.trailing(for: thread, archived: true).map(\.action),
                 [ConversationListAction.unarchive.rawValue])

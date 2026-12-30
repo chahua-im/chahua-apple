@@ -38,6 +38,7 @@ public enum RealtimeServerEvent: Decodable, Sendable {
     case chatNotificationSettingChanged(ChatNotificationSettingResponse)
     case notificationExceptionsCleared(NotificationExceptionsCleared)
     case readReceiptChanged(ReadReceiptChangedPayload)
+    case pinsReordered(PinOrderPayload)
     case pinAdded(PinUpdatePayload)
     case threadPinAdded(PinUpdatePayload)
     case pinRemoved(PinUpdatePayload)
@@ -173,6 +174,8 @@ public enum RealtimeServerEvent: Decodable, Sendable {
         case "readReceiptChanged":
             self = .readReceiptChanged(
                 try container.decode(ReadReceiptChangedPayload.self, forKey: .payload))
+        case "pinsReordered":
+            self = .pinsReordered(try container.decode(PinOrderPayload.self, forKey: .payload))
         case "pinAdded":
             self = .pinAdded(try container.decode(PinUpdatePayload.self, forKey: .payload))
         case "threadPinAdded":
@@ -412,6 +415,18 @@ public struct PinUpdatePayload: Decodable, Sendable {
     }
 }
 
+public struct PinOrderPayload: Codable, Sendable {
+    public let chatId: String
+    public let threadRootId: String?
+    public let pinIds: [String]
+
+    public init(chatId: String, threadRootId: String? = nil, pinIds: [String]) {
+        self.chatId = chatId
+        self.threadRootId = threadRootId
+        self.pinIds = pinIds
+    }
+}
+
 public struct PinResponse: Decodable, Sendable {
     public let id: String
     public let chatId: String
@@ -419,11 +434,12 @@ public struct PinResponse: Decodable, Sendable {
     public let message: MessageResponse
     public let pinnedBy: Int32
     public let pinnedAt: Date
+    public let sortOrder: Int?
     public let expiresAt: Date?
 
     public init(
         id: String, chatId: String, threadRootId: String? = nil, message: MessageResponse,
-        pinnedBy: Int32, pinnedAt: Date, expiresAt: Date? = nil
+        pinnedBy: Int32, pinnedAt: Date, expiresAt: Date? = nil, sortOrder: Int? = nil
     ) {
         self.id = id
         self.chatId = chatId
@@ -431,6 +447,7 @@ public struct PinResponse: Decodable, Sendable {
         self.message = message
         self.pinnedBy = pinnedBy
         self.pinnedAt = pinnedAt
+        self.sortOrder = sortOrder
         self.expiresAt = expiresAt
     }
 }

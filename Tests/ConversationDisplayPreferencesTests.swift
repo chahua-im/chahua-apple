@@ -29,6 +29,23 @@ final class ConversationDisplayPreferencesTests: XCTestCase {
             AppLanguage.localized("\(2) members · \(1) online"))
     }
 
+    func testGroupHeaderOnlineThresholds() {
+        let chat = ChatListItem(id: "7", unreadCount: 0, archived: false, kind: .group)
+        var state = ChatPresenceSnapshot()
+        for (members, minimum) in [(10, 2), (11, 3), (100, 3), (101, 4), (1000, 4), (1001, 5)] {
+            state.groupPresence["7"] = .init(
+                chatId: "7", memberCount: UInt32(members), onlineCount: UInt32(minimum - 1))
+            XCTAssertEqual(
+                ChatPresenceDisplay.subtitle(for: chat, in: state, isChatHeader: true),
+                AppLanguage.localized("\(members) members"))
+            state.groupPresence["7"] = .init(
+                chatId: "7", memberCount: UInt32(members), onlineCount: UInt32(minimum))
+            XCTAssertEqual(
+                ChatPresenceDisplay.subtitle(for: chat, in: state, isChatHeader: true),
+                ChatPresenceDisplay.subtitle(for: chat, in: state))
+        }
+    }
+
     private func isolatedDefaults() -> UserDefaults {
         let name = "ConversationDisplayPreferencesTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!

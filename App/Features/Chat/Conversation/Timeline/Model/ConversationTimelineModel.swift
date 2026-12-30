@@ -3078,7 +3078,8 @@ final class ConversationTimelineModel: ObservableObject {
             .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
             .messageSyncRevoked, .messageSyncPageResult, .messageSyncResumed,
             .threadDiscoverySnapshot,
-            .pinAdded, .threadPinAdded, .pinRemoved, .threadPinRemoved, .stickerPackOrderUpdated,
+            .pinsReordered, .pinAdded, .threadPinAdded, .pinRemoved, .threadPinRemoved,
+            .stickerPackOrderUpdated,
             .stickerPackChanged, .inviteJoinRequestsChanged,
             .friendRequestReceived, .friendRequestResolved, .friendshipRemoved, .unknown:
             break

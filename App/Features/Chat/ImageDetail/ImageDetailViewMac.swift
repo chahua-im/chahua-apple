@@ -854,6 +854,15 @@
             copyItem.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
             copyItem.target = self
             menu.addItem(copyItem)
+            if activePage?.displayedImage != nil || activePage?.videoView?.fileLease != nil {
+                let share = NSMenuItem(
+                    title: AppLanguage.localized("Share"), action: #selector(shareMedia),
+                    keyEquivalent: "")
+                share.image = NSImage(
+                    systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+                share.target = self
+                menu.addItem(share)
+            }
             let save = NSMenuItem(
                 title: gallery.items[selectedIndex].isVideo
                     ? AppLanguage.localized("Save Video") : AppLanguage.localized("Save Image"),
@@ -864,6 +873,24 @@
             menu.addItem(save)
             menu.popUp(
                 positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY), in: moreButton)
+        }
+
+        // This menu and its anchor belong to the AppKit viewer. ShareLink cannot
+        // present a picker from an NSMenuItem or position it on the viewer button.
+        @objc private func shareMedia() {
+            guard acceptsInteraction, gallery.items[selectedIndex].state == .available else {
+                return
+            }
+            let content: Any
+            if let video = activePage?.videoView?.fileLease {
+                content = video.url
+            } else if let image = activePage?.displayedImage {
+                content = image
+            } else {
+                return
+            }
+            NSSharingServicePicker(items: [content]).show(
+                relativeTo: moreButton.bounds, of: moreButton, preferredEdge: .minY)
         }
 
         @objc private func saveMedia() {
@@ -1189,7 +1216,7 @@
         private let statusLabel = NSTextField(labelWithString: "")
         private var subscription: AnyCancellable?
         private var magnificationObservation: NSKeyValueObservation?
-        private var displayedImage: NSImage?
+        private(set) var displayedImage: NSImage?
         private var isActive = false
         private var reduceMotion = false
         private var lastViewportSize = CGSize.zero

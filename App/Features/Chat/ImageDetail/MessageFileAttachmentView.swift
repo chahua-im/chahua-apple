@@ -34,7 +34,8 @@ struct MessageFileAttachmentView: View {
             HStack(spacing: 10) {
                 Image(systemName: "doc.fill").font(.title2).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(safeName).font(.callout.weight(.medium)).lineLimit(2)
+                    Text(safeName).font(.callout.weight(.medium)).lineLimit(2).truncationMode(
+                        .middle)
                     Text(typeLabel).font(.caption).foregroundStyle(.secondary)
                     if let byteCount {
                         Text(ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file))
@@ -59,6 +60,11 @@ struct MessageFileAttachmentView: View {
                     Button("Save File", systemImage: "square.and.arrow.down") {
                         prepare(exporting: true)
                     }
+                    if let original {
+                        ShareLink(item: original) {
+                            Label("Share", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+                        }
+                    }
                 }
                 .font(.callout)
                 .disabled(url == nil)
@@ -68,7 +74,18 @@ struct MessageFileAttachmentView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-        .quickLookPreview($preview)
+        .quickLookPreview(
+            Binding(
+                get: { AttachmentTextPreview.supports(contentType) ? nil : preview },
+                set: { preview = $0 })
+        )
+        .sheet(
+            isPresented: Binding(
+                get: { preview != nil && AttachmentTextPreview.supports(contentType) },
+                set: { if !$0 { preview = nil } })
+        ) {
+            if let preview { AttachmentTextSheet(url: preview) }
+        }
         .modifier(MessageFileExportPresentation(url: $export, onError: { error = $0 }))
         .onChange(of: state) { _, value in
             guard value == .unavailable else { return }

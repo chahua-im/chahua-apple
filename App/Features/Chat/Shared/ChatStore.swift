@@ -314,6 +314,7 @@ final class ChatStore: ObservableObject {
             friendRequestInbox.setAccount(currentUserProfile?.uid)
             if currentUserProfile?.uid != oldValue?.uid {
                 resetInviteCards()
+                resetProfileRequests()
                 joinRequestInbox.setAccount(currentUserProfile?.uid)
             }
             if stickerAccountChanged
@@ -1492,7 +1493,11 @@ final class ChatStore: ObservableObject {
         guard historyCache?.accessRevoked(key.chatID) != true else { return }
         _ = resolveReadSnapshot(read.state.readState, key: key, version: readVersion)
         if key.threadID != nil {
-            cacheMembership(.init(subscribed: true, archived: read.state.archived), key: key)
+            // Archived read summaries contain effective silence, not the saved preference.
+            let muted =
+                read.state.archived ? membershipStates[key]?.muted ?? false : read.state.muted
+            cacheMembership(
+                .init(subscribed: true, archived: read.state.archived, muted: muted), key: key)
         } else {
             let kind: ChatKind = read.state.category == .dm ? .dm : .group
             notificationSnapshots[key.chatID] = .init(
@@ -1608,7 +1613,10 @@ final class ChatStore: ObservableObject {
                 case .thread(let thread):
                     _ = resolveReadSnapshot(thread.readState, key: item.key, version: version.read)
                     cacheMembership(
-                        .init(subscribed: true, archived: thread.archived), key: item.key)
+                        .init(
+                            subscribed: true, archived: thread.archived,
+                            muted: thread.isMuted ?? membershipStates[item.key]?.muted ?? false),
+                        key: item.key)
                     if thread.chatKind == .dm {
                         acceptNativeListReceipt(
                             thread.peerLastReadMessageId, key: item.key, version: receiptVersion)
@@ -1652,7 +1660,10 @@ final class ChatStore: ObservableObject {
                                 row.peerLastReadMessageId, key: item.key, version: receiptVersion)
                         }
                         cacheMembership(
-                            .init(subscribed: true, archived: row.archived),
+                            .init(
+                                subscribed: true, archived: row.archived,
+                                muted: row.isMuted ?? membershipStates[row.conversationKey]?.muted
+                                    ?? false),
                             key: row.conversationKey)
                         if list.archived {
                             snapshot.archivedThreads.append(row)
@@ -1821,7 +1832,10 @@ final class ChatStore: ObservableObject {
                         let row = displayFilteredSnapshot(raw.withReadState(read))
                         rows.append(row)
                         acceptListReadReceipt(.thread(row), version: receiptVersion)
-                        cacheMembership(.init(subscribed: true, archived: row.archived), key: key)
+                        cacheMembership(
+                            .init(
+                                subscribed: true, archived: row.archived, muted: row.isMuted == true
+                            ), key: key)
                     }
                     items = rows.map(CachedConversation.thread)
                     mergeRows = { snapshot, complete in
@@ -2025,11 +2039,17 @@ final class ChatStore: ObservableObject {
             switch action {
             case .archive, .unarchive:
                 let archived = action == .archive
+                var restoredMute: Bool?
                 if let threadID = conversation.threadID {
                     if archived {
                         try await apiClient.archiveThread(
                             chatID: conversation.chatID, threadID: threadID)
                     } else {
+                        restoredMute = try await savedMuteBeforeUnarchive(
+                            chatID: conversation.chatID, threadID: threadID)
+                        guard generation == requestGeneration,
+                            historyCache?.revision == cacheRevision
+                        else { return }
                         try await apiClient.unarchiveThread(
                             chatID: conversation.chatID, threadID: threadID)
                     }
@@ -2053,8 +2073,21 @@ final class ChatStore: ObservableObject {
                             chatID: original.chatId,
                             threadID: original.threadRootMessage.id.description)
                         ?? original
-                    install(latest.withArchived(archived))
+                    install(latest.withArchived(archived, muted: restoredMute))
                 }
+            case .muteThread, .unmuteThread:
+                guard case .thread(let original) = item, !original.archived,
+                    let threadID = conversation.threadID
+                else { return }
+                let muted = action == .muteThread
+                try await apiClient.setThreadMuted(
+                    chatID: conversation.chatID, threadID: threadID, muted: muted)
+                guard generation == requestGeneration, historyCache?.revision == cacheRevision,
+                    let current = thread(chatID: conversation.chatID, threadID: threadID)
+                else { return }
+                applyMembership(
+                    .init(subscribed: true, archived: current.archived, muted: muted),
+                    key: conversation)
             case .notificationSettings:
                 // The list opens the shared notification chooser; no implicit mutation.
                 return
@@ -2093,7 +2126,9 @@ final class ChatStore: ObservableObject {
             if action != .markRead { listStateRevision += 1 }
             if conversation.threadID != nil, action == .archive || action == .unarchive {
                 applyMembership(
-                    .init(subscribed: true, archived: action == .archive), key: conversation)
+                    .init(
+                        subscribed: true, archived: action == .archive,
+                        muted: membershipStates[conversation]?.muted ?? false), key: conversation)
             }
         } catch {
             guard generation == requestGeneration, !(error is CancellationError), !Task.isCancelled
@@ -2147,7 +2182,8 @@ final class ChatStore: ObservableObject {
         } else if let threadID = key.threadID,
             let current = thread(chatID: key.chatID, threadID: threadID)
         {
-            install(current.withArchived(status.archived))
+            let changedMute = (current.isMuted == true) != status.muted
+            install(current.withArchived(status.archived, muted: changedMute ? status.muted : nil))
         } else {
             reconcileRow(key)
         }
@@ -2179,6 +2215,19 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// Native list sync folds archive into effective silence. Only the subscription
+    /// endpoint can recover the preference when an archived row has no saved value.
+    private func savedMuteBeforeUnarchive(chatID: String, threadID: String) async throws -> Bool? {
+        let key = ConversationKey(chatID: chatID, threadID: threadID)
+        let row = thread(chatID: chatID, threadID: threadID)
+        if let muted = row?.isMuted { return muted }
+        if historyCache?.isAvailable == true {
+            return try await apiClient.threadSubscriptionStatus(chatID: chatID, threadID: threadID)
+                .muted
+        }
+        return membershipStates[key]?.muted
+    }
+
     /// Applies a thread-detail subscription change and returns the resulting state.
     ///
     /// Serialized with list swipe actions for the same chat; thread lists move only
@@ -2193,16 +2242,29 @@ final class ChatStore: ObservableObject {
         let status: ThreadSubscriptionStatus = try await serializeGroupMutation(chatID: chatID) {
             guard self.generation == requestGeneration else { throw CancellationError() }
             do {
+                let muted =
+                    self.membershipStates[key]?.muted
+                    ?? (self.thread(chatID: chatID, threadID: threadID)?.isMuted == true)
                 switch change {
+                case .mute(let value):
+                    try await self.apiClient.setThreadMuted(
+                        chatID: chatID, threadID: threadID, muted: value)
+                    return ThreadSubscriptionStatus(
+                        subscribed: true, archived: self.membershipStates[key]?.archived ?? false,
+                        muted: value)
                 case .subscribe:
                     try await self.apiClient.subscribeThread(chatID: chatID, threadID: threadID)
-                    return ThreadSubscriptionStatus(subscribed: true, archived: false)
+                    return ThreadSubscriptionStatus(subscribed: true, archived: false, muted: muted)
                 case .archive:
                     try await self.apiClient.archiveThread(chatID: chatID, threadID: threadID)
-                    return ThreadSubscriptionStatus(subscribed: true, archived: true)
+                    return ThreadSubscriptionStatus(subscribed: true, archived: true, muted: muted)
                 case .unarchive:
+                    let restored = try await self.savedMuteBeforeUnarchive(
+                        chatID: chatID, threadID: threadID)
+                    guard self.generation == requestGeneration else { throw CancellationError() }
                     try await self.apiClient.unarchiveThread(chatID: chatID, threadID: threadID)
-                    return ThreadSubscriptionStatus(subscribed: true, archived: false)
+                    return ThreadSubscriptionStatus(
+                        subscribed: true, archived: false, muted: restored ?? muted)
                 }
             } catch {
                 guard self.generation == requestGeneration else { throw CancellationError() }
@@ -2266,7 +2328,8 @@ final class ChatStore: ObservableObject {
             persistListRow(.thread(thread))
         }
         cacheMembership(
-            .init(subscribed: true, archived: thread.archived), key: thread.conversationKey)
+            .init(subscribed: true, archived: thread.archived, muted: thread.isMuted == true),
+            key: thread.conversationKey)
     }
 
     private func persistListRow(_ item: CachedConversation) {
@@ -3233,7 +3296,7 @@ final class ChatStore: ObservableObject {
             for user in snapshot.users { updated.userPresence[user.uid] = user }
             for group in snapshot.groups { updated.groupPresence[group.chatId] = group }
             presence.replace(with: updated)
-        case .pong, .presenceUpdate, .pinAdded, .threadPinAdded,
+        case .pong, .presenceUpdate, .pinsReordered, .pinAdded, .threadPinAdded,
             .pinRemoved, .threadPinRemoved:
             break
         case .messageSyncHello, .messageSyncBatch, .messageSyncReady, .messageSyncReset,
@@ -3725,12 +3788,44 @@ final class ChatStore: ObservableObject {
 
     let socialInvalidations = PassthroughSubject<Void, Never>()
 
-    func userProfile(uid: Int32) async throws -> MemberSummary {
-        let profile = try await performGroupRequest(generation: generation) {
-            try await apiClient.userProfile(uid: uid)
+    private struct ProfileKey: Hashable {
+        let uid: Int32
+        let groupID: String?
+    }
+    private var profileRequests: [ProfileKey: Task<ProfileDetails, Error>] = [:]
+    private(set) var cachedProfiles: [Int32: ProfileDetails] = [:]
+
+    private func resetProfileRequests() {
+        cachedProfiles.removeAll()
+        for request in profileRequests.values { request.cancel() }
+        profileRequests.removeAll()
+    }
+
+    func profileDetails(uid: Int32, groupID: String?) async throws -> ProfileDetails {
+        let key = ProfileKey(uid: uid, groupID: groupID)
+        let session = generation
+        if let request = profileRequests[key] { return try await request.value }
+        let request = Task {
+            defer { if session == generation && !Task.isCancelled { profileRequests[key] = nil } }
+            let details = try await performGroupRequest(generation: session) {
+                try await apiClient.profileDetails(uid: uid, groupID: groupID)
+            }
+            guard details.member.uid == uid else { throw APIError.unexpectedResponse }
+            // Membership and shared groups must be authorized again on every presentation.
+            if cachedProfiles.count >= 64, let first = cachedProfiles.keys.first {
+                cachedProfiles[first] = nil
+            }
+            cachedProfiles[uid] = ProfileDetails(member: details.member, forum: details.forum)
+            return details
         }
-        guard profile.uid == uid else { throw APIError.unexpectedResponse }
-        return profile
+        profileRequests[key] = request
+        return try await request.value
+    }
+
+    func commonGroups(uid: Int32, after: String?) async throws -> SocialGroupsResponse {
+        try await performGroupRequest(generation: generation) {
+            try await apiClient.commonGroups(uid: uid, after: after)
+        }
     }
 
     func searchUsers(query: String) async throws -> SearchUsersResponse {
@@ -5968,11 +6063,14 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    func chatAttachments(chatID: String, kind: ChatAttachmentKind, before: MessageID?)
+    func chatAttachments(
+        chatID: String, kind: ChatAttachmentKind, before: MessageID?, threadID: String? = nil
+    )
         async throws -> ListChatAttachmentsResponse
     {
         try await performGroupRequest(generation: generation) {
-            try await apiClient.listChatAttachments(chatID: chatID, kind: kind, before: before)
+            try await apiClient.listChatAttachments(
+                chatID: chatID, kind: kind, before: before, threadID: threadID)
         }
     }
 
@@ -6744,6 +6842,7 @@ final class ChatStore: ObservableObject {
         blockListRefreshFailed = false
         displayPreferences.activate(uid: nil)
         generation += 1
+        resetProfileRequests()
         pendingReadTask?.cancel()
         pendingReadTask = nil
         pendingReadSweepRequested = false
