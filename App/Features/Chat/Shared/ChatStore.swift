@@ -2225,7 +2225,9 @@ final class ChatStore: ObservableObject {
             return try await apiClient.threadSubscriptionStatus(chatID: chatID, threadID: threadID)
                 .muted
         }
-        return membershipStates[key]?.muted
+        // Legacy rows can omit muted. The membership cache defaults that omission
+        // to false for display, which isn't an explicit preference to write back.
+        return membershipStates[key]?.muted == true ? true : nil
     }
 
     /// Applies a thread-detail subscription change and returns the resulting state.
