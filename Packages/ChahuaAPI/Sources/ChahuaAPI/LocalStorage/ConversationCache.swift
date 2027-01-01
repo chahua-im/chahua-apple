@@ -1181,7 +1181,7 @@ extension ChahuaLocalStore {
             try redactCachedMessages(db, chatID: chatID, ids: ids)
         case .reactions(let payload):
             try updateBody(db, chatID: payload.chatId, id: payload.messageId) {
-                $0.replacingReactions(payload.reactions)
+                $0.applyingReactionUpdate(payload.reactions)
             }
         case .threadCount(let chatID, let id, let count):
             try updateBody(db, chatID: chatID, id: id) { $0.replacingThreadReplyCount(count) }

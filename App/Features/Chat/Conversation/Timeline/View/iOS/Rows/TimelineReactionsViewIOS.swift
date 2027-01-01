@@ -110,6 +110,7 @@
     private final class TimelineReactionButton: UIControl {
         private(set) var emoji: String?
         var onActivate: (() -> Void)?
+        private let unknownOutline = ReactionChipOutline()
         private let emojiLabel = UILabel(frame: .zero)
         private let countLabel = UILabel(frame: .zero)
         private let tapMarker = MessageRowGestureMarker(frame: .zero)
@@ -123,6 +124,7 @@
             super.init(frame: frame)
             clipsToBounds = true
             layer.cornerCurve = .circular
+            layer.addSublayer(unknownOutline.layer)
             emojiLabel.font = .systemFont(ofSize: 18.5)
             for label in [emojiLabel, countLabel] {
                 label.lineBreakMode = .byClipping
@@ -150,6 +152,7 @@
             emoji = reaction.emoji
             emojiLabel.text = reaction.emoji
             self.outgoing = outgoing
+            unknownOutline.layer.isHidden = reaction.reactedByMe != nil
             isSelected = reaction.reactedByMe == true
             isEnabled = enabled
             alpha = pending ? 0.6 : 1
@@ -197,7 +200,7 @@
                 countLabel.text = nil
             }
             countLabel.isHidden = countLabel.text == nil
-            accessibilityLabel = "\(reaction.emoji), \(reaction.count) reactions"
+            accessibilityLabel = reaction.chipAccessibilityLabel
             accessibilityTraits = isSelected ? [.button, .selected] : .button
             if !enabled { accessibilityTraits.insert(.notEnabled) }
             updatePaint()
@@ -205,6 +208,7 @@
         }
 
         func clear() {
+            unknownOutline.layer.isHidden = true
             emoji = nil
             emojiLabel.text = nil
             countLabel.text = nil
@@ -231,6 +235,7 @@
         override func layoutSubviews() {
             super.layoutSubviews()
             layer.cornerRadius = bounds.height / 2
+            unknownOutline.layout(in: bounds)
             emojiLabel.frame = contentFrames.first ?? .zero
             countLabel.frame = contentFrames.count > 1 ? contentFrames[1] : .zero
             tapMarker.frame = bounds
@@ -274,6 +279,7 @@
                 backgroundColor = UIColor(
                     red: 215 / 255, green: 216 / 255, blue: 218 / 255, alpha: 1)
             }
+            unknownOutline.layer.strokeColor = foreground.withAlphaComponent(0.65).cgColor
             emojiLabel.textColor = foreground
             countLabel.textColor = foreground.withAlphaComponent(0.7)
             for avatar in avatars {

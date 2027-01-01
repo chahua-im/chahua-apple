@@ -134,6 +134,7 @@
     private final class TimelineReactionButton: NSButton {
         private(set) var emoji: String?
         var onActivate: (() -> Void)?
+        private let unknownOutline = ReactionChipOutline()
         private let emojiLabel = ReactionLabel()
         private let countLabel = ReactionLabel()
         private var avatars: [TimelineAvatarView] = []
@@ -155,6 +156,7 @@
             wantsLayer = true
             layer?.cornerCurve = .circular
             layer?.masksToBounds = true
+            layer?.addSublayer(unknownOutline.layer)
             emojiLabel.font = .systemFont(ofSize: 18.5)
             addSubview(emojiLabel)
             addSubview(countLabel)
@@ -171,6 +173,7 @@
             emoji = reaction.emoji
             emojiLabel.stringValue = reaction.emoji
             self.outgoing = outgoing
+            unknownOutline.layer.isHidden = reaction.reactedByMe != nil
             selected = reaction.reactedByMe == true
             isEnabled = enabled
             alphaValue = pending ? 0.6 : 1
@@ -213,13 +216,14 @@
                 countLabel.stringValue = ""
             }
             countLabel.isHidden = countLabel.stringValue.isEmpty
-            setAccessibilityLabel("\(reaction.emoji), \(reaction.count) reactions")
+            setAccessibilityLabel(reaction.chipAccessibilityLabel)
             setAccessibilitySelected(selected)
             updatePaint()
             needsLayout = true
         }
 
         func clear() {
+            unknownOutline.layer.isHidden = true
             emoji = nil
             emojiLabel.stringValue = ""
             countLabel.stringValue = ""
@@ -242,6 +246,7 @@
         override func layout() {
             super.layout()
             layer?.cornerRadius = bounds.height / 2
+            unknownOutline.layout(in: bounds)
             emojiLabel.frame = contentFrames.first ?? .zero
             countLabel.frame = contentFrames.count > 1 ? contentFrames[1] : .zero
             for index in avatars.indices {
@@ -298,6 +303,7 @@
                         srgbRed: 215 / 255, green: 216 / 255, blue: 218 / 255, alpha: 1)
                 }
                 layer?.backgroundColor = background.cgColor
+                unknownOutline.layer.strokeColor = foreground.withAlphaComponent(0.65).cgColor
                 emojiLabel.textColor = foreground
                 countLabel.textColor = foreground.withAlphaComponent(0.7)
                 for avatar in avatars {

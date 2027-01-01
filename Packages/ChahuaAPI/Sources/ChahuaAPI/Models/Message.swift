@@ -143,6 +143,18 @@ public struct MessageResponse: Codable, Hashable, Sendable {
         )
     }
 
+    /// Broadcasts replace the entire list, but a partial sample cannot disprove
+    /// previously known ownership. Never carry counts, reactors or removed emoji forward.
+    public func applyingReactionUpdate(_ updates: [ReactionSummary]) -> Self {
+        replacingReactions(
+            updates.map { update in
+                guard update.reactedByMe == nil else { return update }
+                var merged = update
+                merged.reactedByMe = reactions.first { $0.emoji == update.emoji }?.reactedByMe
+                return merged
+            })
+    }
+
     public func replacingReactions(_ reactions: [ReactionSummary]) -> Self {
         guard !isDeleted else { return self }
         var copy = self
@@ -464,7 +476,7 @@ public struct MessageStickerMediaResponse: Codable, Hashable, Sendable {
 public struct ReactionSummary: Codable, Hashable, Sendable {
     public let emoji: String
     public let count: Int64
-    public private(set) var reactedByMe: Bool?
+    public fileprivate(set) var reactedByMe: Bool?
     public let reactors: [ReactionReactor]?
 
     /// The server samples reactors. Subtract known matches only, not the unsampled remainder.
@@ -479,9 +491,13 @@ public struct ReactionSummary: Codable, Hashable, Sendable {
     }
 
     public func normalizedForRealtime(currentUserID: Int32) -> Self {
+        guard reactedByMe == nil else { return self }
         var copy = self
-        // Reactor lists are truncated: absence is unknown, never proof of false.
-        copy.reactedByMe = reactors?.contains { $0.uid == currentUserID } == true ? true : nil
+        if reactors?.contains(where: { $0.uid == currentUserID }) == true {
+            copy.reactedByMe = true
+        } else if reactors?.count ?? 0 == count {
+            copy.reactedByMe = false
+        }
         return copy
     }
 }

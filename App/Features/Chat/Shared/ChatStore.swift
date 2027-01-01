@@ -2947,7 +2947,7 @@ final class ChatStore: ObservableObject {
                 guard message.chatId == batch.chatID else {
                     throw MessageSyncStreamError.unexpectedFrame
                 }
-                let normalized = message.normalizedForRealtime(currentUserID: currentUserID)
+                let normalized = message.isDeleted ? message.redactedForDeletion() : message
                 changes[index] = .upsert(message: normalized, appeared: appeared)
                 event = appeared ? .message(normalized) : .messageUpdated(normalized)
             case .delete(let id, let root):

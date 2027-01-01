@@ -785,14 +785,43 @@ final class RealtimeModelTests: XCTestCase {
         XCTAssertThrowsError(try decode("not JSON"))
     }
 
+    func testReactionBroadcastPreservesOnlyUnresolvedOwnershipByEmoji() throws {
+        let message = try JSONCoding.decoder.decode(
+            MessageResponse.self, from: Data(messageJSON.utf8))
+        func summaries(_ json: String) throws -> [ReactionSummary] {
+            try JSONCoding.decoder.decode([ReactionSummary].self, from: Data(json.utf8))
+        }
+        let previous = try summaries(
+            """
+            [{"emoji":"a","count":6,"reactedByMe":true},
+             {"emoji":"b","count":6,"reactedByMe":false},
+             {"emoji":"c","count":2,"reactedByMe":true},
+             {"emoji":"gone","count":1,"reactedByMe":true}]
+            """)
+        let incoming = try summaries(
+            """
+            [{"emoji":"b","count":7},
+             {"emoji":"a","count":7,"reactors":[{"uid":2},{"uid":3},{"uid":4},{"uid":5},{"uid":6}]},
+             {"emoji":"c","count":1,"reactors":[{"uid":2}]},
+             {"emoji":"d","count":8,"reactors":[{"uid":1}]},
+             {"emoji":"e","count":9},
+             {"emoji":"f","count":0}]
+            """
+        ).map { $0.normalizedForRealtime(currentUserID: 1) }
+        let updated = message.replacingReactions(previous).applyingReactionUpdate(incoming)
+        XCTAssertEqual(
+            updated.reactions.map(\.reactedByMe), [false, true, false, true, nil, false])
+        XCTAssertEqual(updated.reactions.map(\.emoji), incoming.map(\.emoji))
+        XCTAssertEqual(updated.reactions.map(\.count), incoming.map(\.count))
+        XCTAssertEqual(updated.reactions.map(\.reactors), incoming.map(\.reactors))
+    }
+
     func testRecipientNormalizationAndRedactionCannotRestoreDeletedContent() throws {
         let reactions = try JSONCoding.decoder.decode(
             [ReactionSummary].self,
             from: Data(
                 #"[{"emoji":"like","count":8,"reactedByMe":false,"reactors":[{"uid":1}]},{"emoji":"heart","count":9,"reactedByMe":true,"reactors":[{"uid":2}]}]"#
                     .utf8))
-        XCTAssertEqual(reactions[0].normalizedForRealtime(currentUserID: 1).reactedByMe, true)
-        XCTAssertNil(reactions[1].normalizedForRealtime(currentUserID: 1).reactedByMe)
         let sticker =
             #"{"id":"s","emoji":"sticker","createdAt":"2026-09-01T00:00:00Z","isFavorited":true,"media":{"id":"media","url":"https://example.test/s","contentType":"image/png","size":10}}"#
         let content =
@@ -807,7 +836,7 @@ final class RealtimeModelTests: XCTestCase {
         let original = try JSONCoding.decoder.decode(MessageResponse.self, from: Data(content.utf8))
         let normalized = original.replacingReactions(reactions).normalizedForRealtime(
             currentUserID: 1)
-        XCTAssertEqual(normalized.reactions.map(\.reactedByMe), [true, nil])
+        XCTAssertEqual(normalized.reactions, reactions)
         XCTAssertEqual(original.reactions, [])
         XCTAssertEqual(original.sticker?.isFavorited, true)
         XCTAssertNil(normalized.sticker?.isFavorited)

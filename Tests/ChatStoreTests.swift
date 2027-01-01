@@ -1107,6 +1107,44 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.state.chats.first?.lastMessage?.id, old.id)
     }
 
+    func testSyncOwnershipSurvivesPartialReactionUpdateInCache() async throws {
+        let (store, _, cache, db) = try await makeDurableReadStore(api: FakeChatAPI())
+        defer { store.reset() }
+        let key = ConversationKey(chatID: "chat")
+        try await cache.resetSyncChat(chatID: key.chatID, cursor: "old", purge: false)
+        store.beginMessageSyncAttempt(1, socket: RealtimeTestSocket())
+        try await store.startMessageSync()
+        let epoch = try await db.cacheEpoch()
+        let original = try TimelineTestFixtures.message(id: 10, senderID: 2, at: 10)
+        try await db.cacheHistory(
+            key, query: .init(), response: .init(messages: [original]), at: "old", epoch: epoch)
+        let personalized = try TimelineTestFixtures.message(
+            id: 10, senderID: 2, at: 10,
+            fields: [
+                "reactions": [
+                    ["emoji": "👍", "count": 6, "reactedByMe": true],
+                    ["emoji": "❤️", "count": 7, "reactedByMe": false],
+                ]
+            ])
+        try await store.applyMessageSync(
+            .messageSyncBatch(
+                .init(
+                    chatID: key.chatID, from: "old", to: "new",
+                    changes: [.upsert(message: personalized, appeared: false)])),
+            currentUserID: 1)
+        let update = try TimelineTestFixtures.message(
+            id: 10, senderID: 2, at: 10,
+            fields: ["reactions": [["emoji": "❤️", "count": 8], ["emoji": "👍", "count": 7]]])
+        try await db.cacheChange(
+            .reactions(
+                .init(messageId: update.id, chatId: key.chatID, reactions: update.reactions)),
+            epoch: epoch)
+        let saved = try await db.cachedHistory(key)
+        let reactions = try XCTUnwrap(saved.messages.first).reactions
+        XCTAssertEqual(reactions.map(\.reactedByMe), [false, true])
+        XCTAssertEqual(reactions.map(\.count), [8, 7])
+    }
+
     func testSyncReadyCannotAdvanceOnFailedCommitThenVisibilityResetPurgesRows() async throws {
         let (store, _, cache, db) = try await makeDurableReadStore(api: FakeChatAPI())
         defer { store.reset() }

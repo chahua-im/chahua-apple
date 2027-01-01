@@ -134,7 +134,7 @@ final class MessageReactionControllerTests: XCTestCase {
         await api.finishRead(0, with: .success(original))
         await api.waitForRequests(2)
         store.apply(reactionEvent(broadcast))
-        XCTAssertNil(visibleMessage(timeline)?.reactions.first?.reactedByMe)
+        XCTAssertEqual(visibleMessage(timeline)?.reactions.first?.reactedByMe, false)
         await api.finishMutation(1, with: .success(()))
         await api.waitForRequests(3)
         await api.finishRead(2, with: .success(personalized))

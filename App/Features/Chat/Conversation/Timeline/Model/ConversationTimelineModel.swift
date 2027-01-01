@@ -3057,7 +3057,7 @@ final class ConversationTimelineModel: ObservableObject {
                 return redacted.redactingReplyPreview(messageIDs: ids)
             }
         case .reactionUpdated(let payload):
-            mutateServerID(payload.messageId) { $0.replacingReactions(payload.reactions) }
+            mutateServerID(payload.messageId) { $0.applyingReactionUpdate(payload.reactions) }
             if builder.display.hideBlockedGroupMessages, reactionTargets.contains(payload.messageId)
             {
                 reactionSources[payload.messageId] = .summary(payload.reactions)
